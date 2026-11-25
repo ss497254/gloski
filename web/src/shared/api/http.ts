@@ -262,7 +262,9 @@ export class HttpClient {
         xhr.setRequestHeader('Authorization', `Bearer ${this.config.token}`)
       }
 
+      let timedOut = false
       const timeoutId = setTimeout(() => {
+        timedOut = true
         xhr.abort()
         this.activeXhrs.delete(xhr)
         reject(new GloskiError(0, 'Request timeout'))
@@ -311,7 +313,7 @@ export class HttpClient {
       xhr.onabort = () => {
         clearTimeout(timeoutId)
         this.activeXhrs.delete(xhr)
-        reject(new GloskiError(0, 'Request cancelled'))
+        reject(new GloskiError(0, timedOut ? 'Request timeout' : 'Request cancelled'))
       }
 
       xhr.ontimeout = () => {
@@ -404,6 +406,7 @@ export class HttpClient {
     const cleanups: Array<() => void> = []
     for (const src of signals) {
       if (src.aborted) {
+        for (const fn of cleanups) fn()
         controller.abort(src.reason)
         return { signal: controller.signal, cleanup: () => {} }
       }
