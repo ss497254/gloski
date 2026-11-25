@@ -423,4 +423,69 @@ describe('HttpClient', () => {
     await expect(client.get('/slow')).rejects.toThrow('Request timed out')
     expect(onOffline).not.toHaveBeenCalled()
   })
+
+  test('uploadWithProgress distinguishes timeout from dispose cancellation', async () => {
+    const originalXhr = globalThis.XMLHttpRequest
+
+    class MockXHR {
+      upload = { onprogress: null as ((event: ProgressEvent) => void) | null }
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      ontimeout: (() => void) | null = null
+      open() {}
+      setRequestHeader() {}
+      send() {}
+      abort() {
+        this.onabort?.()
+      }
+    }
+
+    globalThis.XMLHttpRequest = MockXHR as unknown as typeof XMLHttpRequest
+    try {
+      const timeoutClient = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 10 })
+      await expect(timeoutClient.uploadWithProgress('/files/upload', new FormData(), () => {})).rejects.toThrow(
+        'Request timeout'
+      )
+
+      const disposeClient = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 5000 })
+      const pending = disposeClient.uploadWithProgress('/files/upload', new FormData(), () => {})
+      disposeClient.dispose()
+      await expect(pending).rejects.toThrow('Request cancelled')
+    } finally {
+      globalThis.XMLHttpRequest = originalXhr
+    }
+  })
+
+  test('combineSignals fallback cleans up earlier listeners when a later signal is already aborted', async () => {
+    const abortSignalStatic = AbortSignal as unknown as { any?: typeof AbortSignal.any }
+    const originalAny = abortSignalStatic.any
+    abortSignalStatic.any = undefined
+
+    const controller1 = new AbortController()
+    const controller2 = new AbortController()
+    controller2.abort()
+
+    let removed = false
+    const originalRemove = controller1.signal.removeEventListener.bind(controller1.signal)
+    controller1.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject) => {
+      if (type === 'abort') removed = true
+      return originalRemove(type, listener)
+    }) as typeof controller1.signal.removeEventListener
+
+    try {
+      const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
+      const combined = (
+        client as unknown as {
+          combineSignals: (signals: AbortSignal[]) => { signal: AbortSignal; cleanup: () => void }
+        }
+      ).combineSignals([controller1.signal, controller2.signal])
+
+      expect(combined.signal.aborted).toBe(true)
+      expect(removed).toBe(true)
+      combined.cleanup()
+    } finally {
+      abortSignalStatic.any = originalAny
+    }
+  })
 })
