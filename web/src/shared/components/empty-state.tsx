@@ -1,12 +1,5 @@
 import { cn } from '@/shared/lib/utils'
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/ui/empty'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/ui/empty'
 import type { LucideIcon } from 'lucide-react'
 
 interface EmptyStateProps {

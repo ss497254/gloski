@@ -104,12 +104,7 @@ export function RecentChanges({ deviceId }: { deviceId: string }) {
                   </p>
                 </div>
                 {canUndo && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy !== null}
-                    onClick={() => void undo(action)}
-                  >
+                  <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void undo(action)}>
                     {busy === action.id ? (
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     ) : (

@@ -106,7 +106,13 @@ function SidebarItems({
           <h3 className="px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Quick Access
           </h3>
-          <NavItem icon={FolderRoot} label="Root" path="/" currentPath={currentPath} onClick={() => navigateAndClose('/')} />
+          <NavItem
+            icon={FolderRoot}
+            label="Root"
+            path="/"
+            currentPath={currentPath}
+            onClick={() => navigateAndClose('/')}
+          />
           <NavItem
             icon={Home}
             label="Home"

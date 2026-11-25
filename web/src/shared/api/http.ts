@@ -27,6 +27,8 @@ export class HttpClient {
   private callbacks: ClientCallbacks
   private apiPrefix: string
   private pendingRequests: Map<string, Promise<unknown>> = new Map()
+  private activeControllers: Set<AbortController> = new Set()
+  private activeXhrs: Set<XMLHttpRequest> = new Set()
   private customFetch?: typeof globalThis.fetch
   private middlewares: Middleware[] = []
 
@@ -52,10 +54,18 @@ export class HttpClient {
   }
 
   /**
-   * Dispose the HTTP client and clear pending requests
+   * Dispose the HTTP client, abort in-flight requests, and clear pending requests
    */
   dispose(): void {
     this.pendingRequests.clear()
+    for (const controller of this.activeControllers) {
+      controller.abort(new DOMException('Client disposed', 'AbortError'))
+    }
+    this.activeControllers.clear()
+    for (const xhr of this.activeXhrs) {
+      xhr.abort()
+    }
+    this.activeXhrs.clear()
   }
 
   /**
@@ -164,8 +174,16 @@ export class HttpClient {
       headers['Authorization'] = `Bearer ${this.config.token}`
     }
 
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), this.config.timeout || DEFAULT_TIMEOUT)
+    const lifecycleController = new AbortController()
+    this.activeControllers.add(lifecycleController)
+    const timeoutController = new AbortController()
+    let timedOut = false
+    const timeoutId = setTimeout(() => {
+      timedOut = true
+      timeoutController.abort()
+    }, this.config.timeout || DEFAULT_TIMEOUT)
+
+    const combined = this.combineSignals([lifecycleController.signal, timeoutController.signal])
 
     try {
       const middlewareRequest: MiddlewareRequest = {
@@ -173,11 +191,14 @@ export class HttpClient {
         method: 'POST',
         headers,
         body: formData,
-        signal: controller.signal,
+        signal: combined.signal,
       }
       const response = await this.executeWithMiddleware(middlewareRequest)
 
       clearTimeout(timeoutId)
+      if (lifecycleController.signal.aborted) {
+        throw new GloskiError(0, 'Request cancelled')
+      }
       this.handleOnline()
 
       if (response.status === 401) {
@@ -197,9 +218,19 @@ export class HttpClient {
 
       if (error instanceof GloskiError) throw error
 
+      if (timedOut) {
+        throw new GloskiError(0, 'Request timed out. The device may be slow or unreachable.')
+      }
+      if (lifecycleController.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw new GloskiError(0, 'Request cancelled')
+      }
+
       this.handleOffline()
       const message = getErrorMessage(error)
       throw new GloskiError(0, message)
+    } finally {
+      this.activeControllers.delete(lifecycleController)
+      combined.cleanup()
     }
   }
 
@@ -221,6 +252,7 @@ export class HttpClient {
 
     return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
+      this.activeXhrs.add(xhr)
       xhr.open('POST', url)
 
       // Add authentication header
@@ -232,6 +264,7 @@ export class HttpClient {
 
       const timeoutId = setTimeout(() => {
         xhr.abort()
+        this.activeXhrs.delete(xhr)
         reject(new GloskiError(0, 'Request timeout'))
       }, this.config.timeout || DEFAULT_TIMEOUT)
 
@@ -241,6 +274,7 @@ export class HttpClient {
 
       xhr.onload = () => {
         clearTimeout(timeoutId)
+        this.activeXhrs.delete(xhr)
         this.handleOnline()
 
         if (xhr.status === 401) {
@@ -269,12 +303,20 @@ export class HttpClient {
 
       xhr.onerror = () => {
         clearTimeout(timeoutId)
+        this.activeXhrs.delete(xhr)
         this.handleOffline()
         reject(new GloskiError(0, 'Network error'))
       }
 
+      xhr.onabort = () => {
+        clearTimeout(timeoutId)
+        this.activeXhrs.delete(xhr)
+        reject(new GloskiError(0, 'Request cancelled'))
+      }
+
       xhr.ontimeout = () => {
         clearTimeout(timeoutId)
+        this.activeXhrs.delete(xhr)
         reject(new GloskiError(0, 'Request timeout'))
       }
 
@@ -354,6 +396,29 @@ export class HttpClient {
     return `${method}:${url}:${bodyStr}`
   }
 
+  private combineSignals(signals: AbortSignal[]): { signal: AbortSignal; cleanup: () => void } {
+    if ('any' in AbortSignal && typeof AbortSignal.any === 'function') {
+      return { signal: AbortSignal.any(signals), cleanup: () => {} }
+    }
+    const controller = new AbortController()
+    const cleanups: Array<() => void> = []
+    for (const src of signals) {
+      if (src.aborted) {
+        controller.abort(src.reason)
+        return { signal: controller.signal, cleanup: () => {} }
+      }
+      const onAbort = () => controller.abort(src.reason)
+      src.addEventListener('abort', onAbort, { once: true })
+      cleanups.push(() => src.removeEventListener('abort', onAbort))
+    }
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        for (const fn of cleanups) fn()
+      },
+    }
+  }
+
   /**
    * Internal request method
    */
@@ -364,37 +429,33 @@ export class HttpClient {
   ): Promise<T> {
     const method = options.method || 'GET'
     const cacheKey = this.getCacheKey(url, method, options.body)
+    const shouldDedupe = method === 'GET' && !options.signal
 
-    // Check if this request is already in flight (deduplication for GET only)
-    // POST/PUT/DELETE are mutations and must not be deduplicated
-    if (method === 'GET' && this.pendingRequests.has(cacheKey)) {
+    // Deduplicate concurrent GETs unless the caller supplied a per-request
+    // signal; sharing a promise across independent AbortSignals would let one
+    // caller cancel another's request.
+    if (shouldDedupe && this.pendingRequests.has(cacheKey)) {
       return this.pendingRequests.get(cacheKey) as Promise<T>
     }
 
+    const lifecycleController = new AbortController()
+    this.activeControllers.add(lifecycleController)
+
     const timeoutController = new AbortController()
+    let timedOut = false
     const timeoutId = setTimeout(
-      () => timeoutController.abort(),
+      () => {
+        timedOut = true
+        timeoutController.abort()
+      },
       options.timeout || this.config.timeout || DEFAULT_TIMEOUT
     )
 
-    // Combine external signal with timeout signal
-    let signal: AbortSignal = timeoutController.signal
-    if (options.signal) {
-      // Use AbortSignal.any() if available (modern browsers), otherwise use external signal priority
-      if ('any' in AbortSignal && typeof AbortSignal.any === 'function') {
-        signal = AbortSignal.any([options.signal, timeoutController.signal])
-      } else {
-        // Fallback: prefer external signal if provided
-        signal = options.signal
-        // Listen to external signal to clear timeout
-        options.signal.addEventListener('abort', () => {
-          clearTimeout(timeoutId)
-          timeoutController.abort()
-        })
-      }
-    }
+    const signals = [lifecycleController.signal, timeoutController.signal]
+    if (options.signal) signals.push(options.signal)
+    const combined = this.combineSignals(signals)
 
-    // Create the request promise and cache it
+    // Create the request promise and cache it when eligible
     const requestPromise = (async () => {
       try {
         const middlewareRequest: MiddlewareRequest = {
@@ -402,11 +463,14 @@ export class HttpClient {
           method,
           headers: options.headers,
           body: options.body ? JSON.stringify(options.body) : undefined,
-          signal,
+          signal: combined.signal,
         }
         const response = await this.executeWithMiddleware(middlewareRequest)
 
         clearTimeout(timeoutId)
+        if (lifecycleController.signal.aborted) {
+          throw new GloskiError(0, 'Request cancelled')
+        }
         this.handleOnline()
 
         if (response.status === 401 && handleAuthErrors) {
@@ -447,17 +511,32 @@ export class HttpClient {
 
         if (error instanceof GloskiError) throw error
 
+        if (timedOut) {
+          throw new GloskiError(0, 'Request timed out. The device may be slow or unreachable.')
+        }
+        if (
+          lifecycleController.signal.aborted ||
+          options.signal?.aborted ||
+          (error instanceof Error && error.name === 'AbortError')
+        ) {
+          throw new GloskiError(0, 'Request cancelled')
+        }
+
         this.handleOffline()
         const message = getErrorMessage(error)
         throw new GloskiError(0, message)
       } finally {
-        // Remove from cache when request completes (success or failure)
-        this.pendingRequests.delete(cacheKey)
+        this.activeControllers.delete(lifecycleController)
+        combined.cleanup()
+        if (shouldDedupe) {
+          this.pendingRequests.delete(cacheKey)
+        }
       }
     })()
 
-    // Cache the promise
-    this.pendingRequests.set(cacheKey, requestPromise)
+    if (shouldDedupe) {
+      this.pendingRequests.set(cacheKey, requestPromise)
+    }
 
     return requestPromise as Promise<T>
   }

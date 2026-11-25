@@ -31,7 +31,12 @@ export function StatusDot({ status, className, pulse }: StatusDotProps) {
   return (
     <span
       aria-hidden="true"
-      className={cn('size-2 shrink-0 rounded-full', dotColors[statusTone(status)], animated && 'animate-pulse', className)}
+      className={cn(
+        'size-2 shrink-0 rounded-full',
+        dotColors[statusTone(status)],
+        animated && 'animate-pulse',
+        className
+      )}
     />
   )
 }

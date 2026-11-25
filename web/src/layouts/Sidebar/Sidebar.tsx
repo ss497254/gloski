@@ -1,10 +1,10 @@
 import { devicePath, mainNavItems, settingsNavItem } from '@/app/navigation'
 import { isDarkTheme, useSettingsStore } from '@/shared/store/settings'
 import { cn } from '@/shared/lib/utils'
-import { getSelfTest, useTower, type SelfTestResult } from '@/shared/tower'
+import { useMasterHealth, useTower } from '@/shared/tower'
 import type { FleetDevice } from '@/shared/tower/types'
 import { Activity, ChevronLeft, ChevronRight, Layers, Moon, Sun, X } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { NavLink, useLocation, useParams } from 'react-router-dom'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/ui/dialog'
@@ -32,45 +32,14 @@ function SectionLabel({ children, collapsed }: { children: ReactNode; collapsed:
   if (collapsed) return <div className="my-3 border-t border-border/70" />
   return (
     <div className="mb-1.5 mt-1 flex items-center gap-2 px-3">
-      <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-        {children}
-      </span>
+      <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">{children}</span>
       <span className="h-px flex-1 bg-border/70" />
     </div>
   )
 }
 
-/** One shared result for the desktop and mobile sidebar instances. */
-let cachedHealth: SelfTestResult | null = null
-let pendingHealth: Promise<SelfTestResult | null> | null = null
-
-function fetchHealth(): Promise<SelfTestResult | null> {
-  if (cachedHealth) return Promise.resolve(cachedHealth)
-  if (!pendingHealth) {
-    pendingHealth = getSelfTest()
-      .then((result) => {
-        cachedHealth = result
-        return result
-      })
-      .catch(() => null)
-      .finally(() => {
-        pendingHealth = null
-      })
-  }
-  return pendingHealth
-}
-
 function useMasterHealthBadge() {
-  const [result, setResult] = useState<SelfTestResult | null>(cachedHealth)
-  useEffect(() => {
-    let active = true
-    void fetchHealth().then((value) => {
-      if (active && value) setResult(value)
-    })
-    return () => {
-      active = false
-    }
-  }, [])
+  const { result } = useMasterHealth(true)
   return masterHealthBadge(result)
 }
 

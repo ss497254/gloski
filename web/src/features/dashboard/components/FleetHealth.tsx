@@ -38,12 +38,14 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
             <p className="mt-0.5 text-xs text-muted-foreground">{copy.hint}</p>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
-            {([
-              ['ok', 'OK', 'success'],
-              ['warning', 'to check', 'warning'],
-              ['critical', 'critical', 'destructive'],
-              ['unknown', 'unknown', 'muted'],
-            ] as const).map(([key, label, tone]) => (
+            {(
+              [
+                ['ok', 'OK', 'success'],
+                ['warning', 'to check', 'warning'],
+                ['critical', 'critical', 'destructive'],
+                ['unknown', 'unknown', 'muted'],
+              ] as const
+            ).map(([key, label, tone]) => (
               <span key={key} className="flex items-center gap-1.5">
                 <span className={cn('size-2 rounded-full', toneSurface[tone])} />
                 <span className="tabular-nums text-foreground/80">{summary.verdict?.[key] ?? 0}</span>
@@ -51,7 +53,9 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
               </span>
             ))}
           </div>
-          <p className="ml-auto text-[11px] text-muted-foreground">Updated {formatRelativeTime(summary.generated_at)}</p>
+          <p className="ml-auto text-[11px] text-muted-foreground">
+            Updated {formatRelativeTime(summary.generated_at)}
+          </p>
         </div>
       </Card>
 

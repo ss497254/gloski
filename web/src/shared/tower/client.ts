@@ -32,7 +32,7 @@ function redact(value: unknown, seen = new WeakSet<object>()): unknown {
     if (seen.has(value)) return '[circular]'
     seen.add(value)
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, secretKey.test(key) ? '[redacted]' : redact(item, seen)]),
+      Object.entries(value).map(([key, item]) => [key, secretKey.test(key) ? '[redacted]' : redact(item, seen)])
     )
   }
   return value
@@ -194,7 +194,7 @@ export async function undoDeviceAction(id: string, actionId: string): Promise<{ 
  */
 export async function getDeviceHistory(
   id: string,
-  params: { metric?: string; range?: string; limit?: number } = {},
+  params: { metric?: string; range?: string; limit?: number } = {}
 ): Promise<MetricSample[]> {
   const query = new URLSearchParams()
   if (params.metric) query.set('metric', params.metric)
@@ -202,7 +202,7 @@ export async function getDeviceHistory(
   if (params.limit) query.set('limit', String(params.limit))
   const suffix = query.toString()
   const data = await request<{ samples: MetricSample[] }>(
-    `/api/devices/${encodeURIComponent(id)}/history${suffix ? `?${suffix}` : ''}`,
+    `/api/devices/${encodeURIComponent(id)}/history${suffix ? `?${suffix}` : ''}`
   )
   return data.samples ?? []
 }

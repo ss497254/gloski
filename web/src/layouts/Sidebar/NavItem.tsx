@@ -37,7 +37,12 @@ export function NavItem({ to, icon: Icon, label, end, collapsed, badge, badgeTon
               <Icon className={cn('h-4 w-4 shrink-0', isPending && 'animate-pulse')} />
               {!collapsed && <span className="flex-1">{label}</span>}
               {!collapsed && badge != null && badge > 0 && (
-                <span className={cn('ml-auto flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs tabular-nums', badgeTones[badgeTone])}>
+                <span
+                  className={cn(
+                    'ml-auto flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs tabular-nums',
+                    badgeTones[badgeTone]
+                  )}
+                >
                   {badge > 99 ? '99+' : badge}
                 </span>
               )}

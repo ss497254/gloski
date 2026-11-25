@@ -86,7 +86,11 @@ export function FileEntryItem({
   const itemRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (isFocused && document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-file-entry]')) {
+    if (
+      isFocused &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement.closest('[data-file-entry]')
+    ) {
       itemRef.current?.focus()
     }
   }, [isFocused])

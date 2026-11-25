@@ -58,35 +58,49 @@ export function JobsProvider({ children }: JobsProviderProps) {
 
   const [selectedJob, setSelectedJob] = useState<string | null>(null)
   const [jobLogs, setJobLogs] = useState<string[]>([])
-  const mountedRef = useRef(false)
-  const fetchingRef = useRef(false)
-  const deviceIdRef = useRef(deviceId)
-  deviceIdRef.current = deviceId
+  const inFlightControllerRef = useRef<AbortController | null>(null)
+  const requestSeqRef = useRef(0)
 
-  const fetchJobs = useCallback(async () => {
-    if (fetchingRef.current) return
-    fetchingRef.current = true
-    const requestedDevice = deviceId
-    try {
-      const result = unwrap(await device.getClient().jobs.list())
-      if (mountedRef.current && deviceIdRef.current === requestedDevice) {
-        setJobs(result || [])
-        setError('')
+  const fetchJobs = useCallback(
+    async (force = false) => {
+      if (!force && inFlightControllerRef.current) return
+      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+
+      if (force) {
+        inFlightControllerRef.current?.abort()
       }
-    } catch {
-      if (mountedRef.current && deviceIdRef.current === requestedDevice) {
-        setError('Failed to fetch jobs')
+
+      const controller = new AbortController()
+      inFlightControllerRef.current = controller
+      const seq = ++requestSeqRef.current
+
+      try {
+        const result = unwrap(await device.getClient().jobs.list({ signal: controller.signal }))
+        if (seq === requestSeqRef.current && !controller.signal.aborted) {
+          setJobs(result || [])
+          setError('')
+        }
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.message === 'Request cancelled')) {
+          return
+        }
+        if (seq === requestSeqRef.current) {
+          setError(err instanceof Error ? err.message : 'Failed to fetch jobs')
+        }
+      } finally {
+        if (inFlightControllerRef.current === controller) {
+          inFlightControllerRef.current = null
+        }
       }
-    } finally {
-      fetchingRef.current = false
-    }
-  }, [device, deviceId])
+    },
+    [device]
+  )
 
   const refresh = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      await fetchJobs()
+      await fetchJobs(true)
     } finally {
       setLoading(false)
     }
@@ -96,11 +110,11 @@ export function JobsProvider({ children }: JobsProviderProps) {
     if (!newCommand.trim()) return
 
     try {
-      await device.getClient().jobs.start(newCommand, newCwd || undefined)
+      unwrap(await device.getClient().jobs.start(newCommand, newCwd || undefined))
       setNewCommand('')
       setNewCwd('')
       setError('') // Clear error on success
-      fetchJobs()
+      void fetchJobs(true)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to start job')
     }
@@ -109,11 +123,11 @@ export function JobsProvider({ children }: JobsProviderProps) {
   const stopJob = useCallback(
     async (id: string) => {
       try {
-        await device.getClient().jobs.stop(toJobId(id))
+        unwrap(await device.getClient().jobs.stop(toJobId(id)))
         setError('') // Clear error on success
-        fetchJobs()
-      } catch {
-        setError('Failed to stop job')
+        void fetchJobs(true)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to stop job')
       }
     },
     [device, fetchJobs]
@@ -126,8 +140,8 @@ export function JobsProvider({ children }: JobsProviderProps) {
         setJobLogs(logs || [])
         setSelectedJob(id)
         setError('') // Clear error on success
-      } catch {
-        setError('Failed to fetch logs')
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to fetch logs')
       }
     },
     [device]
@@ -138,23 +152,47 @@ export function JobsProvider({ children }: JobsProviderProps) {
     setJobLogs([])
   }, [])
 
-  // Initial load and poll lifecycle follow the current device.
+  // Initial load and serialized polling lifecycle follow the current device.
   useEffect(() => {
-    void refresh()
-  }, [deviceId, refresh])
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | null = null
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
+    const schedule = () => {
+      if (stopped) return
+      if (timer) clearTimeout(timer)
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      timer = setTimeout(async () => {
+        await fetchJobs(false)
+        schedule()
+      }, POLLING_INTERVAL)
     }
-  }, [])
 
-  // Polling for job updates
-  useEffect(() => {
-    const interval = setInterval(fetchJobs, POLLING_INTERVAL)
-    return () => clearInterval(interval)
-  }, [fetchJobs])
+    const handleVisibility = () => {
+      if (stopped || typeof document === 'undefined') return
+      if (document.visibilityState === 'visible') {
+        if (timer) clearTimeout(timer)
+        void fetchJobs(false).then(schedule)
+      } else if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+    }
+
+    void refresh().then(schedule)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility)
+    }
+
+    return () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+      inFlightControllerRef.current?.abort()
+      inFlightControllerRef.current = null
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility)
+      }
+    }
+  }, [deviceId, refresh, fetchJobs])
 
   const value: JobsContextValue = useMemo(
     () => ({

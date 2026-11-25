@@ -50,7 +50,10 @@ export function FleetCheckMatrix({ matrix }: { matrix: CheckMatrix }) {
                 Device
               </TableHead>
               {matrix.groups.map((group) => (
-                <TableHead key={group} className="px-3 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                <TableHead
+                  key={group}
+                  className="px-3 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground"
+                >
                   {group}
                 </TableHead>
               ))}
@@ -123,7 +126,7 @@ function FragmentRow({
                         'size-3 rounded-sm transition-transform hover:scale-125',
                         toneSurface[tone],
                         block.stale && 'opacity-50',
-                        open === blockKey && 'ring-1 ring-foreground',
+                        open === blockKey && 'ring-1 ring-foreground'
                       )}
                     />
                   )

@@ -1,7 +1,7 @@
 import type { SelfTestResult } from '@/shared/tower/types'
 
 export function masterHealthBadge(
-  result: SelfTestResult | null,
+  result: SelfTestResult | null
 ): { count: number; tone: 'warning' | 'destructive' } | null {
   if (!result) return null
   const failed = result.lines.filter((line) => line.status === 'critical').length

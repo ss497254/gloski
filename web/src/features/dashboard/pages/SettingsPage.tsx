@@ -19,11 +19,7 @@ function SettingsContent() {
 
   return (
     <PageLayout title="Settings" description="Manage your preferences">
-      <Tabs
-        value={activeTab}
-        onValueChange={(value) => setActiveTab(value as SettingsTab)}
-        className="max-w-4xl gap-6"
-      >
+      <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as SettingsTab)} className="max-w-4xl gap-6">
         <TabsList className="w-full justify-start sm:w-auto">
           {tabs.map((tab) => (
             <TabsTrigger key={tab.id} value={tab.id} className="gap-2 px-4">

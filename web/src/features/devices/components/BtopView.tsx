@@ -51,12 +51,19 @@ function Stat({
   return (
     <Card className="gap-0 p-4">
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className={cn('flex size-7 items-center justify-center rounded-lg', tone ? toneSurface[tone] : 'bg-primary/10 text-primary')}>
+        <span
+          className={cn(
+            'flex size-7 items-center justify-center rounded-lg',
+            tone ? toneSurface[tone] : 'bg-primary/10 text-primary'
+          )}
+        >
           <Icon className="size-3.5" />
         </span>
         {label}
       </div>
-      <p className={cn('mt-2 text-2xl font-semibold tabular-nums', tone ? toneText[tone] : 'text-foreground')}>{value}</p>
+      <p className={cn('mt-2 text-2xl font-semibold tabular-nums', tone ? toneText[tone] : 'text-foreground')}>
+        {value}
+      </p>
       <p className="mt-1 truncate text-[11px] text-muted-foreground">{detail}</p>
     </Card>
   )
@@ -86,7 +93,9 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
   const rxHistory = fillGaps(pointsForMetric(history, metric.rx), sampleInterval, 500)
   const txHistory = fillGaps(pointsForMetric(history, metric.tx), sampleInterval, 500)
   const firstDisk = stats.disks.find((disk) => disk.total > 0)
-  const diskHistory = firstDisk ? fillGaps(pointsForMetric(history, metric.disk(firstDisk.mount_point)), sampleInterval, 500) : []
+  const diskHistory = firstDisk
+    ? fillGaps(pointsForMetric(history, metric.disk(firstDisk.mount_point)), sampleInterval, 500)
+    : []
 
   return (
     <div className="space-y-4">
@@ -170,8 +179,12 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
         <Table className="text-xs">
           <TableHeader className="bg-muted/40 hover:bg-muted/40">
             <TableRow>
-              <TableHead className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">pid</TableHead>
-              <TableHead className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">user</TableHead>
+              <TableHead className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+                pid
+              </TableHead>
+              <TableHead className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+                user
+              </TableHead>
               <TableHead className="px-4 py-2 text-right text-[10px] uppercase tracking-wider text-muted-foreground">
                 cpu%
               </TableHead>
@@ -181,7 +194,9 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
               <TableHead className="px-4 py-2 text-right text-[10px] uppercase tracking-wider text-muted-foreground">
                 rss
               </TableHead>
-              <TableHead className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">command</TableHead>
+              <TableHead className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+                command
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody className="divide-y divide-border/60">
@@ -189,7 +204,9 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
               <TableRow key={process.pid} className="hover:bg-muted/50">
                 <TableCell className="px-4 py-2 font-mono text-muted-foreground">{process.pid}</TableCell>
                 <TableCell className="px-4 py-2 text-foreground/80">{process.user || '?'}</TableCell>
-                <TableCell className={cn('px-4 py-2 text-right font-mono tabular-nums', toneText[usageTone(process.cpu)])}>
+                <TableCell
+                  className={cn('px-4 py-2 text-right font-mono tabular-nums', toneText[usageTone(process.cpu)])}
+                >
                   {process.cpu.toFixed(1)}
                 </TableCell>
                 <TableCell className="px-4 py-2 text-right font-mono tabular-nums text-info">
@@ -198,7 +215,9 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
                 <TableCell className="px-4 py-2 text-right font-mono text-muted-foreground">
                   {formatBytes(process.rss)}
                 </TableCell>
-                <TableCell className="max-w-0 truncate px-4 py-2 text-foreground/90">{process.command || process.name}</TableCell>
+                <TableCell className="max-w-0 truncate px-4 py-2 text-foreground/90">
+                  {process.command || process.name}
+                </TableCell>
               </TableRow>
             ))}
             {processes.length === 0 && (

@@ -14,6 +14,10 @@ interface SettingsState {
   toggleMobileSidebar: () => void
 }
 
+function isValidTheme(value: unknown): value is Theme {
+  return value === 'light' || value === 'dark' || value === 'system'
+}
+
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, get) => ({
@@ -35,6 +39,21 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'gloski-settings',
+      version: 1,
+      partialize: (state) => ({
+        theme: state.theme,
+        sidebarCollapsed: state.sidebarCollapsed,
+      }),
+      migrate: (persisted) => {
+        const record = persisted && typeof persisted === 'object' ? (persisted as Record<string, unknown>) : {}
+        return {
+          theme: isValidTheme(record.theme) ? record.theme : 'dark',
+          sidebarCollapsed: Boolean(record.sidebarCollapsed),
+        }
+      },
+      onRehydrateStorage: () => (state) => {
+        applyTheme(state?.theme ?? 'dark')
+      },
     }
   )
 )
@@ -47,18 +66,12 @@ export function isDarkTheme(theme: Theme): boolean {
 }
 
 function applyTheme(theme: Theme) {
+  if (typeof document === 'undefined') return
   document.documentElement.classList.toggle('dark', isDarkTheme(theme))
 }
 
-// Initialize theme on load
 if (typeof window !== 'undefined') {
-  const stored = localStorage.getItem('gloski-settings')
-  try {
-    const state = stored ? JSON.parse(stored)?.state : null
-    applyTheme(state?.theme || 'dark')
-  } catch {
-    applyTheme('dark')
-  }
+  applyTheme(useSettingsStore.getState().theme)
 
   const media = window.matchMedia('(prefers-color-scheme: dark)')
   media.addEventListener('change', () => {

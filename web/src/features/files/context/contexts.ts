@@ -1,0 +1,111 @@
+import type { FileEntry, ListResponse } from '@/shared/api'
+import { createContext, useContext, type ChangeEvent, type RefObject } from 'react'
+
+export interface FilesDirectoryValue {
+  currentPath: string
+  queryPath: string
+  data: ListResponse | null
+  entries: FileEntry[]
+  sortedAndFilteredEntries: FileEntry[]
+  loading: boolean
+  error: string
+  homeDir: string | undefined
+}
+
+export interface FilesPreviewValue {
+  selectedFile: FileEntry | null
+  fileContent: string | null
+  isEditing: boolean
+  editedContent: string
+  fileLoading: boolean
+  saving: boolean
+  hasUnsavedChanges: boolean
+  setEditedContent: (content: string) => void
+  handleSave: () => Promise<void>
+  closePreview: () => void
+  cancelEdit: () => void
+  startEdit: () => void
+  loadFileContent: (entry: FileEntry) => Promise<void>
+}
+
+export interface FilesUiValue {
+  searchQuery: string
+  focusedIndex: number
+  uploading: boolean
+  newFolderDialog: boolean
+  newFileDialog: boolean
+  deleteDialog: FileEntry | null
+  renameDialog: FileEntry | null
+  bulkDeleteDialog: boolean
+  newName: string
+  isDialogOpen: boolean
+}
+
+export interface FilesActionsValue {
+  navigateTo: (path: string) => void
+  goUp: () => void
+  refresh: () => void
+  handleEntrySelect: (entry: FileEntry) => void
+  handleEdit: (entry: FileEntry) => void
+  closePreview: () => void
+  handleCreateFolder: () => Promise<void>
+  handleCreateFile: () => Promise<void>
+  handleDelete: () => Promise<void>
+  handleRename: () => Promise<void>
+  handleBulkDelete: () => Promise<void>
+  handleDownload: (entry: FileEntry) => void
+  handleDownloadSelected: () => void
+  copyPath: (path: string) => void
+  handleTogglePinEntry: (entry: FileEntry) => Promise<void>
+  handleDropUpload: (files: File[]) => Promise<void>
+  handleUpload: (e: ChangeEvent<HTMLInputElement>) => void
+  fileInputRef: RefObject<HTMLInputElement | null>
+  setNewFolderDialog: (open: boolean) => void
+  setNewFileDialog: (open: boolean) => void
+  setDeleteDialog: (entry: FileEntry | null) => void
+  setRenameDialog: (entry: FileEntry | null) => void
+  setBulkDeleteDialog: (open: boolean) => void
+  setNewName: (name: string) => void
+  setSearchQuery: (query: string) => void
+  setFocusedIndex: (index: number) => void
+  handleToggleCheck: (entry: FileEntry, shiftKey: boolean) => void
+  handleSelectAll: () => void
+  handleRenameEntry: (entry: FileEntry) => void
+  handleSidebarUnpin: (id: string) => Promise<void>
+}
+
+export const FilesDirectoryContext = createContext<FilesDirectoryValue | null>(null)
+export const FilesSelectedFileContext = createContext<FileEntry | null | undefined>(undefined)
+export const FilesPreviewContext = createContext<FilesPreviewValue | null>(null)
+export const FilesUiContext = createContext<FilesUiValue | null>(null)
+export const FilesActionsContext = createContext<FilesActionsValue | null>(null)
+
+export function useFilesDirectory(): FilesDirectoryValue {
+  const context = useContext(FilesDirectoryContext)
+  if (!context) throw new Error('useFilesDirectory must be used within a FilesProvider.')
+  return context
+}
+
+export function useSelectedFile(): FileEntry | null {
+  const context = useContext(FilesSelectedFileContext)
+  if (context === undefined) throw new Error('useSelectedFile must be used within a FilesProvider.')
+  return context
+}
+
+export function useFilesPreview(): FilesPreviewValue {
+  const context = useContext(FilesPreviewContext)
+  if (!context) throw new Error('useFilesPreview must be used within a FilesProvider.')
+  return context
+}
+
+export function useFilesUi(): FilesUiValue {
+  const context = useContext(FilesUiContext)
+  if (!context) throw new Error('useFilesUi must be used within a FilesProvider.')
+  return context
+}
+
+export function useFilesActions(): FilesActionsValue {
+  const context = useContext(FilesActionsContext)
+  if (!context) throw new Error('useFilesActions must be used within a FilesProvider.')
+  return context
+}

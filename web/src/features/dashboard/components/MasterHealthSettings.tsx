@@ -1,13 +1,13 @@
 import { StatusMark } from '@/shared/components'
 import { cn, formatRelativeTime } from '@/shared/lib/utils'
-import { getSelfTest } from '@/shared/tower/client'
+import { useMasterHealth } from '@/shared/tower'
 import type { DiagnosisStatus, SelfTestLine, SelfTestResult } from '@/shared/tower/types'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Spinner } from '@/ui/spinner'
 import { AlertTriangle, CheckCircle2, CircleDashed, Copy, RefreshCw, XCircle } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { toast } from 'sonner'
 import { groupSections, sectionSummary, sectionTone } from './master-health-utils'
 
@@ -63,25 +63,11 @@ function verdict(result: SelfTestResult): string {
 }
 
 export function MasterHealthSettings() {
-  const [result, setResult] = useState<SelfTestResult | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const run = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setResult(await getSelfTest())
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Self-test failed')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+  const { result, loading, error, refresh } = useMasterHealth()
 
   useEffect(() => {
-    void run()
-  }, [run])
+    void refresh()
+  }, [refresh])
 
   const copyReport = async () => {
     if (!result) return
@@ -92,7 +78,7 @@ export function MasterHealthSettings() {
       ...groupSections(result.lines).flatMap((section) => [
         `${section.name} — ${sectionSummary(section.lines)}`,
         ...section.lines.map(
-          (line) => `  [${line.status}] ${line.title}: ${line.summary}${line.detail ? `\n      ${line.detail}` : ''}`,
+          (line) => `  [${line.status}] ${line.title}: ${line.summary}${line.detail ? `\n      ${line.detail}` : ''}`
         ),
         '',
       ]),
@@ -119,7 +105,7 @@ export function MasterHealthSettings() {
             <Copy className="mr-2 h-4 w-4" />
             Copy report
           </Button>
-          <Button size="sm" onClick={() => void run()} disabled={loading}>
+          <Button size="sm" onClick={() => void refresh()} disabled={loading}>
             {loading ? <Spinner /> : <RefreshCw className="mr-2 h-4 w-4" />}
             Run again
           </Button>

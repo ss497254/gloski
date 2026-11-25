@@ -58,7 +58,7 @@ export function JobItem({ job }: JobItemProps) {
             aria-label={`Stop job ${job.command}`}
             onClick={() => void stopJob(job.id)}
           >
-              <Square className="h-4 w-4" />
+            <Square className="h-4 w-4" />
           </Button>
         )}
       </CardContent>

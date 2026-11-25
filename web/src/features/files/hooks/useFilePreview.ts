@@ -89,12 +89,12 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
     if (!selectedFile) return
     setSaving(true)
     try {
-      await device.getClient().files.write(selectedFile.path, editedContent)
+      unwrap(await device.getClient().files.write(selectedFile.path, editedContent))
       setFileContent(editedContent)
       setIsEditing(false)
       toast.success('File saved successfully')
-    } catch {
-      toast.error('Failed to save file')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save file')
     } finally {
       setSaving(false)
     }

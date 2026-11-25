@@ -352,4 +352,75 @@ describe('HttpClient', () => {
     expect(headers['X-API-Key']).toBeUndefined()
     expect(headers['Authorization']).toBeUndefined()
   })
+
+  test('dispose aborts in-flight requests without marking device offline', async () => {
+    const onOffline = mock(() => {})
+    let capturedSignal: AbortSignal | undefined
+
+    globalThis.fetch = mock(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          capturedSignal = init?.signal ?? undefined
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+    ) as unknown as typeof globalThis.fetch
+
+    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' }, { onOffline })
+    const promise = client.get('/slow')
+    expect(capturedSignal?.aborted).toBe(false)
+
+    client.dispose()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    await expect(promise).rejects.toThrow('Request cancelled')
+    expect(onOffline).not.toHaveBeenCalled()
+  })
+
+  test('does not share GET promises when a request passes an AbortSignal', async () => {
+    globalThis.fetch = mock(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          if (init?.signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'))
+            return
+          }
+          const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+          init?.signal?.addEventListener('abort', onAbort, { once: true })
+          setTimeout(() => {
+            init?.signal?.removeEventListener('abort', onAbort)
+            resolve(mockResponse({ success: true, data: 'ok' }))
+          }, 20)
+        })
+    ) as unknown as typeof globalThis.fetch
+
+    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
+    const c1 = new AbortController()
+    const c2 = new AbortController()
+
+    const p1 = client.get('/test', { signal: c1.signal })
+    const p2 = client.get('/test', { signal: c2.signal })
+    c1.abort()
+
+    await expect(p1).rejects.toThrow('Request cancelled')
+    expect(await p2).toBe('ok')
+  })
+
+  test('timeouts do not mark the device offline', async () => {
+    const onOffline = mock(() => {})
+    globalThis.fetch = mock(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Timed out', 'AbortError'))
+          })
+        })
+    ) as unknown as typeof globalThis.fetch
+
+    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 10 }, { onOffline })
+
+    await expect(client.get('/slow')).rejects.toThrow('Request timed out')
+    expect(onOffline).not.toHaveBeenCalled()
+  })
 })

@@ -9,9 +9,7 @@ export interface HistoryPoint {
 
 /** Extract one series from a history response, preserving chart order. */
 export function pointsForMetric(samples: MetricSample[], metric: string): HistoryPoint[] {
-  return samples
-    .filter((sample) => sample.metric === metric)
-    .map((sample) => ({ ts: sample.ts, value: sample.value }))
+  return samples.filter((sample) => sample.metric === metric).map((sample) => ({ ts: sample.ts, value: sample.value }))
 }
 
 /** One chart point; a null value marks a gap where no sample was recorded. */

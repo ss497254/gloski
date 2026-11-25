@@ -29,7 +29,13 @@ export function AppLayout() {
               </span>
             </div>
           </div>
-          <Button id="app-mobile-menu-trigger" variant="ghost" size="icon" onClick={toggleMobileSidebar} aria-label="Open menu">
+          <Button
+            id="app-mobile-menu-trigger"
+            variant="ghost"
+            size="icon"
+            onClick={toggleMobileSidebar}
+            aria-label="Open menu"
+          >
             <Menu className="h-5 w-5" />
           </Button>
         </header>

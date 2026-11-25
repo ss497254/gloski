@@ -1,8 +1,6 @@
-export { ClipboardBar } from './ClipboardBar'
 export { DropZone } from './DropZone'
 export { FileEntryItem, type ViewMode } from './FileEntryItem'
 export { FilePreview } from './FilePreview'
-export { FilePropertiesPanel } from './FilePropertiesPanel'
 export { FilesSidebar } from './FilesSidebar'
 export { FilesToolbar, type SortBy, type SortOrder } from './FilesToolbar'
 export { NewFolderDialog, NewFileDialog, DeleteDialog, RenameDialog, BulkDeleteDialog } from './FileDialogs'

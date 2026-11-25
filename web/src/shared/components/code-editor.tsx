@@ -185,9 +185,7 @@ export function CodeEditor({
       }),
 
       readOnlyCompartment.of(
-        initialConfig.current.readOnly
-          ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
-          : []
+        initialConfig.current.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []
       ),
       languageCompartment.of(getLanguageExtension(initialConfig.current.filename) ?? []),
       themeCompartment.of(initialConfig.current.darkMode ? oneDark : []),
@@ -246,10 +244,7 @@ export function CodeEditor({
         themeCompartment.reconfigure(darkMode ? oneDark : []),
         placeholderCompartment.reconfigure(
           placeholder
-            ? [
-                editorPlaceholder(placeholder),
-                EditorView.contentAttributes.of({ 'aria-placeholder': placeholder }),
-              ]
+            ? [editorPlaceholder(placeholder), EditorView.contentAttributes.of({ 'aria-placeholder': placeholder })]
             : []
         ),
         lineNumbersCompartment.reconfigure(lineNumbers ? lineNumbersExtension() : []),

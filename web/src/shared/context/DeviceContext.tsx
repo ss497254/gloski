@@ -14,7 +14,7 @@ const DeviceContext = createContext<DeviceContextValue | null>(null)
 /** Resolves the device in the current route for device-scoped feature pages. */
 export function DeviceProvider({ children }: { children: ReactNode }) {
   const { deviceId } = useParams<{ deviceId: string }>()
-  const { mode, devices } = useTower()
+  const { mode, devices, connected } = useTower()
   const fleetDevice = devices.find((item) => item.id === deviceId)
   const hasFleetDevice = fleetDevice !== undefined
   const client = useMemo(
@@ -39,9 +39,12 @@ export function DeviceProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => client?.getClient().dispose(), [client])
 
   if (!value) {
+    // While the fleet is still loading the device may yet appear; once the
+    // fleet is known, an unknown id is a real not-found rather than a stall.
+    const loadingFleet = mode === 'loading' || (mode === 'tower' && !connected && devices.length === 0)
     return (
       <div className="p-6 text-sm text-muted-foreground">
-        {mode === 'loading' || mode === 'tower' ? 'Connecting to device…' : 'Device not found.'}
+        {loadingFleet ? 'Connecting to device…' : 'Device not found.'}
       </div>
     )
   }

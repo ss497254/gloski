@@ -39,41 +39,40 @@ import {
   X,
 } from 'lucide-react'
 import { Fragment } from 'react'
-import { useFiles } from '../context'
+import { useFilesActions, useFilesDirectory, useFilesUi } from '../context'
 import { getPathParts } from '../lib/file-utils'
+import { useFilesStore } from '../stores/files'
 
 export type ViewMode = 'list' | 'grid'
 export type SortBy = 'name' | 'size' | 'modified'
 export type SortOrder = 'asc' | 'desc'
 
 export function FilesToolbar() {
+  const { currentPath, loading, sortedAndFilteredEntries } = useFilesDirectory()
+  const { searchQuery, uploading } = useFilesUi()
   const {
-    currentPath,
-    viewMode,
-    sortBy,
-    sortOrder,
-    searchQuery,
-    loading,
-    uploading,
     fileInputRef,
-    selectedPaths,
-    sortedAndFilteredEntries,
     navigateTo,
     goUp,
     refresh,
-    setViewMode,
-    setSortBy,
-    toggleSortOrder,
     setSearchQuery,
     setNewFolderDialog,
     setNewFileDialog,
     handleUpload,
-    toggleSidebar,
     handleSelectAll,
-    clearSelection,
     setBulkDeleteDialog,
     handleDownloadSelected,
-  } = useFiles()
+  } = useFilesActions()
+
+  const viewMode = useFilesStore((s) => s.viewMode)
+  const sortBy = useFilesStore((s) => s.sortBy)
+  const sortOrder = useFilesStore((s) => s.sortOrder)
+  const selectedPaths = useFilesStore((s) => s.selectedPaths)
+  const setViewMode = useFilesStore((s) => s.setViewMode)
+  const setSortBy = useFilesStore((s) => s.setSortBy)
+  const toggleSortOrder = useFilesStore((s) => s.toggleSortOrder)
+  const toggleSidebar = useFilesStore((s) => s.toggleSidebar)
+  const clearSelection = useFilesStore((s) => s.clearSelection)
 
   const pathParts = getPathParts(currentPath)
   const selectedCount = selectedPaths.size
@@ -119,12 +118,25 @@ export function FilesToolbar() {
           {/* Navigation Bar */}
           <div className="flex items-center gap-2 px-4 py-3">
             {/* Sidebar toggle (mobile) */}
-            <Button variant="ghost" size="icon" onClick={toggleSidebar} className="shrink-0 md:hidden" aria-label="Open file navigation">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleSidebar}
+              className="shrink-0 md:hidden"
+              aria-label="Open file navigation"
+            >
               <Menu className="h-4 w-4" />
             </Button>
 
             {/* Back button */}
-            <Button variant="ghost" size="icon" onClick={goUp} disabled={currentPath === '/'} className="shrink-0" aria-label="Go to parent folder">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={goUp}
+              disabled={currentPath === '/'}
+              className="shrink-0"
+              aria-label="Go to parent folder"
+            >
               <ArrowLeft className="h-4 w-4" />
             </Button>
 
@@ -214,7 +226,12 @@ export function FilesToolbar() {
 
           {/* Search and Sort bar */}
           <div className="flex items-center gap-3 px-4 pb-3">
-            <SearchInput value={searchQuery} onChange={setSearchQuery} placeholder="Filter files..." className="flex-1" />
+            <SearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Filter files..."
+              className="flex-1"
+            />
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

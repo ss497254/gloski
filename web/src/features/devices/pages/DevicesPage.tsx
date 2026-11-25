@@ -8,16 +8,21 @@ import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Skeleton } from '@/ui/skeleton'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/ui/table'
 import { DeployDeviceDialog, EmptyState, StatusBadge, StatusDot, TableControls, UsageBar } from '@/shared/components'
-import { Activity, ArrowUpRight, CircleAlert, Play, Plus, Radar, RefreshCw, RotateCw, Square, Trash2, Wifi } from 'lucide-react'
+import {
+  Activity,
+  ArrowUpRight,
+  CircleAlert,
+  Play,
+  Plus,
+  Radar,
+  RefreshCw,
+  RotateCw,
+  Square,
+  Trash2,
+  Wifi,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { paginate, sortDevices, type DeviceSort } from '../lib/table'
 import { Link, useNavigate } from 'react-router-dom'
@@ -43,10 +48,7 @@ function DeviceRow({ device, hidden }: { device: FleetDevice; hidden: string[] }
           <StatusDot status={status} />
           <div className="min-w-0">
             <p className="flex items-center gap-2 truncate text-sm font-medium text-foreground">
-              <Link
-                to={devicePath(device.id)}
-                className="truncate hover:underline focus-visible:underline"
-              >
+              <Link to={devicePath(device.id)} className="truncate hover:underline focus-visible:underline">
                 {device.name}
               </Link>
               {device.master && (
@@ -60,9 +62,7 @@ function DeviceRow({ device, hidden }: { device: FleetDevice; hidden: string[] }
             </p>
             <p className="truncate text-xs text-muted-foreground">{device.hostname || device.url}</p>
             {problem && (
-              <p
-                className="mt-1 max-w-md whitespace-normal text-xs text-destructive"
-              >
+              <p className="mt-1 max-w-md whitespace-normal text-xs text-destructive">
                 {problem}
                 {hostKeyChanged && (
                   <Button
@@ -80,8 +80,8 @@ function DeviceRow({ device, hidden }: { device: FleetDevice; hidden: string[] }
             {!online && !problem && (
               <p className="mt-1 max-w-md whitespace-normal text-xs text-muted-foreground">
                 No live agent session
-                {device.last_seen ? ` · last seen ${formatRelativeTime(device.last_seen)}` : ''}. Diagnose to find
-                where the link breaks.
+                {device.last_seen ? ` · last seen ${formatRelativeTime(device.last_seen)}` : ''}. Diagnose to find where
+                the link breaks.
               </p>
             )}
           </div>
@@ -112,7 +112,9 @@ function DeviceRow({ device, hidden }: { device: FleetDevice; hidden: string[] }
         </TableCell>
       )}
       {show('seen') && (
-        <TableCell className="px-4 py-3 text-xs text-muted-foreground">{formatRelativeTime(device.last_seen)}</TableCell>
+        <TableCell className="px-4 py-3 text-xs text-muted-foreground">
+          {formatRelativeTime(device.last_seen)}
+        </TableCell>
       )}
       <TableCell className="px-4 py-3">
         <div className="flex items-center justify-end gap-1">
@@ -176,15 +178,15 @@ export function DevicesPage() {
   const { mode, info, devices, connected, error, refresh } = useTower()
   const [deployOpen, setDeployOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [sort, setSort] = useState('name')
+  const [sort, setSort] = useState<DeviceSort>('name')
   const [hidden, setHidden] = useState<string[]>([])
   const [pageSize, setPageSize] = useState(25)
   const [page, setPage] = useState(0)
 
-  const sorted = useMemo(() => sortDevices(devices, sort as DeviceSort), [devices, sort])
+  const sorted = useMemo(() => sortDevices(devices, sort), [devices, sort])
   const { visible, pageCount, currentPage, first, last } = useMemo(
     () => paginate(sorted, page, pageSize),
-    [sorted, page, pageSize],
+    [sorted, page, pageSize]
   )
 
   const toggleField = (field: string) =>
@@ -233,7 +235,10 @@ export function DevicesPage() {
               { value: 'uptime', label: 'Uptime' },
               { value: 'seen', label: 'Last seen' },
             ]}
-            onSortChange={setSort}
+            onSortChange={(next) => {
+              setSort(next as DeviceSort)
+              setPage(0)
+            }}
             visibleFields={['status', 'usage', 'network', 'uptime', 'seen'].filter((field) => !hidden.includes(field))}
             fieldOptions={[
               { value: 'status', label: 'Status' },
@@ -268,7 +273,12 @@ export function DevicesPage() {
             <RefreshCw className={cn('mr-2 h-4 w-4', refreshing && 'animate-spin')} />
             Refresh
           </Button>
-          <Button size="sm" onClick={() => setDeployOpen(true)} disabled={deployDisabled} title={deployDisabled ? "The master has no agent builds; run 'make build'" : undefined}>
+          <Button
+            size="sm"
+            onClick={() => setDeployOpen(true)}
+            disabled={deployDisabled}
+            title={deployDisabled ? "The master has no agent builds; run 'make build'" : undefined}
+          >
             <Plus className="mr-2 h-4 w-4" />
             Deploy agent
           </Button>

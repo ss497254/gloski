@@ -14,6 +14,12 @@ interface UseFileOperationsOptions {
   loadDirectory: (path: string) => Promise<void>
 }
 
+const BULK_DELETE_CONCURRENCY = 4
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
 /** Groups file mutations, upload state and their dialogs behind one feature hook. */
 export function useFileOperations({
   device,
@@ -44,39 +50,39 @@ export function useFileOperations({
   const handleCreateFolder = useCallback(async () => {
     if (!newName.trim()) return
     try {
-      await device.getClient().files.mkdir(joinPath(currentPath, newName))
+      unwrap(await device.getClient().files.mkdir(joinPath(currentPath, newName)))
       toast.success('Folder created')
       setNewFolderDialog(false)
       setNewName('')
       void loadDirectory(currentPath)
-    } catch {
-      toast.error('Failed to create folder')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to create folder'))
     }
   }, [device, newName, currentPath, loadDirectory])
 
   const handleCreateFile = useCallback(async () => {
     if (!newName.trim()) return
     try {
-      await device.getClient().files.write(joinPath(currentPath, newName), '')
+      unwrap(await device.getClient().files.write(joinPath(currentPath, newName), ''))
       toast.success('File created')
       setNewFileDialog(false)
       setNewName('')
       void loadDirectory(currentPath)
-    } catch {
-      toast.error('Failed to create file')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to create file'))
     }
   }, [device, newName, currentPath, loadDirectory])
 
   const handleDelete = useCallback(async () => {
     if (!deleteDialog) return
     try {
-      await device.getClient().files.delete(deleteDialog.path)
+      unwrap(await device.getClient().files.delete(deleteDialog.path))
       toast.success(`${deleteDialog.type === 'directory' ? 'Folder' : 'File'} deleted`)
       setDeleteDialog(null)
       if (selectedFilePath === deleteDialog.path) clearPreview()
       void loadDirectory(currentPath)
-    } catch {
-      toast.error('Failed to delete')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to delete'))
     }
   }, [device, deleteDialog, selectedFilePath, currentPath, loadDirectory, clearPreview])
 
@@ -84,24 +90,41 @@ export function useFileOperations({
     if (!renameDialog || !newName.trim()) return
     const newPath = joinPath(getParentPath(renameDialog.path), newName)
     try {
-      await device.getClient().files.rename(renameDialog.path, newPath)
+      unwrap(await device.getClient().files.rename(renameDialog.path, newPath))
       toast.success('Renamed successfully')
       setRenameDialog(null)
       setNewName('')
       if (selectedFilePath === renameDialog.path) clearPreview()
       void loadDirectory(currentPath)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to rename')
+      toast.error(errorMessage(err, 'Failed to rename'))
     }
   }, [device, renameDialog, newName, selectedFilePath, currentPath, loadDirectory, clearPreview])
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedPaths.size === 0) return
-    const results = await Promise.allSettled(
-      Array.from(selectedPaths).map((path) => device.getClient().files.delete(path))
-    )
-    const successCount = results.filter((result) => result.status === 'fulfilled').length
-    const failCount = results.length - successCount
+    const paths = Array.from(selectedPaths)
+    let successCount = 0
+    const failures: string[] = []
+
+    for (let i = 0; i < paths.length; i += BULK_DELETE_CONCURRENCY) {
+      const batch = paths.slice(i, i + BULK_DELETE_CONCURRENCY)
+      const results = await Promise.allSettled(
+        batch.map(async (path) => {
+          unwrap(await device.getClient().files.delete(path))
+          return path
+        })
+      )
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled') {
+          successCount++
+          if (selectedFilePath === result.value) clearPreview()
+        } else {
+          const reason = errorMessage(result.reason, 'Failed')
+          failures.push(`${batch[index]} (${reason})`)
+        }
+      })
+    }
 
     setBulkDeleteDialog(false)
     clearSelection()
@@ -109,23 +132,26 @@ export function useFileOperations({
       toast.success(`Deleted ${successCount} item(s)`)
       void loadDirectory(currentPath)
     }
-    if (failCount > 0) toast.error(`Failed to delete ${failCount} item(s)`)
-  }, [device, selectedPaths, currentPath, loadDirectory, clearSelection])
+    if (failures.length > 0) {
+      const preview = failures.slice(0, 2).join(', ')
+      const extra = failures.length > 2 ? ` and ${failures.length - 2} more` : ''
+      toast.error(`Failed to delete ${failures.length} item(s): ${preview}${extra}`)
+    }
+  }, [device, selectedPaths, selectedFilePath, clearPreview, currentPath, loadDirectory, clearSelection])
 
   const handleDropUpload = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return
       setUploading(true)
       let successCount = 0
-      let failCount = 0
+      const failures: string[] = []
       try {
         for (const file of files) {
           try {
-            await device.getClient().files.upload(currentPath, file)
+            unwrap(await device.getClient().files.upload(currentPath, file))
             successCount++
           } catch (err) {
-            failCount++
-            console.error(`Failed to upload ${file.name}:`, err)
+            failures.push(`${file.name} (${errorMessage(err, 'upload failed')})`)
           }
         }
       } finally {
@@ -136,7 +162,9 @@ export function useFileOperations({
         toast.success(`Uploaded ${successCount} file(s)`)
         void loadDirectory(currentPath)
       }
-      if (failCount > 0) toast.error(`Failed to upload ${failCount} file(s)`)
+      if (failures.length > 0) {
+        toast.error(`Failed to upload ${failures.length} file(s): ${failures[0]}`)
+      }
     },
     [device, currentPath, loadDirectory]
   )
@@ -181,19 +209,19 @@ export function useFileOperations({
         const folder = getPinnedFolderByPath(entry.path)
         if (!folder) return
         try {
-          await device.getClient().files.pinned.unpin(folder.id)
+          unwrap(await device.getClient().files.pinned.unpin(folder.id))
           removePinnedFolder(folder.id)
           toast.success('Folder unpinned')
-        } catch {
-          toast.error('Failed to unpin folder')
+        } catch (err) {
+          toast.error(errorMessage(err, 'Failed to unpin folder'))
         }
       } else {
         try {
           const folder = unwrap(await device.getClient().files.pinned.pin(entry.path, entry.name))
           addPinnedFolder(folder)
           toast.success('Folder pinned')
-        } catch {
-          toast.error('Failed to pin folder')
+        } catch (err) {
+          toast.error(errorMessage(err, 'Failed to pin folder'))
         }
       }
     },
@@ -203,11 +231,11 @@ export function useFileOperations({
   const handleSidebarUnpin = useCallback(
     async (id: string) => {
       try {
-        await device.getClient().files.pinned.unpin(toPinnedFolderId(id))
+        unwrap(await device.getClient().files.pinned.unpin(toPinnedFolderId(id)))
         removePinnedFolder(id)
         toast.success('Folder unpinned')
-      } catch {
-        toast.error('Failed to unpin folder')
+      } catch (err) {
+        toast.error(errorMessage(err, 'Failed to unpin folder'))
       }
     },
     [device, removePinnedFolder]

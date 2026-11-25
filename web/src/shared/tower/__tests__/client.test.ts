@@ -12,8 +12,8 @@ describe('tower client request logs', () => {
         new Response(JSON.stringify({ success: true, data: { id: 'deployment-1' } }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
+        })
+      )
     )
     console.debug = mock(() => {})
   })

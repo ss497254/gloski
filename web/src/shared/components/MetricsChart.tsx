@@ -208,7 +208,7 @@ export const MetricsChart = memo(function MetricsChart({
       labels: data.map((point, i) =>
         typeof point.ts === 'string'
           ? new Date(point.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          : i.toString(),
+          : i.toString()
       ),
       datasets: [
         {

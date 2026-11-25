@@ -39,9 +39,11 @@ import type { GloskiClientConfig, HealthResponse, Middleware, Result } from './t
  */
 export class GloskiClient {
   private readonly http: HttpClient
-
-  /** Authentication resource */
-  readonly auth: AuthResource
+  private _auth?: AuthResource
+  private _search?: SearchResource
+  private _packages?: PackagesResource
+  private _cron?: CronResource
+  private _downloads?: DownloadsResource
 
   /** System information and monitoring */
   readonly system: SystemResource
@@ -52,20 +54,8 @@ export class GloskiClient {
   /** Job management (ad-hoc command execution) */
   readonly jobs: JobsResource
 
-  /** File search */
-  readonly search: SearchResource
-
   /** Terminal WebSocket connections */
   readonly terminal: TerminalResource
-
-  /** Package management (optional, may not be available) */
-  readonly packages: PackagesResource
-
-  /** Cron job management (optional, may not be available) */
-  readonly cron: CronResource
-
-  /** Download manager */
-  readonly downloads: DownloadsResource
 
   /**
    * Create a new Gloski client
@@ -85,16 +75,37 @@ export class GloskiClient {
       onOnline: config.onOnline,
     })
 
-    // Initialize resources
-    this.auth = new AuthResource(this.http)
+    // Eagerly initialize the resources used by the dashboard; optional SDK
+    // resources below are instantiated lazily when accessed.
     this.system = new SystemResource(this.http)
     this.files = new FilesResource(this.http)
     this.jobs = new JobsResource(this.http)
-    this.search = new SearchResource(this.http)
     this.terminal = new TerminalResource(this.http)
-    this.packages = new PackagesResource(this.http)
-    this.cron = new CronResource(this.http)
-    this.downloads = new DownloadsResource(this.http)
+  }
+
+  /** Authentication resource */
+  get auth(): AuthResource {
+    return (this._auth ??= new AuthResource(this.http))
+  }
+
+  /** File search */
+  get search(): SearchResource {
+    return (this._search ??= new SearchResource(this.http))
+  }
+
+  /** Package management (optional, may not be available) */
+  get packages(): PackagesResource {
+    return (this._packages ??= new PackagesResource(this.http))
+  }
+
+  /** Cron job management (optional, may not be available) */
+  get cron(): CronResource {
+    return (this._cron ??= new CronResource(this.http))
+  }
+
+  /** Download manager */
+  get downloads(): DownloadsResource {
+    return (this._downloads ??= new DownloadsResource(this.http))
   }
 
   /**

@@ -1,15 +1,14 @@
 import { useCallback, useEffect } from 'react'
-import { useFiles } from '../context'
+import { useFilesActions, useFilesDirectory, useFilesUi } from '../context'
 import { useFilesStore } from '../stores/files'
 
 /**
  * Keyboard navigation hook for the files feature.
- * Consumes FilesContext for all state and actions.
  */
 export function useFilesKeyboard() {
+  const { sortedAndFilteredEntries: entries } = useFilesDirectory()
+  const { focusedIndex, isDialogOpen } = useFilesUi()
   const {
-    sortedAndFilteredEntries: entries,
-    focusedIndex,
     setFocusedIndex,
     handleEntrySelect,
     goUp,
@@ -19,8 +18,7 @@ export function useFilesKeyboard() {
     handleSelectAll,
     copyPath,
     closePreview,
-    isDialogOpen,
-  } = useFiles()
+  } = useFilesActions()
 
   // Use selectors for store values
   const selectedPaths = useFilesStore((s) => s.selectedPaths)

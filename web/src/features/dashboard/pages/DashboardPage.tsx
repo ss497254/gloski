@@ -1,27 +1,25 @@
 import { devicePath } from '@/app/navigation'
 import { PageLayout } from '@/layouts'
 import { cn, formatBytes, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
-import { useTower } from '@/shared/tower'
-import { getDashboard, getSelfTest } from '@/shared/tower/client'
-import type { DashboardSummary, FleetDevice, SelfTestResult } from '@/shared/tower/types'
+import { useMasterHealth, useTower } from '@/shared/tower'
+import { getDashboard } from '@/shared/tower/client'
+import type { DashboardSummary, FleetDevice } from '@/shared/tower/types'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Skeleton } from '@/ui/skeleton'
-import { DeployDeviceDialog, EmptyState, StatusBadge, StatusDot, StatusMark, UsageBar, type StatusTone, toneSurface } from '@/shared/components'
-import { FleetCheckMatrix, FleetHealth } from '../components'
 import {
-  Activity,
-  AlertTriangle,
-  ArrowUpRight,
-  Copy,
-  Cpu,
-  ListTodo,
-  Plus,
-  RefreshCw,
-  Server,
-  Wifi,
-} from 'lucide-react'
+  DeployDeviceDialog,
+  EmptyState,
+  StatusBadge,
+  StatusDot,
+  StatusMark,
+  UsageBar,
+  type StatusTone,
+  toneSurface,
+} from '@/shared/components'
+import { FleetCheckMatrix, FleetHealth } from '../components'
+import { Activity, AlertTriangle, ArrowUpRight, Copy, Cpu, ListTodo, Plus, RefreshCw, Server, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -40,7 +38,12 @@ function Metric({
   return (
     <Card className="group gap-0 p-4">
       <div className="flex items-center gap-3">
-        <div className={cn('flex size-11 items-center justify-center rounded-xl', tone ? toneSurface[tone] : 'bg-primary/10 text-primary')}>
+        <div
+          className={cn(
+            'flex size-11 items-center justify-center rounded-xl',
+            tone ? toneSurface[tone] : 'bg-primary/10 text-primary'
+          )}
+        >
           <Icon className="size-5" />
         </div>
         <div className="min-w-0">
@@ -97,8 +100,8 @@ function DeviceCard({ device }: { device: FleetDevice }) {
 
 export function DashboardPage() {
   const { mode, devices, info } = useTower()
+  const { result: health, loading: healthLoading, error: healthError, refresh: refreshHealth } = useMasterHealth()
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
-  const [health, setHealth] = useState<SelfTestResult | null>(null)
   const [loading, setLoading] = useState(true)
   const [deployOpen, setDeployOpen] = useState(false)
   const [showAllIssues, setShowAllIssues] = useState(false)
@@ -109,7 +112,7 @@ export function DashboardPage() {
     loadingRequest.current = true
     // The health card is optional; a slow quick_check must not delay the
     // dashboard itself.
-    void getSelfTest().then(setHealth).catch(() => undefined)
+    void refreshHealth()
     try {
       setSummary(await getDashboard())
     } catch (err) {
@@ -118,7 +121,7 @@ export function DashboardPage() {
       loadingRequest.current = false
       setLoading(false)
     }
-  }, [])
+  }, [refreshHealth])
 
   const copyReport = useCallback(async () => {
     if (!summary) return
@@ -206,7 +209,12 @@ export function DashboardPage() {
         <Metric icon={Server} label="Devices" value={String(devices.length)} />
         <Metric icon={Wifi} label="Online" value={String(online)} tone="success" />
         <Metric icon={Activity} label="Offline" value={String(offline)} tone={offline ? 'warning' : undefined} />
-        <Metric icon={AlertTriangle} label="Issues" value={String(issues.length)} tone={issues.length ? 'warning' : undefined} />
+        <Metric
+          icon={AlertTriangle}
+          label="Issues"
+          value={String(issues.length)}
+          tone={issues.length ? 'warning' : undefined}
+        />
       </div>
 
       {summary && (
@@ -217,39 +225,60 @@ export function DashboardPage() {
         />
       )}
 
-      <Link to="/settings?tab=health" className="mt-5 block">
-        <Card className="gap-0 p-4 transition-colors hover:border-primary/50">
-          <div className="flex items-center gap-3">
+      <Card className="mt-5 gap-0 p-4 transition-colors hover:border-primary/50">
+        <div className="flex items-center gap-3">
+          <Link to="/settings?tab=health" className="flex min-w-0 flex-1 items-center gap-3">
             <StatusMark
               tone={
-                !health
-                  ? 'muted'
-                  : health.status === 'critical'
-                    ? 'destructive'
-                    : health.status === 'warning'
-                      ? 'warning'
-                      : 'success'
+                healthError && !health
+                  ? 'destructive'
+                  : !health
+                    ? 'muted'
+                    : health.status === 'critical'
+                      ? 'destructive'
+                      : health.status === 'warning' || healthError
+                        ? 'warning'
+                        : 'success'
               }
             />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-medium text-muted-foreground">Master health</p>
               <p className="truncate text-sm text-foreground">
-                {!health
-                  ? 'Running the master self-test…'
-                  : health.status === 'ok'
-                    ? 'All clear. Every master check passed.'
-                    : health.status === 'critical'
-                      ? 'A master check failed and needs attention.'
-                      : `${health.lines.filter((line) => line.status === 'warning').length} to check on the master.`}
+                {healthError && !health
+                  ? `Self-test failed: ${healthError}`
+                  : !health
+                    ? 'Running the master self-test…'
+                    : healthError
+                      ? `Refresh failed (${healthError}); showing last check.`
+                      : health.status === 'ok'
+                        ? 'All clear. Every master check passed.'
+                        : health.status === 'critical'
+                          ? 'A master check failed and needs attention.'
+                          : `${health.lines.filter((line) => line.status === 'warning').length} to check on the master.`}
               </p>
             </div>
             <span className="shrink-0 text-xs text-muted-foreground">
-              {health ? `${health.lines.filter((line) => line.status === 'warning').length} warnings · ${health.lines.filter((line) => line.status === 'critical').length} failed` : 'checking'}
+              {health
+                ? `${health.lines.filter((line) => line.status === 'warning').length} warnings · ${health.lines.filter((line) => line.status === 'critical').length} failed`
+                : healthError
+                  ? 'failed'
+                  : 'checking'}
             </span>
             <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
-          </div>
-        </Card>
-      </Link>
+          </Link>
+          {healthError && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={healthLoading}
+              onClick={() => void refreshHealth()}
+            >
+              Retry
+            </Button>
+          )}
+        </div>
+      </Card>
 
       {summary?.check_matrix && <FleetCheckMatrix matrix={summary.check_matrix} />}
 
@@ -295,7 +324,10 @@ export function DashboardPage() {
           <div className="divide-y divide-border/70">
             {summary.recent_jobs.slice(0, 6).map((job) => (
               <div key={job.id} className="flex items-center gap-3 px-4 py-2 text-xs">
-                <StatusBadge status={job.status} className="min-w-[4.5rem] justify-center px-1.5 py-0 text-[10px] uppercase tracking-wider" />
+                <StatusBadge
+                  status={job.status}
+                  className="min-w-[4.5rem] justify-center px-1.5 py-0 text-[10px] uppercase tracking-wider"
+                />
                 <code className="min-w-0 flex-1 truncate font-mono text-foreground/80">{job.command}</code>
                 <span className="shrink-0 text-muted-foreground">{formatRelativeTime(job.created_at)}</span>
               </div>

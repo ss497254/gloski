@@ -8,7 +8,7 @@ import { Label } from '@/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Spinner } from '@/ui/spinner'
 import { Rocket, Server } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { toast } from 'sonner'
 
 const DEFAULT_SSH_PORT = '22'
@@ -69,12 +69,24 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
   const [deployment, setDeployment] = useState<Deployment | null>(null)
   const deploymentId = deployment?.id
 
+  // Keep the latest callbacks and SSH user outside the polling effect so
+  // parent refreshes (for example from the fleet poll) do not reset the timer.
+  const userRef = useRef(form.user)
+  const onDeployedRef = useRef(onDeployed)
+  const onOpenChangeRef = useRef(onOpenChange)
+  useEffect(() => {
+    userRef.current = form.user
+    onDeployedRef.current = onDeployed
+    onOpenChangeRef.current = onOpenChange
+  })
+
   useEffect(() => {
     if (!open) return
     let cancelled = false
 
     const bootstrap = async () => {
       setLoadingPeers(true)
+      setPeersError(null)
       setError(null)
       setStatus('idle')
       setDeployment(null)
@@ -121,10 +133,10 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
         if (cancelled) return
         setDeployment(latest)
         if (latest.status === 'running') {
-          localStorage.setItem('gloski-ssh-user', form.user)
+          localStorage.setItem('gloski-ssh-user', userRef.current)
           toast.success(`Agent deployed to ${latest.name}`)
-          onDeployed()
-          onOpenChange(false)
+          onDeployedRef.current()
+          onOpenChangeRef.current(false)
           return
         }
         if (latest.status === 'failed') {
@@ -151,7 +163,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [deploymentId, status, form.user, onDeployed, onOpenChange])
+  }, [deploymentId, status])
 
   const update = (field: keyof FormState, value: string) => {
     setForm((current) => ({ ...current, [field]: value }))
@@ -208,7 +220,9 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
 
         {!peersAvailable && peersError && (
           <Alert variant="warning">
-            <AlertDescription>Tailnet discovery unavailable ({peersError}). Enter the device address manually.</AlertDescription>
+            <AlertDescription>
+              Tailnet discovery unavailable ({peersError}). Enter the device address manually.
+            </AlertDescription>
           </Alert>
         )}
 
@@ -314,11 +328,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
               Cancel
             </Button>
             <Button type="submit" disabled={busy || !form.host.trim() || !form.user.trim()}>
-              {status === 'deploying' ? (
-                <Spinner />
-              ) : (
-                <Server className="mr-2 h-4 w-4" />
-              )}
+              {status === 'deploying' ? <Spinner /> : <Server className="mr-2 h-4 w-4" />}
               {status === 'deploying' ? 'Deploying…' : 'Deploy agent'}
             </Button>
           </DialogFooter>

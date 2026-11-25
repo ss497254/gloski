@@ -16,46 +16,33 @@ import {
   RenameDialog,
   ResizablePreview,
 } from '../components'
-import { FilesProvider, useFiles } from '../context'
+import { FilesProvider, useFilesActions, useFilesDirectory, useFilesUi, useSelectedFile } from '../context'
 import { useFilesKeyboard } from '../hooks/useFilesKeyboard'
+import { useFilesStore } from '../stores/files'
 
 /**
- * Inner component that consumes the FilesContext.
+ * Inner component that consumes the split files contexts.
  * Handles the layout and rendering of the files feature.
  */
 function FilesPageContent() {
   const { device } = useDevice()
 
+  const { currentPath, loading, error, homeDir, sortedAndFilteredEntries } = useFilesDirectory()
+  const selectedFile = useSelectedFile()
   const {
-    // Navigation
-    currentPath,
-    navigateTo,
-    refresh,
-
-    // Data
-    loading,
-    error,
-    homeDir,
-    sortedAndFilteredEntries,
-
-    // Preview
-    selectedFile,
-
-    // UI state
     searchQuery,
     focusedIndex,
-
-    // Store values
-    selectedPaths,
-    viewMode,
-    sidebarOpen,
-
-    // Store actions
-    setSidebarOpen,
-    isSelected,
-    isPinned,
-
-    // Handlers
+    uploading,
+    newFolderDialog,
+    newFileDialog,
+    deleteDialog,
+    renameDialog,
+    bulkDeleteDialog,
+    newName,
+  } = useFilesUi()
+  const {
+    navigateTo,
+    refresh,
     handleEntrySelect,
     handleEdit,
     handleDownload,
@@ -66,30 +53,24 @@ function FilesPageContent() {
     handleTogglePinEntry,
     handleSidebarUnpin,
     handleDropUpload,
-
-    // Upload
-    uploading,
-
-    // Dialogs
-    newFolderDialog,
     setNewFolderDialog,
-    newFileDialog,
     setNewFileDialog,
-    deleteDialog,
-    renameDialog,
     setRenameDialog,
-    bulkDeleteDialog,
     setBulkDeleteDialog,
-    newName,
     setNewName,
-
-    // Dialog handlers
     handleCreateFolder,
     handleCreateFile,
     handleDelete,
     handleRename,
     handleBulkDelete,
-  } = useFiles()
+  } = useFilesActions()
+
+  const selectedPaths = useFilesStore((s) => s.selectedPaths)
+  const viewMode = useFilesStore((s) => s.viewMode)
+  const sidebarOpen = useFilesStore((s) => s.sidebarOpen)
+  const setSidebarOpen = useFilesStore((s) => s.setSidebarOpen)
+  const isSelected = useFilesStore((s) => s.isSelected)
+  const isPinned = useFilesStore((s) => s.isPinned)
 
   // Keyboard navigation
   useFilesKeyboard()

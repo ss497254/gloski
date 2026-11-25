@@ -69,7 +69,7 @@ export class DeviceClient {
       if (!(err instanceof Error)) {
         return { status: this.status, stats: null, statsError: 'Unknown error' }
       }
-      if (err.name === 'AbortError') {
+      if (err.name === 'AbortError' || err.message === 'Request cancelled') {
         return { status: this.status, stats: null, statsError: 'Request cancelled' }
       }
       if (err.message.includes('401')) {
