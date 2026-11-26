@@ -1,5 +1,5 @@
 import { useSettingsStore } from '@/shared/store/settings'
-import { NavigationProgress, PageLoader } from '@/shared/components'
+import { NavigationProgress, PageLoader, StatusDot } from '@/shared/components'
 import { useTower } from '@/shared/tower'
 import { Button } from '@/ui/button'
 import { TooltipProvider } from '@/ui/tooltip'
@@ -10,7 +10,16 @@ import { MobileSidebar, Sidebar } from './Sidebar'
 
 export function AppLayout() {
   const { toggleMobileSidebar } = useSettingsStore()
-  const { mode } = useTower()
+  const { mode, connected, info } = useTower()
+
+  const statusLabel =
+    mode === 'loading'
+      ? 'Connecting…'
+      : mode === 'standalone'
+        ? 'Standalone'
+        : connected
+          ? info?.name || 'Live'
+          : 'Reconnecting…'
 
   return (
     <TooltipProvider delayDuration={0}>
@@ -24,8 +33,9 @@ export function AppLayout() {
             </div>
             <div className="flex flex-col">
               <span className="font-semibold text-foreground leading-none">Gloski</span>
-              <span className="text-[10px] text-muted-foreground leading-none mt-0.5">
-                {mode === 'loading' ? 'Connecting…' : 'Control tower'}
+              <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground leading-none mt-0.5">
+                {mode === 'tower' && <StatusDot status={connected ? 'online' : 'connecting'} className="size-1.5" />}
+                {statusLabel}
               </span>
             </div>
           </div>

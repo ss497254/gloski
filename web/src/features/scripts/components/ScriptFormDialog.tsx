@@ -140,7 +140,17 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
 
             <div className="space-y-1.5">
               <Label htmlFor="script-kind">Kind</Label>
-              <NativeSelect id="script-kind" value={kind} onChange={(e) => setKind(e.target.value as ScriptKind)}>
+              <NativeSelect
+                id="script-kind"
+                value={kind}
+                onChange={(e) => {
+                  const next = e.target.value as ScriptKind
+                  setKind(next)
+                  if (!editing) {
+                    setKillOnAgentExit(next !== 'service')
+                  }
+                }}
+              >
                 <NativeSelectOption value="service">Managed service (kept running)</NativeSelectOption>
                 <NativeSelectOption value="task">Task / scheduled script</NativeSelectOption>
               </NativeSelect>
@@ -224,8 +234,12 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
               <Label htmlFor="script-enabled">Enabled</Label>
             </div>
             <div className="flex items-center gap-2">
-              <Switch id="script-kill-exit" checked={killOnAgentExit} onCheckedChange={setKillOnAgentExit} />
-              <Label htmlFor="script-kill-exit">Stop when agent exits (otherwise detached)</Label>
+              <Switch
+                id="script-kill-exit"
+                checked={!killOnAgentExit}
+                onCheckedChange={(v) => setKillOnAgentExit(!v)}
+              />
+              <Label htmlFor="script-kill-exit">Detached (survives agent restarts)</Label>
             </div>
           </div>
 

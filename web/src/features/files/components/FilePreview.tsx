@@ -1,5 +1,6 @@
 import { useDevice } from '@/shared/context'
 import { cn } from '@/shared/lib/utils'
+import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { AlertTriangle, Download, FileText, Loader2, Maximize2, Minimize2, Pencil, Save, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -43,6 +44,19 @@ export function FilePreview() {
     }
   }, [isFullScreen])
 
+  // Ctrl/Cmd + S to save while editing
+  useEffect(() => {
+    if (!isEditing) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        if (!saving) handleSave()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isEditing, saving, handleSave])
+
   // Don't render if no file is selected
   if (!selectedFile) return null
 
@@ -53,13 +67,7 @@ export function FilePreview() {
   const canEdit = isTextFile(selectedFile.name)
 
   const handleClose = () => {
-    if (hasUnsavedChanges) {
-      if (window.confirm('You have unsaved changes. Are you sure you want to close?')) {
-        closePreview()
-      }
-    } else {
-      closePreview()
-    }
+    closePreview()
   }
 
   const handleDownload = () => {
@@ -158,23 +166,28 @@ export function FilePreview() {
   const previewContent = (
     <div className={cn('flex flex-col bg-muted/20 h-full', isFullScreen && 'fixed inset-0 z-50 bg-background')}>
       {/* Header */}
-      <div className="p-3 border-b flex items-center gap-3 bg-background">
+      <div className="p-3 border-b flex flex-wrap items-center gap-2 sm:gap-3 bg-background">
         <FileText className="h-5 w-5 shrink-0 text-muted-foreground" />
         <div className="flex-1 min-w-0">
-          <p className="font-medium truncate">
-            {selectedFile.name}
-            {hasUnsavedChanges && <span className="text-warning ml-1">*</span>}
-          </p>
-          <p className="text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 min-w-0">
+            <p className="font-medium truncate">{selectedFile.name}</p>
+            {isEditing && (
+              <Badge variant={hasUnsavedChanges ? 'warning' : 'secondary'} className="text-[10px] shrink-0">
+                {hasUnsavedChanges ? 'Unsaved' : 'Editing'}
+              </Badge>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground truncate">
             {formatSize(selectedFile.size)} &bull; {formatDate(selectedFile.modified)}
+            {isEditing && <span className="hidden sm:inline"> · Ctrl/Cmd+S to save</span>}
           </p>
         </div>
 
         {/* Actions */}
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           {canEdit && !isEditing && (
             <Button variant="outline" size="sm" onClick={startEdit}>
-              <Pencil className="h-4 w-4 mr-2" />
+              <Pencil className="h-4 w-4 mr-1.5" />
               Edit
             </Button>
           )}
@@ -185,7 +198,7 @@ export function FilePreview() {
                 Cancel
               </Button>
               <Button size="sm" onClick={handleSave} disabled={saving}>
-                {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                {saving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Save className="h-4 w-4 mr-1.5" />}
                 Save
               </Button>
             </>
@@ -204,6 +217,7 @@ export function FilePreview() {
             onClick={toggleFullScreen}
             title={isFullScreen ? 'Exit full screen' : 'Full screen'}
             aria-label={isFullScreen ? 'Exit full screen' : 'Enter full screen'}
+            className="hidden md:inline-flex"
           >
             {isFullScreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </Button>

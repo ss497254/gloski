@@ -30,7 +30,7 @@ function Probe() {
     <div>
       <span data-testid="device">{deviceId}</span>
       <span data-testid="count">{count}</span>
-      <button type="button" onClick={() => setCount((value) => value + 1)}>
+      <button type="button" data-testid="increment" onClick={() => setCount((value) => value + 1)}>
         increment
       </button>
     </div>
@@ -83,7 +83,7 @@ test('remounts the device subtree when the route switches device', async () => {
   expect(host.querySelector('[data-testid="device"]')?.textContent).toBe('alpha')
   expect(host.querySelector('[data-testid="count"]')?.textContent).toBe('0')
 
-  const button = host.querySelector('button')
+  const button = host.querySelector('[data-testid="increment"]') as HTMLButtonElement | null
   if (!button) throw new Error('probe button missing')
   await act(async () => {
     button.click()

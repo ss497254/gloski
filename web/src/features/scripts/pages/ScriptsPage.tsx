@@ -1,6 +1,6 @@
 import { devicePath } from '@/app/navigation'
 import { PageLayout } from '@/layouts'
-import { EmptyState } from '@/shared/components'
+import { EmptyState, SearchInput } from '@/shared/components'
 import { formatRelativeTime } from '@/shared/lib/utils'
 import {
   deleteScript,
@@ -54,11 +54,12 @@ function statusVariant(status: string): 'success' | 'warning' | 'info' | 'destru
 }
 
 export function ScriptsPage() {
-  const { mode, devices } = useTower()
+  const { mode, devices, connected, subscribeEvent } = useTower()
   const [scripts, setScripts] = useState<Script[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [filter, setFilter] = useState<'all' | 'service' | 'task'>('all')
+  const [filter, setFilter] = useState<'all' | 'service' | 'scheduled' | 'task'>('all')
+  const [query, setQuery] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Script | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -91,14 +92,30 @@ export function ScriptsPage() {
 
   useEffect(() => {
     void load(true)
-    const timer = setInterval(() => void load(false), 5000)
-    return () => clearInterval(timer)
-  }, [load])
+    return subscribeEvent((event) => {
+      if (event.type === 'script.updated' && event.script) {
+        const updated = event.script
+        setScripts((prev) => {
+          const exists = prev.some((s) => s.id === updated.id)
+          if (!exists) return [...prev, updated].sort((a, b) => a.name.localeCompare(b.name))
+          return prev.map((s) => (s.id === updated.id ? updated : s))
+        })
+      } else if (event.type === 'script.deleted' && event.script_id) {
+        setScripts((prev) => prev.filter((s) => s.id !== event.script_id))
+      }
+    })
+  }, [load, connected, subscribeEvent])
 
   const visible = useMemo(() => {
-    if (filter === 'all') return scripts
-    return scripts.filter((s) => s.kind === filter)
-  }, [scripts, filter])
+    const q = query.trim().toLowerCase()
+    return scripts.filter((s) => {
+      if (filter === 'service' && s.kind !== 'service') return false
+      if (filter === 'scheduled' && !(s.kind === 'task' && Boolean(s.schedule))) return false
+      if (filter === 'task' && (s.kind !== 'task' || Boolean(s.schedule))) return false
+      if (!q) return true
+      return s.name.toLowerCase().includes(q) || s.command.toLowerCase().includes(q)
+    })
+  }, [scripts, filter, query])
 
   const runAction = async (key: string, fn: () => Promise<unknown>, okMessage?: string) => {
     setBusyKey(key)
@@ -130,16 +147,9 @@ export function ScriptsPage() {
   return (
     <PageLayout
       title="Scripts & Services"
-      description="Run shell tasks across devices, schedule recurring jobs, and keep long-running services alive."
+      description="Reusable tasks, schedules, and managed services across your fleet"
       actions={
         <div className="flex items-center gap-2">
-          <Tabs value={filter} onValueChange={(v) => setFilter(v as 'all' | 'service' | 'task')}>
-            <TabsList>
-              <TabsTrigger value="all">All</TabsTrigger>
-              <TabsTrigger value="service">Services</TabsTrigger>
-              <TabsTrigger value="task">Tasks</TabsTrigger>
-            </TabsList>
-          </Tabs>
           <Button variant="outline" size="sm" onClick={() => void load(true)}>
             <RefreshCw className="mr-2 h-4 w-4" />
             Refresh
@@ -162,6 +172,32 @@ export function ScriptsPage() {
           <CircleAlert />
           <AlertDescription>{error}</AlertDescription>
         </Alert>
+      )}
+
+      {scripts.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <SearchInput value={query} onChange={setQuery} placeholder="Search scripts…" className="w-full sm:w-64" />
+            <Tabs
+              value={filter}
+              onValueChange={(v) => setFilter(v as 'all' | 'service' | 'scheduled' | 'task')}
+              className="max-w-full"
+            >
+              <TabsList className="max-w-full overflow-x-auto">
+                <TabsTrigger value="all">All ({scripts.length})</TabsTrigger>
+                <TabsTrigger value="service">
+                  Services ({scripts.filter((s) => s.kind === 'service').length})
+                </TabsTrigger>
+                <TabsTrigger value="scheduled">
+                  Scheduled ({scripts.filter((s) => s.kind === 'task' && Boolean(s.schedule)).length})
+                </TabsTrigger>
+                <TabsTrigger value="task">
+                  Tasks ({scripts.filter((s) => s.kind === 'task' && !s.schedule).length})
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+        </div>
       )}
 
       {loading && scripts.length === 0 ? (
@@ -190,223 +226,233 @@ export function ScriptsPage() {
         </Card>
       ) : (
         <div className="space-y-4">
-          {visible.map((script) => (
-            <Card key={script.id}>
-              <CardHeader className="pb-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-                      <span>{script.name}</span>
-                      <Badge variant="outline">{script.kind}</Badge>
-                      {!script.enabled && <Badge variant="secondary">disabled</Badge>}
-                      {script.kind === 'service' && (
-                        <>
-                          <Badge variant="outline">restart: {script.restart_policy}</Badge>
-                          <Badge variant="secondary">
-                            {script.kill_on_agent_exit ? 'stops with agent' : 'detached'}
-                          </Badge>
-                        </>
+          {visible.map((script) => {
+            const runningTargets = script.targets.filter(
+              (t) => t.status === 'running' || t.status === 'restarting' || t.status === 'backoff'
+            ).length
+            const metaParts = [
+              script.kind === 'service'
+                ? `Service · ${runningTargets}/${script.targets.length} running · restart ${script.restart_policy}`
+                : script.schedule
+                  ? `Scheduled · ${script.schedule}`
+                  : `Task · ${script.targets.length} device${script.targets.length === 1 ? '' : 's'}`,
+              script.kind === 'service' && !script.kill_on_agent_exit ? 'detached' : null,
+            ].filter(Boolean)
+
+            return (
+              <Card key={script.id}>
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+                        <span>{script.name}</span>
+                        {!script.enabled && <Badge variant="secondary">disabled</Badge>}
+                      </CardTitle>
+                      <p className="text-xs text-muted-foreground">{metaParts.join(' · ')}</p>
+                      <p className="font-mono text-xs text-foreground/80 break-all line-clamp-2">{script.command}</p>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {script.kind === 'task' && script.targets.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busyKey === `${script.id}-run-all`}
+                          onClick={() =>
+                            void runAction(`${script.id}-run-all`, async () => {
+                              const results = await runScript(script.id)
+                              const offline = results.filter((r) => r.status !== 'running').length
+                              if (offline > 0) {
+                                toast.warning(`Started on ${results.length - offline}/${results.length} devices`)
+                              } else {
+                                toast.success(`Running on ${results.length} device(s)`)
+                              }
+                            })
+                          }
+                        >
+                          {busyKey === `${script.id}-run-all` ? (
+                            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="mr-1.5 h-3.5 w-3.5" />
+                          )}
+                          Run on all
+                        </Button>
                       )}
-                      {script.schedule && <Badge variant="info">schedule: {script.schedule}</Badge>}
-                    </CardTitle>
-                    <p className="font-mono text-xs text-muted-foreground break-all">{script.command}</p>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    {script.kind === 'task' && script.targets.length > 0 && (
                       <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busyKey === `${script.id}-run-all`}
-                        onClick={() =>
-                          void runAction(`${script.id}-run-all`, async () => {
-                            const results = await runScript(script.id)
-                            const offline = results.filter((r) => r.status !== 'running').length
-                            if (offline > 0) {
-                              toast.warning(`Started on ${results.length - offline}/${results.length} devices`)
-                            } else {
-                              toast.success(`Running on ${results.length} device(s)`)
-                            }
-                          })
-                        }
+                        size="icon-sm"
+                        variant="ghost"
+                        title="Edit script"
+                        onClick={() => {
+                          setEditing(script)
+                          setFormOpen(true)
+                        }}
                       >
-                        {busyKey === `${script.id}-run-all` ? (
-                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Play className="mr-1.5 h-3.5 w-3.5" />
-                        )}
-                        Run on all
+                        <Pencil className="h-4 w-4" />
                       </Button>
-                    )}
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title="Edit script"
-                      onClick={() => {
-                        setEditing(script)
-                        setFormOpen(true)
-                      }}
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      title="Delete script"
-                      disabled={busyKey === `${script.id}-delete`}
-                      onClick={() => {
-                        if (!window.confirm(`Delete "${script.name}"?`)) return
-                        void runAction(`${script.id}-delete`, () => deleteScript(script.id), `Deleted ${script.name}`)
-                      }}
-                    >
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-
-              <CardContent className="space-y-2">
-                {script.targets.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">No devices assigned.</p>
-                ) : (
-                  script.targets.map((target) => {
-                    const dev = deviceById.get(target.device_id)
-                    const deviceName = dev?.name ?? target.device_id
-                    const running =
-                      target.status === 'running' || target.status === 'restarting' || target.status === 'backoff'
-                    const actionBusy = busyKey?.startsWith(`${script.id}-${target.device_id}`) ?? false
-
-                    return (
-                      <div
-                        key={target.device_id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        title="Delete script"
+                        disabled={busyKey === `${script.id}-delete`}
+                        onClick={() => {
+                          if (!window.confirm(`Delete "${script.name}"?`)) return
+                          void runAction(`${script.id}-delete`, () => deleteScript(script.id), `Deleted ${script.name}`)
+                        }}
                       >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Link to={devicePath(target.device_id, 'jobs')} className="font-medium hover:underline">
-                              {deviceName}
-                            </Link>
-                            <Badge variant={statusVariant(target.status)} className="text-[10px]">
-                              {target.status}
-                            </Badge>
-                            {target.last_status && (
-                              <span className="text-xs text-muted-foreground">last: {target.last_status}</span>
-                            )}
-                            {target.last_run_at && (
-                              <span className="text-xs text-muted-foreground">
-                                {formatRelativeTime(target.last_run_at)}
-                              </span>
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+
+                <CardContent className="space-y-2">
+                  {script.targets.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No devices assigned.</p>
+                  ) : (
+                    script.targets.map((target) => {
+                      const dev = deviceById.get(target.device_id)
+                      const deviceName = dev?.name ?? target.device_id
+                      const running =
+                        target.status === 'running' || target.status === 'restarting' || target.status === 'backoff'
+                      const actionBusy = busyKey?.startsWith(`${script.id}-${target.device_id}`) ?? false
+
+                      return (
+                        <div
+                          key={target.device_id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link to={devicePath(target.device_id, 'jobs')} className="font-medium hover:underline">
+                                {deviceName}
+                              </Link>
+                              <Badge variant={statusVariant(target.status)} className="text-[10px]">
+                                {target.status}
+                              </Badge>
+                              {(target.command_override || target.cwd_override) && (
+                                <Badge variant="info" className="text-[10px]">
+                                  override
+                                </Badge>
+                              )}
+                              {target.last_status && (
+                                <span className="text-xs text-muted-foreground">last: {target.last_status}</span>
+                              )}
+                              {target.last_run_at && (
+                                <span className="text-xs text-muted-foreground">
+                                  {formatRelativeTime(target.last_run_at)}
+                                </span>
+                              )}
+                            </div>
+                            {target.last_error && (
+                              <p className="text-xs text-destructive truncate" title={target.last_error}>
+                                {target.last_error}
+                              </p>
                             )}
                           </div>
-                          {target.last_error && (
-                            <p className="text-xs text-destructive truncate" title={target.last_error}>
-                              {target.last_error}
-                            </p>
-                          )}
-                        </div>
 
-                        <div className="flex items-center gap-1">
-                          {target.current_job_id && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() =>
-                                setLogModal({
-                                  open: true,
-                                  deviceId: target.device_id,
-                                  deviceName,
-                                  jobId: target.current_job_id!,
-                                  title: script.name,
-                                })
-                              }
-                            >
-                              <FileText className="mr-1 h-3.5 w-3.5" />
-                              Logs
-                            </Button>
-                          )}
+                          <div className="flex items-center gap-1">
+                            {target.current_job_id && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  setLogModal({
+                                    open: true,
+                                    deviceId: target.device_id,
+                                    deviceName,
+                                    jobId: target.current_job_id!,
+                                    title: script.name,
+                                  })
+                                }
+                              >
+                                <FileText className="mr-1 h-3.5 w-3.5" />
+                                Logs
+                              </Button>
+                            )}
 
-                          {script.kind === 'service' ? (
-                            running ? (
-                              <>
+                            {script.kind === 'service' ? (
+                              running ? (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={actionBusy || !script.enabled}
+                                    title={!script.enabled ? 'Enable script before restarting' : undefined}
+                                    onClick={() =>
+                                      void runAction(
+                                        `${script.id}-${target.device_id}-restart`,
+                                        () => restartScriptTarget(script.id, target.device_id),
+                                        `Restarting on ${deviceName}`
+                                      )
+                                    }
+                                  >
+                                    <RotateCw className="mr-1 h-3.5 w-3.5" />
+                                    Restart
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={actionBusy}
+                                    onClick={() =>
+                                      void runAction(
+                                        `${script.id}-${target.device_id}-stop`,
+                                        () => stopScriptTarget(script.id, target.device_id),
+                                        `Stopping on ${deviceName}`
+                                      )
+                                    }
+                                  >
+                                    <Square className="mr-1 h-3.5 w-3.5" />
+                                    Stop
+                                  </Button>
+                                </>
+                              ) : (
                                 <Button
                                   size="sm"
                                   variant="outline"
                                   disabled={actionBusy || !script.enabled}
-                                  title={!script.enabled ? 'Enable script before restarting' : undefined}
+                                  title={!script.enabled ? 'Enable script before starting' : undefined}
                                   onClick={() =>
                                     void runAction(
-                                      `${script.id}-${target.device_id}-restart`,
-                                      () => restartScriptTarget(script.id, target.device_id),
-                                      `Restarting on ${deviceName}`
+                                      `${script.id}-${target.device_id}-start`,
+                                      () => startScriptTarget(script.id, target.device_id),
+                                      `Starting on ${deviceName}`
                                     )
                                   }
                                 >
-                                  <RotateCw className="mr-1 h-3.5 w-3.5" />
-                                  Restart
+                                  <Play className="mr-1 h-3.5 w-3.5" />
+                                  Start
                                 </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={actionBusy}
-                                  onClick={() =>
-                                    void runAction(
-                                      `${script.id}-${target.device_id}-stop`,
-                                      () => stopScriptTarget(script.id, target.device_id),
-                                      `Stopping on ${deviceName}`
-                                    )
-                                  }
-                                >
-                                  <Square className="mr-1 h-3.5 w-3.5" />
-                                  Stop
-                                </Button>
-                              </>
+                              )
                             ) : (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                disabled={actionBusy || !script.enabled}
-                                title={!script.enabled ? 'Enable script before starting' : undefined}
+                                disabled={actionBusy}
                                 onClick={() =>
-                                  void runAction(
-                                    `${script.id}-${target.device_id}-start`,
-                                    () => startScriptTarget(script.id, target.device_id),
-                                    `Starting on ${deviceName}`
-                                  )
+                                  void runAction(`${script.id}-${target.device_id}-run`, async () => {
+                                    const results = await runScript(script.id, [target.device_id])
+                                    const first = results[0]
+                                    if (!first || first.status !== 'running') {
+                                      toast.error(first?.error || `Failed to run on ${deviceName}`)
+                                      return
+                                    }
+                                    toast.success(`Triggered on ${deviceName}`)
+                                  })
                                 }
                               >
                                 <Play className="mr-1 h-3.5 w-3.5" />
-                                Start
+                                Run
                               </Button>
-                            )
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={actionBusy}
-                              onClick={() =>
-                                void runAction(`${script.id}-${target.device_id}-run`, async () => {
-                                  const results = await runScript(script.id, [target.device_id])
-                                  const first = results[0]
-                                  if (!first || first.status !== 'running') {
-                                    toast.error(first?.error || `Failed to run on ${deviceName}`)
-                                    return
-                                  }
-                                  toast.success(`Triggered on ${deviceName}`)
-                                })
-                              }
-                            >
-                              <Play className="mr-1 h-3.5 w-3.5" />
-                              Run
-                            </Button>
-                          )}
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    )
-                  })
-                )}
-              </CardContent>
-            </Card>
-          ))}
+                      )
+                    })
+                  )}
+                </CardContent>
+              </Card>
+            )
+          })}
         </div>
       )}
 

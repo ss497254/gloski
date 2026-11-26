@@ -62,7 +62,7 @@ function verdict(result: SelfTestResult): string {
   }
 }
 
-export function MasterHealthSettings() {
+export function MasterHealthSettings({ embedded = false }: { embedded?: boolean }) {
   const { result, loading, error, refresh } = useMasterHealth()
 
   useEffect(() => {
@@ -93,24 +93,26 @@ export function MasterHealthSettings() {
 
   return (
     <section className="space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="text-base font-semibold text-foreground">Master health</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Read-only checks of the master itself. Nothing is changed here.
-          </p>
+      {!embedded && (
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">Master health</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Read-only checks of the master itself. Nothing is changed here.
+            </p>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button variant="outline" size="sm" onClick={() => void copyReport()} disabled={!result}>
+              <Copy className="mr-2 h-4 w-4" />
+              Copy report
+            </Button>
+            <Button size="sm" onClick={() => void refresh()} disabled={loading}>
+              {loading ? <Spinner /> : <RefreshCw className="mr-2 h-4 w-4" />}
+              Run again
+            </Button>
+          </div>
         </div>
-        <div className="flex shrink-0 gap-2">
-          <Button variant="outline" size="sm" onClick={() => void copyReport()} disabled={!result}>
-            <Copy className="mr-2 h-4 w-4" />
-            Copy report
-          </Button>
-          <Button size="sm" onClick={() => void refresh()} disabled={loading}>
-            {loading ? <Spinner /> : <RefreshCw className="mr-2 h-4 w-4" />}
-            Run again
-          </Button>
-        </div>
-      </div>
+      )}
 
       {error && (
         <Alert variant="destructive">

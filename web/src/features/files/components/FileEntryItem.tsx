@@ -12,7 +12,6 @@ import type { FileEntry } from '@/shared/api'
 import { useEffect, useRef } from 'react'
 import {
   CheckSquare,
-  Code,
   Copy,
   CopyPlus,
   Download,
@@ -41,7 +40,6 @@ interface FileEntryItemProps {
   isFocused: boolean
   showCheckbox: boolean
   isPinned?: boolean
-  vsCodeUrl: string
   onSelect: (entry: FileEntry) => void
   onNavigate: (path: string) => void
   onDownload: (entry: FileEntry) => void
@@ -65,7 +63,6 @@ export function FileEntryItem({
   isFocused,
   showCheckbox,
   isPinned,
-  vsCodeUrl,
   onSelect,
   onNavigate,
   onDownload,
@@ -159,7 +156,7 @@ export function FileEntryItem({
                 'shrink-0 transition-opacity p-1.5 -m-1.5 rounded-md hover:bg-accent/50',
                 showCheckbox || isChecked
                   ? 'opacity-100'
-                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                  : 'opacity-60 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100'
               )}
             >
               {isChecked ? (
@@ -221,12 +218,6 @@ export function FileEntryItem({
                 <Terminal className="h-4 w-4 mr-2" />
                 Open in Terminal
               </Link>
-            </ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => window.open(`${vsCodeUrl}?folder=${encodeURIComponent(entry.path)}`, '_blank')}
-            >
-              <Code className="h-4 w-4 mr-2" />
-              Open in VS Code
             </ContextMenuItem>
             <ContextMenuSeparator />
             {onTogglePin && (

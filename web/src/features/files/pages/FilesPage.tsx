@@ -1,5 +1,4 @@
 import { EmptyState, FilesListSkeleton } from '@/shared/components'
-import { useDevice } from '@/shared/context'
 import { cn } from '@/shared/lib/utils'
 import { Button } from '@/ui/button'
 import { AlertCircle, Folder, Search } from 'lucide-react'
@@ -25,8 +24,6 @@ import { useFilesStore } from '../stores/files'
  * Handles the layout and rendering of the files feature.
  */
 function FilesPageContent() {
-  const { device } = useDevice()
-
   const { currentPath, loading, error, homeDir, sortedAndFilteredEntries } = useFilesDirectory()
   const selectedFile = useSelectedFile()
   const {
@@ -95,7 +92,7 @@ function FilesPageContent() {
         {/* Content */}
         <div className="flex-1 flex overflow-hidden">
           {/* File list */}
-          <div className={cn('overflow-auto flex-1', selectedFile && 'border-r')}>
+          <div className={cn('overflow-auto flex-1', selectedFile && 'hidden md:block md:border-r')}>
             {error ? (
               <EmptyState
                 icon={AlertCircle}
@@ -130,7 +127,6 @@ function FilesPageContent() {
                     isFocused={index === focusedIndex}
                     showCheckbox={selectedPaths.size > 0}
                     isPinned={entry.type === 'directory' ? isPinned(entry.path) : undefined}
-                    vsCodeUrl={device.url + '/vscode'}
                     onSelect={handleEntrySelect}
                     onNavigate={navigateTo}
                     onDownload={handleDownload}

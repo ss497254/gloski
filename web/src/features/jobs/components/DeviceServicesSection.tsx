@@ -12,7 +12,7 @@ import {
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/ui/card'
-import { FileText, Loader2, Play, RotateCw, ScrollText, Square } from 'lucide-react'
+import { FileText, Loader2, Pencil, Play, RotateCw, ScrollText, Square } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -36,8 +36,8 @@ function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'd
 
 export function DeviceServicesSection() {
   const { deviceId } = useDevice()
-  const { mode } = useTower()
-  const { fetchJobLogs, refresh: refreshJobs } = useJobs()
+  const { mode, connected, subscribeEvent } = useTower()
+  const { selectJob, loadScriptIntoRunner, refresh: refreshJobs } = useJobs()
   const [scripts, setScripts] = useState<Script[]>([])
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
@@ -53,9 +53,22 @@ export function DeviceServicesSection() {
 
   useEffect(() => {
     void load()
-    const timer = setInterval(() => void load(), 5000)
-    return () => clearInterval(timer)
-  }, [load])
+    return subscribeEvent((event) => {
+      if (event.type === 'script.updated' && event.script && deviceId) {
+        const updated = event.script
+        const target = updated.targets.find((t) => t.device_id === deviceId)
+        setScripts((prev) => {
+          if (!target) return prev.filter((s) => s.id !== updated.id)
+          const scoped: Script = { ...updated, targets: [target] }
+          const exists = prev.some((s) => s.id === updated.id)
+          if (!exists) return [...prev, scoped].sort((a, b) => a.name.localeCompare(b.name))
+          return prev.map((s) => (s.id === updated.id ? scoped : s))
+        })
+      } else if (event.type === 'script.deleted' && event.script_id) {
+        setScripts((prev) => prev.filter((s) => s.id !== event.script_id))
+      }
+    })
+  }, [load, connected, deviceId, subscribeEvent])
 
   if (mode !== 'tower' || scripts.length === 0) return null
 
@@ -74,13 +87,13 @@ export function DeviceServicesSection() {
 
   return (
     <Card>
-      <CardHeader className="pb-3 flex flex-row items-center justify-between space-y-0">
+      <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="text-sm flex items-center gap-2">
           <ScrollText className="h-4 w-4 text-muted-foreground" />
-          Managed Services & Scheduled Scripts
+          Assigned Services & Scheduled Scripts
         </CardTitle>
         <Button asChild variant="ghost" size="sm">
-          <Link to="/scripts">Manage all</Link>
+          <Link to="/scripts">Fleet scripts</Link>
         </Button>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -90,6 +103,8 @@ export function DeviceServicesSection() {
           const isService = script.kind === 'service'
           const running = target.status === 'running' || target.status === 'restarting' || target.status === 'backoff'
           const busy = busyKey?.startsWith(script.id) ?? false
+          const hasOverride = Boolean(target.command_override || target.cwd_override)
+          const effectiveCommand = target.command_override || script.command
 
           return (
             <div
@@ -99,43 +114,47 @@ export function DeviceServicesSection() {
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium truncate">{script.name}</span>
-                  <Badge variant="outline" className="text-[10px]">
-                    {script.kind}
-                  </Badge>
                   <Badge variant={targetBadgeVariant(target.status)} className="text-[10px]">
                     {target.status}
                   </Badge>
-                  {isService && (
-                    <Badge variant="outline" className="text-[10px]">
-                      restart: {script.restart_policy}
-                    </Badge>
-                  )}
-                  {script.schedule && (
-                    <Badge variant="outline" className="text-[10px]">
-                      {script.schedule}
-                    </Badge>
-                  )}
                 </div>
-                <p className="truncate font-mono text-xs text-muted-foreground">{script.command}</p>
+                <p className="text-[11px] text-muted-foreground">
+                  {[
+                    isService
+                      ? `Service · restart ${script.restart_policy}`
+                      : script.schedule
+                        ? `Schedule · ${script.schedule}`
+                        : 'Task',
+                    hasOverride ? 'device override' : null,
+                    target.last_run_at ? `last run ${formatRelativeTime(target.last_run_at)}` : null,
+                    target.consecutive_failures > 0 ? `${target.consecutive_failures} failures` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                <p className="truncate font-mono text-xs text-muted-foreground">{effectiveCommand}</p>
                 {target.last_error && (
                   <p className="text-xs text-destructive truncate" title={target.last_error}>
                     {target.last_error}
                   </p>
                 )}
-                {target.last_run_at && (
-                  <p className="text-[11px] text-muted-foreground">
-                    Last run {formatRelativeTime(target.last_run_at)}
-                    {target.consecutive_failures > 0 ? ` · ${target.consecutive_failures} consecutive failures` : ''}
-                  </p>
-                )}
               </div>
 
               <div className="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => loadScriptIntoRunner(script)}
+                  title="Load into runner to edit or override for this device"
+                >
+                  <Pencil className="h-3.5 w-3.5 mr-1" />
+                  Edit
+                </Button>
                 {target.current_job_id && (
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => void fetchJobLogs(target.current_job_id!)}
+                    onClick={() => selectJob(target.current_job_id!)}
                     title="View latest logs"
                   >
                     <FileText className="h-3.5 w-3.5 mr-1" />
@@ -218,6 +237,7 @@ export function DeviceServicesSection() {
                           toast.error(first?.error || `Failed to run ${script.name}`)
                           return
                         }
+                        if (first.job_id) selectJob(first.job_id)
                         toast.success(`Triggered ${script.name}`)
                       })
                     }

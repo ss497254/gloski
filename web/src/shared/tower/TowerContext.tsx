@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import {
   connectFleetSocket,
   deleteDevice,
@@ -9,7 +10,9 @@ import {
   stopDevice as stopDeviceRequest,
   type FleetSocket,
 } from './client'
-import type { FleetDevice, TowerInfo, TowerMode } from './types'
+import type { FleetDevice, FleetEvent, TowerInfo, TowerMode } from './types'
+
+type EventListener = (event: FleetEvent) => void
 
 interface TowerContextValue {
   mode: TowerMode
@@ -21,6 +24,8 @@ interface TowerContextValue {
   removeDevice: (id: string) => Promise<void>
   startDevice: (id: string) => Promise<void>
   stopDevice: (id: string) => Promise<void>
+  subscribeTopic: (topic: string, listener: EventListener) => () => void
+  subscribeEvent: (listener: EventListener) => () => void
 }
 
 const TowerContext = createContext<TowerContextValue | null>(null)
@@ -39,14 +44,48 @@ export function TowerProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const socketRef = useRef<FleetSocket | null>(null)
+  const topicListenersRef = useRef<Map<string, Set<EventListener>>>(new Map())
+  const globalListenersRef = useRef<Set<EventListener>>(new Set())
 
   const refresh = useCallback(async () => {
     try {
-      const list = await listDevices()
+      const [list, nextInfo] = await Promise.all([listDevices(), detectTower()])
       setDevices(sortDevices(list))
+      if (nextInfo) setInfo(nextInfo)
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load devices')
+    }
+  }, [])
+
+  const subscribeTopic = useCallback((topic: string, listener: EventListener) => {
+    const map = topicListenersRef.current
+    let set = map.get(topic)
+    const isFirst = !set || set.size === 0
+    if (!set) {
+      set = new Set()
+      map.set(topic, set)
+    }
+    set.add(listener)
+    if (isFirst) {
+      socketRef.current?.subscribe([topic])
+    }
+
+    return () => {
+      const cur = map.get(topic)
+      if (!cur) return
+      cur.delete(listener)
+      if (cur.size === 0) {
+        map.delete(topic)
+        socketRef.current?.unsubscribe([topic])
+      }
+    }
+  }, [])
+
+  const subscribeEvent = useCallback((listener: EventListener) => {
+    globalListenersRef.current.add(listener)
+    return () => {
+      globalListenersRef.current.delete(listener)
     }
   }, [])
 
@@ -68,24 +107,67 @@ export function TowerProvider({ children }: { children: ReactNode }) {
 
       socketRef.current = connectFleetSocket({
         onStatus: setConnected,
+        getInitialTopics: () => Array.from(topicListenersRef.current.keys()),
         onEvent: (event) => {
-          setDevices((current) => {
-            switch (event.type) {
-              case 'snapshot':
-              case 'devices':
-                return sortDevices(event.devices ?? current)
-              case 'device.updated': {
-                if (!event.device) return current
-                const next = current.filter((d) => d.id !== event.device!.id)
-                next.push(event.device)
-                return sortDevices(next)
+          if (
+            event.type === 'snapshot' ||
+            event.type === 'devices' ||
+            event.type === 'device.updated' ||
+            event.type === 'device.removed'
+          ) {
+            setDevices((current) => {
+              switch (event.type) {
+                case 'snapshot':
+                case 'devices':
+                  return sortDevices(event.devices ?? current)
+                case 'device.updated': {
+                  if (!event.device) return current
+                  const next = current.filter((d) => d.id !== event.device!.id)
+                  next.push(event.device)
+                  return sortDevices(next)
+                }
+                case 'device.removed':
+                  return current.filter((d) => d.id !== event.device_id)
+                default:
+                  return current
               }
-              case 'device.removed':
-                return current.filter((d) => d.id !== event.device_id)
-              default:
-                return current
+            })
+          }
+
+          if (event.type === 'notification' && event.notification) {
+            const n = event.notification
+            const fn =
+              n.level === 'error'
+                ? toast.error
+                : n.level === 'warning'
+                  ? toast.warning
+                  : n.level === 'success'
+                    ? toast.success
+                    : toast.info
+            fn(n.title, n.message ? { description: n.message } : undefined)
+          }
+
+          // Fan out to global listeners (e.g. script updates).
+          for (const listener of globalListenersRef.current) {
+            listener(event)
+          }
+
+          // Fan out to topic subscribers.
+          const topics: string[] = []
+          if (event.type === 'device.stats' && event.device_id) {
+            topics.push(`stats:${event.device_id}`)
+          } else if ((event.type === 'job.updated' || event.type === 'job.deleted') && event.device_id) {
+            topics.push(`jobs:${event.device_id}`)
+          } else if (event.type === 'job.log' && event.job_id) {
+            topics.push(`job_logs:${event.job_id}`)
+          }
+          for (const topic of topics) {
+            const listeners = topicListenersRef.current.get(topic)
+            if (!listeners) continue
+            for (const listener of listeners) {
+              listener(event)
             }
-          })
+          }
         },
       })
     }
@@ -120,8 +202,32 @@ export function TowerProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<TowerContextValue>(
-    () => ({ mode, info, devices, connected, error, refresh, removeDevice, startDevice, stopDevice }),
-    [mode, info, devices, connected, error, refresh, removeDevice, startDevice, stopDevice]
+    () => ({
+      mode,
+      info,
+      devices,
+      connected,
+      error,
+      refresh,
+      removeDevice,
+      startDevice,
+      stopDevice,
+      subscribeTopic,
+      subscribeEvent,
+    }),
+    [
+      mode,
+      info,
+      devices,
+      connected,
+      error,
+      refresh,
+      removeDevice,
+      startDevice,
+      stopDevice,
+      subscribeTopic,
+      subscribeEvent,
+    ]
   )
 
   return <TowerContext.Provider value={value}>{children}</TowerContext.Provider>

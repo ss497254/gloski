@@ -1,6 +1,6 @@
-import { deviceApiPrefix, deviceStatsSocketUrl } from '@/shared/tower'
+import { deviceApiPrefix, useTowerOptional } from '@/shared/tower'
 import type { ProcessInfo, SystemStats } from '@/shared/api'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 interface DeviceStatsState {
   stats: SystemStats | null
@@ -27,73 +27,34 @@ const EMPTY_STATE: DeviceStatsState = {
 
 const PROCESS_POLL_MS = 2500
 
-/** Live stats over the master's WebSocket proxy plus a processes poll. */
+/** Live stats over the global WebSocket topic subscription (`stats:<deviceId>`) plus processes fetch. */
 export function useDeviceStats(deviceId: string | undefined, enabled = true): DeviceStatsState {
+  const tower = useTowerOptional()
+  const subscribeTopic = tower?.subscribeTopic
+  const wsConnected = tower?.connected ?? false
+  const cachedStats = deviceId ? (tower?.devices.find((d) => d.id === deviceId)?.stats ?? null) : null
+
   const [state, setState] = useState<ScopedDeviceStatsState>({
     deviceId: undefined,
     ...EMPTY_STATE,
   })
-  const reconnectDelay = useRef(1000)
 
   useEffect(() => {
-    if (!deviceId || !enabled) return
+    if (!deviceId || !enabled || !subscribeTopic) return
 
     let stopped = false
-    let socket: WebSocket | null = null
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
     let processTimer: ReturnType<typeof setTimeout> | null = null
     let processController: AbortController | null = null
 
-    const connect = () => {
-      if (stopped) return
-      socket = new WebSocket(deviceStatsSocketUrl(deviceId))
-
-      socket.onopen = () => {
-        if (stopped) return
-        reconnectDelay.current = 1000
-        setState((current) => ({
-          ...(current.deviceId === deviceId ? current : EMPTY_STATE),
-          deviceId,
-          connected: true,
-          error: null,
-        }))
-      }
-
-      socket.onmessage = (event) => {
-        if (stopped) return
-        try {
-          const stats = JSON.parse(event.data) as SystemStats
-          setState((current) => ({
-            ...(current.deviceId === deviceId ? current : EMPTY_STATE),
-            deviceId,
-            stats,
-            error: null,
-          }))
-        } catch {
-          // Ignore malformed frames.
-        }
-      }
-
-      socket.onerror = () => {
-        if (stopped) return
-        setState((current) => ({
-          ...(current.deviceId === deviceId ? current : EMPTY_STATE),
-          deviceId,
-          connected: false,
-        }))
-      }
-
-      socket.onclose = () => {
-        if (stopped) return
-        setState((current) => ({
-          ...(current.deviceId === deviceId ? current : EMPTY_STATE),
-          deviceId,
-          connected: false,
-        }))
-        reconnectTimer = setTimeout(connect, reconnectDelay.current)
-        reconnectDelay.current = Math.min(reconnectDelay.current * 2, 15000)
-      }
-    }
+    const unsubscribe = subscribeTopic(`stats:${deviceId}`, (event) => {
+      if (stopped || event.type !== 'device.stats' || !event.stats) return
+      setState((current) => ({
+        ...(current.deviceId === deviceId ? current : EMPTY_STATE),
+        deviceId,
+        stats: event.stats!,
+        error: null,
+      }))
+    })
 
     const scheduleProcesses = () => {
       if (stopped) return
@@ -124,7 +85,7 @@ export function useDeviceStats(deviceId: string | undefined, enabled = true): De
           }))
         }
       } catch {
-        // The stats WebSocket already surfaces connectivity.
+        // The global WebSocket surfaces connectivity.
       } finally {
         if (processController === controller) {
           processController = null
@@ -144,7 +105,6 @@ export function useDeviceStats(deviceId: string | undefined, enabled = true): De
       }
     }
 
-    connect()
     void fetchProcesses()
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility)
@@ -152,23 +112,23 @@ export function useDeviceStats(deviceId: string | undefined, enabled = true): De
 
     return () => {
       stopped = true
-      if (reconnectTimer) clearTimeout(reconnectTimer)
+      unsubscribe()
       if (processTimer) clearTimeout(processTimer)
       processController?.abort()
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility)
       }
-      socket?.close()
     }
-  }, [deviceId, enabled])
+  }, [deviceId, enabled, subscribeTopic])
 
-  if (!deviceId || !enabled || state.deviceId !== deviceId) {
+  if (!deviceId || !enabled) {
     return EMPTY_STATE
   }
+  const active = state.deviceId === deviceId ? state : EMPTY_STATE
   return {
-    stats: state.stats,
-    processes: state.processes,
-    connected: state.connected,
-    error: state.error,
+    stats: active.stats ?? cachedStats,
+    processes: active.processes,
+    connected: wsConnected,
+    error: active.error,
   }
 }

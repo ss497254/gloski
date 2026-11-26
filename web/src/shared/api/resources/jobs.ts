@@ -1,12 +1,21 @@
 import { safe } from '../errors'
 import type { HttpClient, RequestOptions } from '../http'
-import type { Job, JobId, JobLogsResponse, JobStatus, JobsResponse, Result } from '../types'
+import type {
+  Job,
+  JobId,
+  JobLogPage,
+  JobLogsResponse,
+  JobStatus,
+  JobsResponse,
+  Result,
+  StartJobOptions,
+} from '../types'
 
 /**
  * Job management resource
  *
- * Jobs are ad-hoc command executions that run on the device.
- * Output is logged to files and persisted in the database.
+ * Jobs are script executions that run on the device.
+ * Output is persisted in the database and streamed via WebSocket deltas.
  */
 export class JobsResource {
   private http: HttpClient
@@ -24,15 +33,21 @@ export class JobsResource {
 
   /**
    * Start a new job
-   * @param command - Command to execute
+   * @param command - Shell script/command to execute
    * @param cwd - Working directory (optional)
+   * @param jobOptions - Optional script linkage and detachment settings
    */
-  async start(command: string, cwd?: string, options?: RequestOptions): Promise<Result<Job>> {
+  async start(
+    command: string,
+    cwd?: string,
+    jobOptions?: StartJobOptions,
+    options?: RequestOptions
+  ): Promise<Result<Job>> {
     return safe(
       this.http.request<Job>('/jobs', {
         ...options,
         method: 'POST',
-        body: { command, cwd },
+        body: { command, cwd, ...jobOptions },
       })
     )
   }
@@ -46,11 +61,36 @@ export class JobsResource {
   }
 
   /**
-   * Get job logs
+   * Get paginated byte-addressed job logs (defaults to latest tail).
+   */
+  async getLogPage(
+    id: JobId,
+    params?: { mode?: 'tail' | 'before' | 'after'; offset?: number; limit?: number },
+    options?: RequestOptions
+  ): Promise<Result<JobLogPage>> {
+    const query = new URLSearchParams()
+    if (params?.mode) query.set('mode', params.mode)
+    if (params?.offset !== undefined) query.set('offset', String(params.offset))
+    if (params?.limit !== undefined) query.set('limit', String(params.limit))
+    const suffix = query.toString()
+    return safe(this.http.request<JobLogPage>(`/jobs/${id}/logs${suffix ? `?${suffix}` : ''}`, options))
+  }
+
+  /**
+   * Get job logs as lines
    * @param id - Job ID
    */
   async getLogs(id: JobId, options?: RequestOptions): Promise<Result<string[]>> {
-    return safe(this.http.request<JobLogsResponse>(`/jobs/${id}/logs`, options).then((response) => response.logs))
+    return safe(
+      this.http.request<JobLogsResponse>(`/jobs/${id}/logs`, options).then((response) => {
+        if (Array.isArray(response.logs)) return response.logs
+        const text = response.text ?? ''
+        if (!text) return []
+        const lines = text.split('\n').map((line) => line.replace(/\r$/, ''))
+        if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+        return lines
+      })
+    )
   }
 
   /**

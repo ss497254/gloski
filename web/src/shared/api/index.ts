@@ -88,9 +88,12 @@ export type {
   // Job types
   Job,
   JobId,
+  JobLogDelta,
+  JobLogPage,
   JobLogsResponse,
   JobsResponse,
   JobStatus,
+  StartJobOptions,
   LoadAvg,
   MemoryStats,
   // Middleware types

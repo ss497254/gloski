@@ -65,6 +65,12 @@ const router = createBrowserRouter([
               Component: async () => (await import('@/features/jobs')).default,
             },
           },
+          {
+            path: 'settings',
+            lazy: {
+              Component: async () => (await import('@/features/devices')).DeviceSettingsPage,
+            },
+          },
         ],
       },
       {
@@ -78,6 +84,12 @@ const router = createBrowserRouter([
       {
         path: '/servers/:deviceId/*',
         element: <LegacyRedirect prefix="/servers" />,
+      },
+      {
+        path: '/health',
+        lazy: {
+          Component: async () => (await import('@/features/dashboard')).HealthPage,
+        },
       },
       {
         path: '/settings',

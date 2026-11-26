@@ -190,6 +190,34 @@ describe('GloskiClient resources', () => {
     expect(result.error).toBeNull()
   })
 
+  test('jobs.getLogPage() passes mode/offset/limit and jobs.getLogs() splits text lines', async () => {
+    globalThis.fetch = mock(() =>
+      Promise.resolve(
+        mockResponse({
+          success: true,
+          data: {
+            text: 'first\nsecond\n',
+            start_offset: 10,
+            end_offset: 23,
+            total_bytes: 23,
+            has_more_before: true,
+            has_more_after: false,
+          },
+        })
+      )
+    )
+    const client = setupClient()
+
+    const pageRes = await client.jobs.getLogPage(jobId('abc'), { mode: 'before', offset: 10, limit: 2048 })
+    const [pageUrl] = getLastFetchCall()
+    expect(pageUrl).toContain('/api/jobs/abc/logs?mode=before&offset=10&limit=2048')
+    expect(pageRes.data?.has_more_before).toBe(true)
+    expect(pageRes.data?.end_offset).toBe(23)
+
+    const linesRes = await client.jobs.getLogs(jobId('abc'))
+    expect(linesRes.data).toEqual(['first', 'second'])
+  })
+
   test('jobs.streamLogs() yields new log lines and stops on terminal status', async () => {
     let callCount = 0
     globalThis.fetch = mock(() => {

@@ -32,14 +32,16 @@ dashboard cards, and device pages.
 
 | Path | Purpose |
 |---|---|
-| `/` | Dashboard: fleet health verdict, needs attention, master health, check matrix, devices, recent tasks |
-| `/devices` | Device list and agent deployment |
+| `/` | Dashboard: action launchpad (devices with direct Terminal/Files/Jobs links, conditional attention alerts, recent jobs) |
+| `/devices` | Device list, search/filter, lifecycle controls, and agent deployment |
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
-| `/devices/:deviceId` | Device overview: live stats, metric history charts, processes, disconnect policy, recent changes |
-| `/devices/:deviceId/files` | File browser and text/media preview |
-| `/devices/:deviceId/terminal` | Interactive PTY terminal |
-| `/devices/:deviceId/jobs` | Managed services, ad-hoc jobs, and live logs |
-| `/settings` | Appearance, Master health self-test, About |
+| `/health` | Master self-test, fleet health verdict, and per-device check matrix |
+| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live stats, metric history charts, searchable processes, disks |
+| `/devices/:deviceId/files` | File browser and text/media viewer & editor |
+| `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status & reconnect |
+| `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
+| `/devices/:deviceId/settings` | Device agent behaviour (disconnect policy), lifecycle controls, device info, recent activity, and removal |
+| `/settings` | Preferences (theme), live Master Behaviour settings, maintenance/backups, and Control Tower runtime info (`/settings?tab=health` redirects to `/health`) |
 
 `/fleet/*` and `/servers/*` URLs redirect to the `/devices/*` routes for old
 bookmarks.
@@ -48,23 +50,22 @@ bookmarks.
 
 - **Fleet sync:** on load, the app detects the master, subscribes to the fleet
   WebSocket (`/api/fleet/ws`), and keeps the live device list synchronized.
-- **Dashboard & fleet health:** displays a verdict card with counts (`ok`,
-  `warning`, `critical`, `unknown` — never a combined numeric score), an
-  always-present "Needs attention" card with factual details, advice, and
-  explicit actions, a Master health summary card, and the fleet check matrix.
-  The matrix shows devices × check groups (`Connectivity`, `Health`, `Agent`,
-  `Jobs`, etc.), sorting red rows first while keeping skipped, stale, and
-  never-run states neutral grey.
-- **Devices list:** supports sorting, column visibility, page size selection,
-  pagination, sticky headers, inline SSH/host-key actions, and one-click
-  connection chain diagnosis.
-- **Device overview:** combines a live stats WebSocket (2-second updates for
-  current CPU, memory, network, disks, and processes) with 1-minute polled
-  metric history charts (with gap breaks for missing intervals) and a "Recent
-  changes" action card supporting undo for reversible agent actions.
-- **Master health:** Settings → Master health displays the read-only self-test
-  checklist grouped by section (`Data & storage`, `Agents & builds`, `Other`)
-  with per-section summaries and a copyable report.
+- **Dashboard & health:** `/` puts devices front and center with 1-click links
+  to Terminal, Files, and Jobs, plus clickable recent jobs and a conditional
+  "Needs attention" strip that only appears when issues or master warnings exist.
+  Full diagnostics live on `/health`, combining the master self-test, fleet
+  health verdict, and the check matrix (devices × check groups, sorting red rows
+  first while keeping skipped, stale, and never-run states neutral grey).
+- **Devices list:** supports search, status filtering (`All`, `Online`,
+  `Offline`), sorting, inline SSH/host-key actions, direct Terminal/Files/Jobs
+  shortcuts, and connection chain diagnosis.
+- **Device workspace & overview:** `/devices/:deviceId/*` shares one top bar
+  with a device switcher dropdown (preserving the current tab across switches),
+  live status/platform/uptime, equal-width `Overview | Terminal | Files | Jobs | Settings`
+  tabs, and inline recovery controls when offline. Overview streams live stats
+  via `stats:<deviceId>` on `/api/fleet/ws` with 1-minute metric history charts
+  and a searchable, sortable process table; Settings manages disconnect policy,
+  agent lifecycle actions, recent changes, and removal.
 - **Request correlation:** every master API call sends an `X-Request-ID` header
   and logs request ID, method, path, duration, and redacted JSON summaries to
   the browser console so browser actions match `api id=...` lines in the master
@@ -73,10 +74,9 @@ bookmarks.
 ## Navigation
 
 The desktop and mobile sidebar groups links into labelled sections: **Fleet**
-(Dashboard, Devices), **This device** when viewing a device route (or
-**Devices** showing the first five devices otherwise), and **Master** in the
-footer. Settings shows a live warning/failed badge from the master self-test,
-while device availability stays off the sidebar to avoid offline alert noise.
+(Dashboard, Devices, Scripts, Health — with a warning/failed badge on Health)
+and **Devices** (always accessible so switching machines is one click from
+anywhere), with Theme toggle and **Settings** in the footer.
 
 ## Theming
 

@@ -1,6 +1,8 @@
-import type { SystemStats } from '@/shared/api'
+import type { Job, JobLogDelta, SystemStats } from '@/shared/api'
 
 export type TowerMode = 'loading' | 'tower' | 'standalone'
+
+export type TowerLogLevel = 'debug' | 'info' | 'warn' | 'error'
 
 export interface TowerInfo {
   mode: string
@@ -10,11 +12,22 @@ export interface TowerInfo {
   devices: number
   online: number
   heartbeat_interval: number
+  device_timeout?: number
+  deploy_timeout?: number
+  log_level?: TowerLogLevel
+  last_maintenance_at?: string
+  last_maintenance_error?: string
   port: number
   deploy_available: boolean
   agent_builds: string[]
   tailscale_available: boolean
   tailscale_socket: string
+}
+
+export interface TowerSettingsPatch {
+  log_level?: TowerLogLevel
+  device_timeout?: number
+  deploy_timeout?: number
 }
 
 export interface Deployment {
@@ -114,6 +127,8 @@ export interface ScriptTarget {
   desired_state: 'running' | 'stopped'
   status: 'idle' | 'running' | 'restarting' | 'stopped' | 'backoff' | 'crash_loop' | 'skipped'
   current_job_id?: string
+  command_override?: string
+  cwd_override?: string
   consecutive_failures: number
   next_restart_at?: string
   last_run_at?: string
@@ -248,9 +263,36 @@ export interface DashboardSummary {
   generated_at: string
 }
 
+export interface FleetNotification {
+  level: 'info' | 'success' | 'warning' | 'error'
+  title: string
+  message?: string
+  device_id?: string
+  job_id?: string
+  script_id?: string
+}
+
 export interface FleetEvent {
-  type: 'snapshot' | 'devices' | 'device.updated' | 'device.removed'
+  type:
+    | 'snapshot'
+    | 'devices'
+    | 'device.updated'
+    | 'device.removed'
+    | 'device.stats'
+    | 'job.updated'
+    | 'job.deleted'
+    | 'job.log'
+    | 'script.updated'
+    | 'script.deleted'
+    | 'notification'
   device?: FleetDevice
   device_id?: string
   devices?: FleetDevice[]
+  stats?: SystemStats
+  job?: Job
+  job_id?: string
+  script?: Script
+  script_id?: string
+  delta?: JobLogDelta
+  notification?: FleetNotification
 }

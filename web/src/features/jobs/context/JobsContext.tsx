@@ -1,47 +1,28 @@
 /* eslint-disable react-refresh/only-export-components */
 import { useDevice } from '@/shared/context'
-import { jobId as toJobId, unwrap, type Job } from '@/shared/api'
+import { jobId as toJobId, unwrap, type Job, type StartJobOptions } from '@/shared/api'
+import { useTowerOptional, type Script } from '@/shared/tower'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Types
-// ─────────────────────────────────────────────────────────────────────────────
+import { useSearchParams } from 'react-router-dom'
 
 interface JobsContextValue {
-  // Data
   jobs: Job[]
   loading: boolean
   error: string
 
-  // Selected job
   selectedJob: string | null
-  jobLogs: string[]
+  draftScript: Script | null
+  loadScriptIntoRunner: (script: Script | null) => void
 
-  // New job form
-  newCommand: string
-  setNewCommand: (cmd: string) => void
-  newCwd: string
-  setNewCwd: (cwd: string) => void
-
-  // Actions
-  startJob: () => Promise<void>
+  startJob: (command: string, cwd?: string, options?: StartJobOptions) => Promise<Job | null>
   stopJob: (id: string) => Promise<void>
-  fetchJobLogs: (id: string) => Promise<void>
+  deleteJob: (id: string) => Promise<void>
+  selectJob: (id: string) => void
   clearSelectedJob: () => void
   refresh: () => Promise<void>
 }
 
 const JobsContext = createContext<JobsContextValue | null>(null)
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Constants
-// ─────────────────────────────────────────────────────────────────────────────
-
-const POLLING_INTERVAL = 5000
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Provider
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface JobsProviderProps {
   children: ReactNode
@@ -49,23 +30,28 @@ interface JobsProviderProps {
 
 export function JobsProvider({ children }: JobsProviderProps) {
   const { device, deviceId } = useDevice()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tower = useTowerOptional()
+  const subscribeTopic = tower?.subscribeTopic
+  const wsConnected = tower?.connected ?? false
+
   const [jobs, setJobs] = useState<Job[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [selectedJob, setSelectedJob] = useState<string | null>(() => searchParams.get('job'))
+  const [draftScript, setDraftScript] = useState<Script | null>(null)
 
-  const [newCommand, setNewCommand] = useState('')
-  const [newCwd, setNewCwd] = useState('')
+  const queryJob = searchParams.get('job')
+  useEffect(() => {
+    if (queryJob) setSelectedJob(queryJob)
+  }, [queryJob])
 
-  const [selectedJob, setSelectedJob] = useState<string | null>(null)
-  const [jobLogs, setJobLogs] = useState<string[]>([])
   const inFlightControllerRef = useRef<AbortController | null>(null)
   const requestSeqRef = useRef(0)
 
   const fetchJobs = useCallback(
     async (force = false) => {
       if (!force && inFlightControllerRef.current) return
-      if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-
       if (force) {
         inFlightControllerRef.current?.abort()
       }
@@ -106,131 +92,93 @@ export function JobsProvider({ children }: JobsProviderProps) {
     }
   }, [fetchJobs])
 
-  const startJob = useCallback(async () => {
-    if (!newCommand.trim()) return
-
-    try {
-      unwrap(await device.getClient().jobs.start(newCommand, newCwd || undefined))
-      setNewCommand('')
-      setNewCwd('')
-      setError('') // Clear error on success
-      void fetchJobs(true)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to start job')
-    }
-  }, [device, newCommand, newCwd, fetchJobs])
-
-  const stopJob = useCallback(
-    async (id: string) => {
+  const startJob = useCallback(
+    async (command: string, cwd?: string, options?: StartJobOptions): Promise<Job | null> => {
+      if (!command.trim()) return null
       try {
-        unwrap(await device.getClient().jobs.stop(toJobId(id)))
-        setError('') // Clear error on success
-        void fetchJobs(true)
+        const job = unwrap(await device.getClient().jobs.start(command, cwd || undefined, options))
+        setError('')
+        setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)])
+        setSelectedJob(job.id)
+        return job
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to stop job')
-      }
-    },
-    [device, fetchJobs]
-  )
-
-  const fetchJobLogs = useCallback(
-    async (id: string) => {
-      try {
-        const logs = unwrap(await device.getClient().jobs.getLogs(toJobId(id)))
-        setJobLogs(logs || [])
-        setSelectedJob(id)
-        setError('') // Clear error on success
-      } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to fetch logs')
+        setError(e instanceof Error ? e.message : 'Failed to start job')
+        return null
       }
     },
     [device]
   )
 
-  const clearSelectedJob = useCallback(() => {
-    setSelectedJob(null)
-    setJobLogs([])
+  const stopJob = useCallback(
+    async (id: string) => {
+      try {
+        unwrap(await device.getClient().jobs.stop(toJobId(id)))
+        setError('')
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to stop job')
+      }
+    },
+    [device]
+  )
+
+  const deleteJob = useCallback(
+    async (id: string) => {
+      try {
+        unwrap(await device.getClient().jobs.delete(toJobId(id)))
+        setJobs((prev) => prev.filter((j) => j.id !== id))
+        setSelectedJob((prev) => (prev === id ? null : prev))
+        setError('')
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to delete job')
+      }
+    },
+    [device]
+  )
+
+  const selectJob = useCallback((id: string) => {
+    setSelectedJob(id)
+    setError('')
   }, [])
 
-  const selectedJobObj = useMemo(() => jobs.find((j) => j.id === selectedJob) ?? null, [jobs, selectedJob])
-  const selectedActive = selectedJobObj
-    ? selectedJobObj.status === 'pending' || selectedJobObj.status === 'running'
-    : false
+  const clearSelectedJob = useCallback(() => {
+    setSelectedJob(null)
+    if (searchParams.has('job')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('job')
+      setSearchParams(next, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
 
-  // Live-poll logs while the selected job is still running or pending.
+  const loadScriptIntoRunner = useCallback((script: Script | null) => {
+    setDraftScript(script)
+  }, [])
+
+  // Fetch initial job list on device change / WS reconnect, then keep it synced
+  // solely via the global WebSocket `jobs:<deviceId>` topic (standalone mode
+  // was removed; TowerProvider always supplies subscribeTopic at runtime).
   useEffect(() => {
-    if (!selectedJob) return
-    let cancelled = false
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | null = null
+    void refresh()
+    if (!deviceId || !subscribeTopic) return
 
-    const pollLogs = async () => {
-      if (cancelled) return
-      try {
-        const logs = unwrap(await device.getClient().jobs.getLogs(toJobId(selectedJob), { signal: controller.signal }))
-        if (!cancelled && !controller.signal.aborted) {
-          setJobLogs(logs || [])
-        }
-      } catch {
-        // Ignore abort/transient poll errors; list polling surfaces connectivity.
+    const unsubscribe = subscribeTopic(`jobs:${deviceId}`, (event) => {
+      if (event.type === 'job.updated' && event.job) {
+        const updated = event.job
+        setJobs((prev) => {
+          const exists = prev.some((j) => j.id === updated.id)
+          if (!exists) return [updated, ...prev]
+          return prev.map((j) => (j.id === updated.id ? updated : j))
+        })
+      } else if (event.type === 'job.deleted' && event.job_id) {
+        setJobs((prev) => prev.filter((j) => j.id !== event.job_id))
       }
-      if (!cancelled && selectedActive) {
-        timer = setTimeout(() => void pollLogs(), 1200)
-      }
-    }
-
-    if (selectedActive) {
-      timer = setTimeout(() => void pollLogs(), 1200)
-    }
+    })
 
     return () => {
-      cancelled = true
-      controller.abort()
-      if (timer) clearTimeout(timer)
-    }
-  }, [device, selectedJob, selectedActive])
-
-  // Initial load and serialized polling lifecycle follow the current device.
-  useEffect(() => {
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    const schedule = () => {
-      if (stopped) return
-      if (timer) clearTimeout(timer)
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      timer = setTimeout(async () => {
-        await fetchJobs(false)
-        schedule()
-      }, POLLING_INTERVAL)
-    }
-
-    const handleVisibility = () => {
-      if (stopped || typeof document === 'undefined') return
-      if (document.visibilityState === 'visible') {
-        if (timer) clearTimeout(timer)
-        void fetchJobs(false).then(schedule)
-      } else if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
-    }
-
-    void refresh().then(schedule)
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility)
-    }
-
-    return () => {
-      stopped = true
-      if (timer) clearTimeout(timer)
+      unsubscribe()
       inFlightControllerRef.current?.abort()
       inFlightControllerRef.current = null
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility)
-      }
     }
-  }, [deviceId, refresh, fetchJobs])
+  }, [deviceId, wsConnected, subscribeTopic, refresh])
 
   const value: JobsContextValue = useMemo(
     () => ({
@@ -238,14 +186,12 @@ export function JobsProvider({ children }: JobsProviderProps) {
       loading,
       error,
       selectedJob,
-      jobLogs,
-      newCommand,
-      setNewCommand,
-      newCwd,
-      setNewCwd,
+      draftScript,
+      loadScriptIntoRunner,
       startJob,
       stopJob,
-      fetchJobLogs,
+      deleteJob,
+      selectJob,
       clearSelectedJob,
       refresh,
     }),
@@ -254,12 +200,12 @@ export function JobsProvider({ children }: JobsProviderProps) {
       loading,
       error,
       selectedJob,
-      jobLogs,
-      newCommand,
-      newCwd,
+      draftScript,
+      loadScriptIntoRunner,
       startJob,
       stopJob,
-      fetchJobLogs,
+      deleteJob,
+      selectJob,
       clearSelectedJob,
       refresh,
     ]
@@ -268,16 +214,10 @@ export function JobsProvider({ children }: JobsProviderProps) {
   return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Hook
-// ─────────────────────────────────────────────────────────────────────────────
-
 export function useJobs(): JobsContextValue {
   const context = useContext(JobsContext)
-
   if (!context) {
     throw new Error('useJobs must be used within a JobsProvider.')
   }
-
   return context
 }

@@ -59,14 +59,14 @@ function StepRow({ step, showAdvice }: { step: DiagnosisStep; showAdvice: boolea
   )
 }
 
-export function DiagnoseButton({
-  deviceId,
-  deviceName,
-  iconOnly = false,
-  variant = 'outline',
-  size = 'sm',
-}: DiagnoseButtonProps) {
-  const [open, setOpen] = useState(false)
+interface DiagnoseDialogProps {
+  deviceId: string
+  deviceName: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}
+
+export function DiagnoseDialog({ deviceId, deviceName, open, onOpenChange }: DiagnoseDialogProps) {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<Diagnosis | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -111,6 +111,80 @@ export function DiagnoseButton({
   }
 
   return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Diagnose {deviceName}</DialogTitle>
+          <DialogDescription>
+            Walks the chain from the master to the agent and stops at the first broken link.
+          </DialogDescription>
+        </DialogHeader>
+
+        {loading && (
+          <Alert role="status" className="text-sm text-muted-foreground">
+            <Spinner />
+            <AlertDescription>Checking Tailscale, SSH and the agent…</AlertDescription>
+          </Alert>
+        )}
+
+        {error && !loading && (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {result && !loading && (
+          <div className="space-y-4">
+            <Alert
+              role={result.status === 'warning' || result.status === 'critical' ? 'alert' : 'status'}
+              variant={
+                result.status === 'critical' ? 'destructive' : result.status === 'warning' ? 'warning' : 'default'
+              }
+              className={cn('items-start', verdictClasses[result.status])}
+            >
+              <StatusIcon status={result.status} className="mt-0.5 h-5 w-5" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-foreground">{result.headline}</p>
+                {result.advice && <p className="mt-1 text-sm text-muted-foreground">{result.advice}</p>}
+              </div>
+            </Alert>
+
+            <ul className="divide-y divide-border/70 rounded-md border border-border">
+              {result.steps.map((step) => (
+                <StepRow key={step.key} step={step} showAdvice={step.summary !== result.headline} />
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => void copyReport()} disabled={!result}>
+            <Copy className="mr-2 h-4 w-4" />
+            Copy report
+          </Button>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+          <Button onClick={() => void run()} disabled={loading}>
+            <RefreshCw className={cn('mr-2 h-4 w-4', loading && 'animate-spin')} />
+            Run again
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function DiagnoseButton({
+  deviceId,
+  deviceName,
+  iconOnly = false,
+  variant = 'outline',
+  size = 'sm',
+}: DiagnoseButtonProps) {
+  const [open, setOpen] = useState(false)
+
+  return (
     <>
       <Button
         variant={variant}
@@ -123,67 +197,7 @@ export function DiagnoseButton({
         {!iconOnly && 'Diagnose'}
       </Button>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Diagnose {deviceName}</DialogTitle>
-            <DialogDescription>
-              Walks the chain from the master to the agent and stops at the first broken link.
-            </DialogDescription>
-          </DialogHeader>
-
-          {loading && (
-            <Alert role="status" className="text-sm text-muted-foreground">
-              <Spinner />
-              <AlertDescription>Checking Tailscale, SSH and the agent…</AlertDescription>
-            </Alert>
-          )}
-
-          {error && !loading && (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-
-          {result && !loading && (
-            <div className="space-y-4">
-              <Alert
-                role={result.status === 'warning' || result.status === 'critical' ? 'alert' : 'status'}
-                variant={
-                  result.status === 'critical' ? 'destructive' : result.status === 'warning' ? 'warning' : 'default'
-                }
-                className={cn('items-start', verdictClasses[result.status])}
-              >
-                <StatusIcon status={result.status} className="mt-0.5 h-5 w-5" />
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-foreground">{result.headline}</p>
-                  {result.advice && <p className="mt-1 text-sm text-muted-foreground">{result.advice}</p>}
-                </div>
-              </Alert>
-
-              <ul className="divide-y divide-border/70 rounded-md border border-border">
-                {result.steps.map((step) => (
-                  <StepRow key={step.key} step={step} showAdvice={step.summary !== result.headline} />
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => void copyReport()} disabled={!result}>
-              <Copy className="mr-2 h-4 w-4" />
-              Copy report
-            </Button>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Close
-            </Button>
-            <Button onClick={() => void run()} disabled={loading}>
-              <RefreshCw className={cn('mr-2 h-4 w-4', loading && 'animate-spin')} />
-              Run again
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DiagnoseDialog deviceId={deviceId} deviceName={deviceName} open={open} onOpenChange={setOpen} />
     </>
   )
 }

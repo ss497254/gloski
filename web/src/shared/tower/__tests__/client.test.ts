@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
-import { deployDevice } from '../client'
+import {
+  connectFleetSocket,
+  deployDevice,
+  runTowerMaintenance,
+  updateScriptTarget,
+  updateTowerSettings,
+} from '../client'
 import type { DeployRequest } from '../types'
 
-describe('tower client request logs', () => {
+describe('tower client request logs and endpoints', () => {
   const originalFetch = globalThis.fetch
   const originalDebug = console.debug
+  const originalWindow = (globalThis as { window?: unknown }).window
+  const originalWebSocket = globalThis.WebSocket
 
   beforeEach(() => {
     globalThis.fetch = mock(() =>
@@ -21,6 +29,12 @@ describe('tower client request logs', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     console.debug = originalDebug
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    globalThis.WebSocket = originalWebSocket
   })
 
   test('redacts credentials and sends a request id', async () => {
@@ -46,5 +60,81 @@ describe('tower client request logs', () => {
     const [, init] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
     const headers = init.headers as Headers
     expect(headers.get('X-Request-ID')).toBeTruthy()
+  })
+
+  test('updateTowerSettings, runTowerMaintenance, and updateScriptTarget hit expected routes', async () => {
+    await updateTowerSettings({ log_level: 'debug', device_timeout: 45, deploy_timeout: 180 })
+    await runTowerMaintenance()
+    await updateScriptTarget('sc-1', 'dev-1', { command_override: 'echo hi', cwd_override: '/opt' })
+
+    const calls = (globalThis.fetch as ReturnType<typeof mock>).mock.calls as Array<[string, RequestInit]>
+    expect(calls[0][0]).toBe('/api/tower/settings')
+    expect(calls[0][1].method).toBe('PATCH')
+    expect(JSON.parse(calls[0][1].body as string)).toEqual({
+      log_level: 'debug',
+      device_timeout: 45,
+      deploy_timeout: 180,
+    })
+
+    expect(calls[1][0]).toBe('/api/tower/maintenance')
+    expect(calls[1][1].method).toBe('POST')
+
+    expect(calls[2][0]).toBe('/api/scripts/sc-1/targets/dev-1')
+    expect(calls[2][1].method).toBe('PATCH')
+    expect(JSON.parse(calls[2][1].body as string)).toEqual({
+      command_override: 'echo hi',
+      cwd_override: '/opt',
+    })
+  })
+
+  test('connectFleetSocket sends initial topics on open and supports subscribe/unsubscribe', () => {
+    const sent: string[] = []
+    class FakeWebSocket {
+      static OPEN = 1
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((e: { data: string }) => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      url: string
+      constructor(url: string) {
+        this.url = url
+        FakeWebSocket.instances.push(this)
+      }
+      send(data: string) {
+        sent.push(data)
+      }
+      close() {}
+      static instances: FakeWebSocket[] = []
+    }
+    ;(globalThis as { window?: unknown }).window = { location: { protocol: 'http:', host: '127.0.0.1:8080' } }
+    ;(globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = FakeWebSocket as unknown as typeof WebSocket
+
+    const events: unknown[] = []
+    const statuses: boolean[] = []
+    const sock = connectFleetSocket({
+      getInitialTopics: () => ['stats:dev-1'],
+      onStatus: (ok) => statuses.push(ok),
+      onEvent: (ev) => events.push(ev),
+    })
+
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(FakeWebSocket.instances[0].url).toBe('ws://127.0.0.1:8080/api/fleet/ws')
+
+    FakeWebSocket.instances[0].onopen?.()
+    expect(statuses).toEqual([true])
+    expect(sent.map((s) => JSON.parse(s))).toEqual([{ action: 'subscribe', topics: ['stats:dev-1'] }])
+
+    sock.subscribe(['jobs:dev-1'])
+    sock.unsubscribe(['stats:dev-1'])
+    expect(sent.slice(1).map((s) => JSON.parse(s))).toEqual([
+      { action: 'subscribe', topics: ['jobs:dev-1'] },
+      { action: 'unsubscribe', topics: ['stats:dev-1'] },
+    ])
+
+    FakeWebSocket.instances[0].onmessage?.({ data: JSON.stringify({ type: 'job.log', job_id: 'j-1' }) })
+    expect(events).toEqual([{ type: 'job.log', job_id: 'j-1' }])
+
+    sock.close()
   })
 })

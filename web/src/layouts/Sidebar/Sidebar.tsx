@@ -1,15 +1,15 @@
-import { devicePath, mainNavItems, settingsNavItem } from '@/app/navigation'
+import { devicePath, mainNavItems, settingsNavItem, type DeviceTab } from '@/app/navigation'
+import { StatusDot } from '@/shared/components'
 import { isDarkTheme, useSettingsStore } from '@/shared/store/settings'
 import { cn } from '@/shared/lib/utils'
 import { useMasterHealth, useTower } from '@/shared/tower'
 import type { FleetDevice } from '@/shared/tower/types'
-import { Activity, ChevronLeft, ChevronRight, Layers, Moon, Sun, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Layers, Moon, Sun, X } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { NavLink, useLocation, useParams } from 'react-router-dom'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/ui/dialog'
 import { NavItem } from './NavItem'
-import { DeviceNav } from './DeviceNav'
 import { masterHealthBadge } from './sidebar-utils'
 
 function getStatusColor(status: string) {
@@ -25,6 +25,14 @@ function getStatusColor(status: string) {
     default:
       return 'bg-muted-foreground/40'
   }
+}
+
+function currentDeviceTab(pathname: string): DeviceTab {
+  if (/\/devices\/[^/]+\/terminal(?:\/|$)/.test(pathname)) return 'terminal'
+  if (/\/devices\/[^/]+\/files(?:\/|$)/.test(pathname)) return 'files'
+  if (/\/devices\/[^/]+\/jobs(?:\/|$)/.test(pathname)) return 'jobs'
+  if (/\/devices\/[^/]+\/settings(?:\/|$)/.test(pathname)) return 'settings'
+  return 'overview'
 }
 
 /** Small-caps label with a hairline, the way SMDWin groups its navigation. */
@@ -43,22 +51,30 @@ function useMasterHealthBadge() {
   return masterHealthBadge(result)
 }
 
-function SidebarDeviceLink({ device, collapsed }: { device: FleetDevice; collapsed: boolean }) {
+function SidebarDeviceLink({
+  device,
+  tab,
+  active,
+  collapsed,
+}: {
+  device: FleetDevice
+  tab: DeviceTab
+  active: boolean
+  collapsed: boolean
+}) {
   return (
-    <NavLink to={devicePath(device.id)}>
-      {({ isActive }) => (
-        <div
-          className={cn(
-            'flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors',
-            'hover:bg-accent hover:text-accent-foreground',
-            collapsed && 'justify-center px-2',
-            isActive ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'
-          )}
-        >
-          <span className={cn('h-2 w-2 rounded-full shrink-0', getStatusColor(device.status))} />
-          {!collapsed && <span className="truncate">{device.name}</span>}
-        </div>
-      )}
+    <NavLink to={devicePath(device.id, tab)} title={device.name}>
+      <div
+        className={cn(
+          'flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm transition-colors',
+          'hover:bg-accent hover:text-accent-foreground',
+          collapsed && 'justify-center px-2',
+          active ? 'bg-accent text-accent-foreground font-medium' : 'text-muted-foreground'
+        )}
+      >
+        <span className={cn('h-2 w-2 rounded-full shrink-0', getStatusColor(device.status))} />
+        {!collapsed && <span className="truncate">{device.name}</span>}
+      </div>
     </NavLink>
   )
 }
@@ -86,9 +102,10 @@ function ThemeToggle({ collapsed }: { collapsed: boolean }) {
 
 function SidebarContent({ collapsed }: { collapsed: boolean }) {
   const { deviceId } = useParams()
+  const location = useLocation()
   const { devices } = useTower()
-  const currentDevice = devices.find((device) => device.id === deviceId)
   const healthBadge = useMasterHealthBadge()
+  const activeTab = currentDeviceTab(location.pathname)
 
   return (
     <>
@@ -103,33 +120,31 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
               label={item.name}
               end={item.path === '/'}
               collapsed={collapsed}
+              badge={item.id === 'health' ? (healthBadge?.count ?? null) : null}
+              badgeTone={item.id === 'health' ? healthBadge?.tone : undefined}
             />
           ))}
         </div>
 
-        {currentDevice && (
-          <div className="mt-5">
-            <SectionLabel collapsed={collapsed}>This device</SectionLabel>
-            {!collapsed && (
-              <p className="mb-1 truncate px-3 text-[11px] text-muted-foreground/80">{currentDevice.name}</p>
-            )}
-            <DeviceNav collapsed={collapsed} />
-          </div>
-        )}
-
-        {!currentDevice && devices.length > 0 && (
+        {devices.length > 0 && (
           <div className="mt-5">
             <SectionLabel collapsed={collapsed}>Devices</SectionLabel>
-            <div className="space-y-1">
-              {devices.slice(0, 5).map((device) => (
-                <SidebarDeviceLink key={device.id} device={device} collapsed={collapsed} />
+            <div className="space-y-0.5">
+              {devices.slice(0, 8).map((device) => (
+                <SidebarDeviceLink
+                  key={device.id}
+                  device={device}
+                  tab={deviceId ? activeTab : 'overview'}
+                  active={device.id === deviceId}
+                  collapsed={collapsed}
+                />
               ))}
-              {devices.length > 5 && !collapsed && (
+              {devices.length > 8 && !collapsed && (
                 <NavLink
                   to="/devices"
-                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+                  className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
                 >
-                  <span className="text-xs">+{devices.length - 5} more</span>
+                  +{devices.length - 8} more
                 </NavLink>
               )}
             </div>
@@ -137,42 +152,41 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
         )}
       </nav>
 
-      <div className="border-t p-3 bg-background/30">
-        <SectionLabel collapsed={collapsed}>Master</SectionLabel>
-        <div className="space-y-1">
-          <NavItem
-            to="/settings?tab=health"
-            icon={Activity}
-            label="Master health"
-            collapsed={collapsed}
-            badge={healthBadge?.count ?? null}
-            badgeTone={healthBadge?.tone}
-          />
-          <ThemeToggle collapsed={collapsed} />
-          <NavItem
-            to={settingsNavItem.path}
-            icon={settingsNavItem.icon}
-            label={settingsNavItem.name}
-            collapsed={collapsed}
-          />
-        </div>
+      <div className="border-t p-3 bg-background/30 space-y-1">
+        <ThemeToggle collapsed={collapsed} />
+        <NavItem
+          to={settingsNavItem.path}
+          icon={settingsNavItem.icon}
+          label={settingsNavItem.name}
+          collapsed={collapsed}
+        />
       </div>
     </>
   )
 }
 
 function Brand({ collapsed }: { collapsed: boolean }) {
-  const { mode } = useTower()
+  const { mode, connected, info } = useTower()
+  const statusLabel =
+    mode === 'loading'
+      ? 'Connecting…'
+      : mode === 'standalone'
+        ? 'Standalone'
+        : connected
+          ? info?.name || 'Live'
+          : 'Reconnecting…'
+
   return (
-    <NavLink to="/" className="flex items-center gap-2.5">
-      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+    <NavLink to="/" className="flex items-center gap-2.5 min-w-0">
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
         <Layers className="h-4 w-4" />
       </div>
       {!collapsed && (
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0">
           <span className="font-semibold leading-none">Gloski</span>
-          <span className="text-[10px] text-muted-foreground leading-none mt-0.5">
-            {mode === 'loading' ? 'Connecting…' : 'Control tower'}
+          <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground leading-none mt-1 truncate">
+            {mode === 'tower' && <StatusDot status={connected ? 'online' : 'connecting'} className="size-1.5" />}
+            <span className="truncate">{statusLabel}</span>
           </span>
         </div>
       )}
@@ -192,7 +206,7 @@ export function Sidebar({ className }: { className?: string }) {
         className
       )}
     >
-      <div className="h-18 flex items-center justify-between px-3 border-b border-border">
+      <div className="h-16 flex items-center justify-between px-3 border-b border-border">
         <Brand collapsed={sidebarCollapsed} />
         {!sidebarCollapsed && (
           <Button variant="ghost" size="icon-sm" onClick={toggleSidebar} aria-label="Collapse sidebar">
@@ -209,7 +223,7 @@ export function Sidebar({ className }: { className?: string }) {
           size="icon-sm"
           onClick={toggleSidebar}
           aria-label="Expand sidebar"
-          className="absolute -right-3 top-6 size-6 rounded-full bg-background shadow-sm"
+          className="absolute -right-3 top-5 size-6 rounded-full bg-background shadow-sm"
         >
           <ChevronRight className="h-3.5 w-3.5" />
         </Button>

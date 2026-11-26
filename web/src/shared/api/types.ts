@@ -369,7 +369,38 @@ export interface JobsResponse {
 }
 
 export interface JobLogsResponse {
-  logs: string[]
+  logs?: string[]
+  text?: string
+  start_offset?: number
+  end_offset?: number
+  total_bytes?: number
+  has_more_before?: boolean
+  has_more_after?: boolean
+}
+
+export interface JobLogPage {
+  text: string
+  start_offset: number
+  end_offset: number
+  total_bytes: number
+  has_more_before: boolean
+  has_more_after: boolean
+}
+
+export interface JobLogDelta {
+  job_id: string
+  start_offset: number
+  end_offset: number
+  data: string
+  stderr?: boolean
+}
+
+export interface StartJobOptions {
+  script_id?: string
+  run_kind?: string
+  detach?: boolean
+  stop_command?: string
+  on_disconnect?: string
 }
 
 // =============================================================================

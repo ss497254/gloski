@@ -14,6 +14,7 @@ import type {
   FleetEvent,
   TailnetResponse,
   TowerInfo,
+  TowerSettingsPatch,
 } from './types'
 
 interface Envelope<T> {
@@ -203,6 +204,19 @@ export async function setDevicePolicy(
   })
 }
 
+export async function updateTowerSettings(patch: TowerSettingsPatch): Promise<TowerInfo> {
+  return request<TowerInfo>('/api/tower/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+export async function runTowerMaintenance(): Promise<{ last_maintenance_at: string }> {
+  return request<{ last_maintenance_at: string }>('/api/tower/maintenance', {
+    method: 'POST',
+  })
+}
+
 export async function listScripts(deviceId?: string): Promise<Script[]> {
   const query = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ''
   const data = await request<{ scripts: Script[] }>(`/api/scripts${query}`)
@@ -231,12 +245,27 @@ export async function deleteScript(id: string): Promise<void> {
   await request<null>(`/api/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-export async function runScript(id: string, deviceIds?: string[]): Promise<ScriptRunResult[]> {
+export async function runScript(
+  id: string,
+  opts?: string[] | { device_ids?: string[]; command?: string; cwd?: string }
+): Promise<ScriptRunResult[]> {
+  const body = Array.isArray(opts) ? { device_ids: opts } : opts
   const data = await request<{ results: ScriptRunResult[] }>(`/api/scripts/${encodeURIComponent(id)}/run`, {
     method: 'POST',
-    body: deviceIds ? JSON.stringify({ device_ids: deviceIds }) : undefined,
+    body: body ? JSON.stringify(body) : undefined,
   })
   return data.results ?? []
+}
+
+export async function updateScriptTarget(
+  scriptId: string,
+  deviceId: string,
+  overrides: { command_override: string; cwd_override: string }
+): Promise<ScriptTarget> {
+  return request<ScriptTarget>(`/api/scripts/${encodeURIComponent(scriptId)}/targets/${encodeURIComponent(deviceId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(overrides),
+  })
 }
 
 export async function startScriptTarget(scriptId: string, deviceId: string): Promise<ScriptTarget> {
@@ -284,25 +313,27 @@ export function deviceApiPrefix(id: string): string {
   return `/api/devices/${encodeURIComponent(id)}/api`
 }
 
-/** WebSocket URL for a device's stats stream, proxied by the master. */
-export function deviceStatsSocketUrl(id: string): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${protocol}//${window.location.host}${deviceApiPrefix(id)}/system/stats/ws`
-}
-
 export interface FleetSocket {
   close: () => void
+  subscribe: (topics: string[]) => void
+  unsubscribe: (topics: string[]) => void
 }
 
-/** Subscribe to fleet updates. Returns a handle; reconnects automatically. */
+/** Subscribe to fleet updates and dynamic topic streams. Reconnects automatically. */
 export function connectFleetSocket(handlers: {
   onEvent: (event: FleetEvent) => void
   onStatus?: (connected: boolean) => void
+  getInitialTopics?: () => string[]
 }): FleetSocket {
   let ws: WebSocket | null = null
   let stopped = false
   let attempts = 0
   let timer: ReturnType<typeof setTimeout> | null = null
+
+  const sendControl = (action: 'subscribe' | 'unsubscribe', topics: string[]) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN || topics.length === 0) return
+    ws.send(JSON.stringify({ action, topics }))
+  }
 
   const connect = () => {
     if (stopped) return
@@ -312,6 +343,10 @@ export function connectFleetSocket(handlers: {
     ws.onopen = () => {
       attempts = 0
       handlers.onStatus?.(true)
+      const topics = handlers.getInitialTopics?.() ?? []
+      if (topics.length > 0) {
+        sendControl('subscribe', topics)
+      }
     }
     ws.onmessage = (event) => {
       try {
@@ -333,6 +368,8 @@ export function connectFleetSocket(handlers: {
   connect()
 
   return {
+    subscribe: (topics: string[]) => sendControl('subscribe', topics),
+    unsubscribe: (topics: string[]) => sendControl('unsubscribe', topics),
     close: () => {
       stopped = true
       if (timer) clearTimeout(timer)
