@@ -75,7 +75,9 @@ Errors are always the **error** shape.
 | Method | Path | Response |
 |---|---|---|
 | `GET` | `/api/health` | raw `{"status":"ok"}` |
-| `GET` | `/api/tower/info` | wrapped object: `mode`, `name`, `version`, `started_at`, `devices`, `online`, `heartbeat_interval`, `port`, `deploy_available`, `agent_builds`, `tailscale_available`, `tailscale_socket` |
+| `GET` | `/api/tower/info` | wrapped object: `mode`, `name`, `version`, `started_at`, `devices`, `online`, `heartbeat_interval`, `device_timeout`, `deploy_timeout`, `log_level`, optional `last_maintenance_at`/`last_maintenance_error`, `port`, `deploy_available`, `agent_builds`, `tailscale_available`, `tailscale_socket` |
+| `PATCH` | `/api/tower/settings` | **auth**. Body: optional `log_level`, `device_timeout`, `deploy_timeout`; persists overrides in `tower_settings` and applies live; returns updated tower info |
+| `POST` | `/api/tower/maintenance` | **auth**. Runs pruning and master DB + join-token backup immediately; returns `{"last_maintenance_at": "..."}` |
 
 ## System
 
@@ -90,7 +92,7 @@ in a stable order and the UI groups them by this field.
 
 The self-test only reads state; its one write is a probe file in the data
 directory that is deleted in the same call. Checks that cannot apply yet
-(backups, log files) are present with status `skipped` and do not affect the
+(log files) are present with status `skipped` and do not affect the
 overall status.
 
 ## Fleet and deployments
@@ -128,7 +130,8 @@ All routes are **auth**.
 | `GET` | `/api/scripts/{id}` | — | wrapped `Script`; `404` when missing |
 | `PATCH` | `/api/scripts/{id}` | same fields as `POST` | wrapped `Script` (syncs `targets` while keeping existing desired state) |
 | `DELETE` | `/api/scripts/{id}` | — | wrapped `null`; cancels any active jobs on connected targets |
-| `POST` | `/api/scripts/{id}/run` | optional `device_ids` | wrapped `{"results":[RunResult]}` (one per target; offline devices return `status: "offline"` immediately) |
+| `POST` | `/api/scripts/{id}/run` | optional `device_ids`, `command`, `cwd` | wrapped `{"results":[RunResult]}` (one per target; offline devices return `status: "offline"` immediately) |
+| `PATCH` | `/api/scripts/{id}/targets/{deviceId}` | `command_override`, `cwd_override` | wrapped `Target`; sets per-device command/cwd overrides |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/start` | — | wrapped `Target`; `502` with offline reason when device is offline |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/stop` | — | wrapped `Target` |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/restart` | — | wrapped `Target`; `502` with offline reason when device is offline |
@@ -189,9 +192,9 @@ works.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | `GET` | `/api/devices/{id}/api/jobs` | — | raw `{"jobs":[Job]}`; newest 200 |
-| `POST` | `/api/devices/{id}/api/jobs` | `command` (required), `cwd` | raw `Job`; `400` when `command` is blank |
+| `POST` | `/api/devices/{id}/api/jobs` | `command` (required), `cwd`, optional `script_id`, `run_kind`, `detach`, `stop_command`, `on_disconnect` | raw `Job`; `400` when `command` is blank |
 | `GET` | `/api/devices/{id}/api/jobs/{jobId}` | — | raw `Job` |
-| `GET` | `/api/devices/{id}/api/jobs/{jobId}/logs` | — | raw `{"logs":["line", ...]}` |
+| `GET` | `/api/devices/{id}/api/jobs/{jobId}/logs` | `mode` (`tail` \| `before` \| `after`, default `tail`), `offset`, `limit` | raw `{"text":..., "start_offset":..., "end_offset":..., "total_bytes":..., "has_more_before":..., "has_more_after":...}` |
 | `POST` | `/api/devices/{id}/api/jobs/{jobId}/stop` | — | wrapped `null` |
 | `DELETE` | `/api/devices/{id}/api/jobs/{jobId}` | — | wrapped `null` |
 
@@ -234,16 +237,22 @@ WebSocket.
 
 All WebSocket handshakes go through the same origin check as writes.
 
-**Fleet** (`/api/fleet/ws`) sends text JSON:
+**Fleet** (`/api/fleet/ws`) is the global dashboard WebSocket. It accepts text
+JSON subscription frames (`{"action":"subscribe"|"unsubscribe","topics":["stats:<deviceId>","jobs:<deviceId>","job_logs:<jobId>"]}`)
+and sends text JSON events:
 
 1. `{"type":"snapshot","devices":[Device]}` immediately on connect.
 2. `{"type":"devices","devices":[Device]}` whenever the fleet changes.
+3. `{"type":"script.updated"|"script.deleted", ...}` and `{"type":"notification", ...}` globally.
+4. `{"type":"device.stats","device_id":"...","stats":Stats}` to `stats:<deviceId>` subscribers on each heartbeat.
+5. `{"type":"job.updated"|"job.deleted", ...}` to `jobs:<deviceId>` subscribers.
+6. `{"type":"job.log","job_id":"...","delta":{"start_offset":...,"end_offset":...,"data":...}}` to `job_logs:<jobId>` subscribers.
 
 A slow client is dropped rather than stalling heartbeats. The server pings
 every 25 seconds and expects a pong within 60 seconds.
 
-**Stats** (`.../stats/ws`) sends the device's cached `Stats` object every 2
-seconds while the socket is open.
+**Stats** (`.../stats/ws`) remains available as a fallback endpoint sending cached
+`Stats` every 2 seconds.
 
 ## Agent transport port
 

@@ -13,30 +13,33 @@ import (
 )
 
 func (f *fleetHandlers) handleTowerInfo(w http.ResponseWriter, r *http.Request) {
-	list, err := f.fleetSvc.List()
-	if err != nil {
-		httpapi.InternalError(w, "failed to list devices", err.Error())
+	httpapi.SuccessWithMessage(w, f.towerInfo())
+}
+
+func (f *fleetHandlers) handleUpdateTowerSettings(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[towerSettingsPatch](w, r, 64<<10)
+	if !ok {
 		return
 	}
-	online := 0
-	for i := range list {
-		if list[i].Status == fleet.StatusOnline {
-			online++
+	if err := f.updateConfig(req); err != nil {
+		if errors.Is(err, errInvalidSetting) {
+			httpapi.BadRequest(w, err.Error())
+			return
 		}
+		httpapi.InternalError(w, "failed to save settings", err.Error())
+		return
+	}
+	httpapi.SuccessWithMessage(w, f.towerInfo())
+}
+
+func (f *fleetHandlers) handleRunMaintenance(w http.ResponseWriter, r *http.Request) {
+	ranAt, err := f.runMaint()
+	if err != nil {
+		httpapi.InternalError(w, "maintenance failed", err.Error())
+		return
 	}
 	httpapi.SuccessWithMessage(w, map[string]interface{}{
-		"mode":                "master",
-		"name":                f.name,
-		"version":             f.version,
-		"started_at":          f.startedAt,
-		"devices":             len(list),
-		"online":              online,
-		"heartbeat_interval":  f.fleetSvc.HeartbeatInterval(),
-		"port":                f.port,
-		"deploy_available":    f.installer.Available(),
-		"agent_builds":        f.dist.Builds(),
-		"tailscale_available": f.tailnetClient.Available(),
-		"tailscale_socket":    f.tailnetClient.Socket(),
+		"last_maintenance_at": ranAt,
 	})
 }
 

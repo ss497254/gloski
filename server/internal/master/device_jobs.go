@@ -2,15 +2,22 @@ package master
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
+	"github.com/ss497254/gloski/internal/master/agentstream"
 )
 
 type runJobRequest struct {
-	Command string `json:"command"`
-	CWD     string `json:"cwd"`
+	Command      string `json:"command"`
+	CWD          string `json:"cwd"`
+	ScriptID     string `json:"script_id"`
+	RunKind      string `json:"run_kind"`
+	Detach       bool   `json:"detach"`
+	StopCommand  string `json:"stop_command"`
+	OnDisconnect string `json:"on_disconnect"`
 }
 
 func (d *deviceHandlers) handleListJobs(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +40,21 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID := r.PathValue("id")
-	job, err := d.agentService.RunJob(deviceID, request.Command, request.CWD)
+	var (
+		job *jobs.Job
+		err error
+	)
+	if request.ScriptID != "" || request.RunKind != "" || request.Detach || request.StopCommand != "" || request.OnDisconnect != "" {
+		job, err = d.agentService.RunJobWithOptions(deviceID, request.Command, request.CWD, agentstream.JobRunOptions{
+			ScriptID:     request.ScriptID,
+			RunKind:      request.RunKind,
+			Detach:       request.Detach,
+			StopCommand:  request.StopCommand,
+			OnDisconnect: request.OnDisconnect,
+		})
+	} else {
+		job, err = d.agentService.RunJob(deviceID, request.Command, request.CWD)
+	}
 	if err != nil {
 		d.writeDeviceError(w, deviceID, err)
 		return
@@ -68,12 +89,19 @@ func (d *deviceHandlers) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	logs, err := d.agentService.JobLogs(job.ID)
+	q := r.URL.Query()
+	mode := q.Get("mode")
+	if mode == "" {
+		mode = "tail"
+	}
+	offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	page, err := d.agentService.JobLogPage(job.ID, mode, offset, limit)
 	if err != nil {
 		writeAgentError(w, err)
 		return
 	}
-	httpapi.Success(w, map[string]interface{}{"logs": logs})
+	httpapi.Success(w, page)
 }
 
 func (d *deviceHandlers) handleCancelJob(w http.ResponseWriter, r *http.Request) {

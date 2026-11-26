@@ -47,6 +47,9 @@ type Service struct {
 	onHeartbeat func(deviceID string)
 	onConnect   func(deviceID string)
 	onJobFinish func(jobID string)
+	onJobLog    func(delta jobs.LogDelta)
+	onJobChange func(deviceID string, job *jobs.Job, deletedID string)
+	onStats     func(deviceID string, stats *system.Stats)
 	version     string
 	interval    int
 
@@ -90,6 +93,29 @@ func (svc *Service) SetHeartbeatHook(fn func(deviceID string)) {
 func (svc *Service) SetLifecycleHooks(onConnect, onJobFinish func(id string)) {
 	svc.onConnect = onConnect
 	svc.onJobFinish = onJobFinish
+}
+
+// SetEventHooks installs callbacks invoked for real-time WebSocket broadcasts
+// (live log deltas, job state updates, and device stats updates).
+func (svc *Service) SetEventHooks(
+	onJobLog func(delta jobs.LogDelta),
+	onJobChange func(deviceID string, job *jobs.Job, deletedID string),
+	onStats func(deviceID string, stats *system.Stats),
+) {
+	svc.onJobLog = onJobLog
+	svc.onJobChange = onJobChange
+	svc.onStats = onStats
+}
+
+func (svc *Service) emitJobChange(deviceID, jobID string) {
+	if svc.onJobChange == nil {
+		return
+	}
+	job, err := svc.jobs.Get(jobID)
+	if err != nil {
+		return
+	}
+	svc.onJobChange(deviceID, job, "")
 }
 
 // Connect handles one agent stream. A reconnecting agent registers again and
@@ -233,16 +259,26 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 			break
 		}
 		svc.recordMetrics(conn.deviceID, stats)
+		if stats != nil && svc.onStats != nil {
+			svc.onStats(conn.deviceID, stats)
+		}
 		if svc.onHeartbeat != nil {
 			go svc.onHeartbeat(conn.deviceID)
 		}
 	case *agentv1.AgentMessage_JobStarted:
 		if err := svc.jobs.SetPID(message.RequestId, int(payload.JobStarted.GetPid()), payload.JobStarted.GetDetached()); err != nil {
 			logger.Warn("Failed to store PID for job %s: %v", message.RequestId, err)
+			break
 		}
+		svc.emitJobChange(conn.deviceID, message.RequestId)
 	case *agentv1.AgentMessage_JobOutput:
-		if err := svc.jobs.AppendLog(message.RequestId, payload.JobOutput.GetSeq(), payload.JobOutput.GetChunk(), payload.JobOutput.GetStderr()); err != nil {
+		delta, err := svc.jobs.AppendLogDelta(message.RequestId, payload.JobOutput.GetSeq(), payload.JobOutput.GetChunk(), payload.JobOutput.GetStderr())
+		if err != nil {
 			logger.Warn("Failed to store job output for %s: %v", message.RequestId, err)
+			break
+		}
+		if delta != nil && svc.onJobLog != nil {
+			svc.onJobLog(*delta)
 		}
 	case *agentv1.AgentMessage_JobResult:
 		result := payload.JobResult
@@ -254,6 +290,7 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 			logger.Warn("Failed to finish job %s: %v", message.RequestId, err)
 			break // no ack: the agent keeps the result and offers it again
 		}
+		svc.emitJobChange(conn.deviceID, message.RequestId)
 		if svc.onJobFinish != nil {
 			go svc.onJobFinish(message.RequestId)
 		}
@@ -354,8 +391,12 @@ func (svc *Service) reconcileJobs(deviceID string, states []*agentv1.JobState) [
 		}
 		resumes = append(resumes, &agentv1.JobResume{Id: state.GetId(), AckedSeq: acked, Forget: !active})
 	}
-	if err := svc.jobs.AbandonMissing(deviceID, held, "agent restarted"); err != nil {
+	abandoned, err := svc.jobs.AbandonMissingIDs(deviceID, held, "agent restarted")
+	if err != nil {
 		logger.Warn("Failed to reconcile jobs for %s: %v", deviceID, err)
+	}
+	for _, id := range abandoned {
+		svc.emitJobChange(deviceID, id)
 	}
 	return resumes
 }

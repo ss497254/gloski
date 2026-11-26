@@ -54,6 +54,25 @@ type Job struct {
 	FinishedAt time.Time `json:"finished_at,omitempty"`
 }
 
+// LogDelta is one contiguous output slice persisted for a job.
+type LogDelta struct {
+	JobID       string `json:"job_id"`
+	StartOffset int64  `json:"start_offset"`
+	EndOffset   int64  `json:"end_offset"`
+	Data        string `json:"data"`
+	Stderr      bool   `json:"stderr,omitempty"`
+}
+
+// LogPage is one byte-addressed slice returned by paginated log reads.
+type LogPage struct {
+	Text          string `json:"text"`
+	StartOffset   int64  `json:"start_offset"`
+	EndOffset     int64  `json:"end_offset"`
+	TotalBytes    int64  `json:"total_bytes"`
+	HasMoreBefore bool   `json:"has_more_before"`
+	HasMoreAfter  bool   `json:"has_more_after"`
+}
+
 // Store persists jobs and their streamed logs in the master database.
 type Store struct {
 	db *sql.DB
@@ -121,16 +140,23 @@ func (t *Store) MarkRunning(id string) error {
 // gapNotice is written into a job's log where output was lost.
 const gapNotice = "\n[gloski: some output was lost while the agent was disconnected]\n"
 
-// AppendLog stores one streamed output chunk. seq orders a job's chunks:
-// one already stored is dropped (a replay after reconnect), and a jump is
-// recorded as a gap. seq 0 means the agent does not number its output.
+// AppendLog stores one streamed output chunk.
 func (t *Store) AppendLog(id string, seq uint64, chunk []byte, stderr bool) error {
+	_, err := t.AppendLogDelta(id, seq, chunk, stderr)
+	return err
+}
+
+// AppendLogDelta stores one streamed output chunk and returns the contiguous
+// byte-addressed delta committed to the log (or nil if dropped/empty).
+// seq orders a job's chunks: one already stored is dropped (a replay after
+// reconnect), and a jump is recorded as a gap. seq 0 means unnumbered output.
+func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool) (*LogDelta, error) {
 	if len(chunk) == 0 {
-		return nil
+		return nil, nil
 	}
 	tx, err := t.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 
@@ -139,56 +165,80 @@ func (t *Store) AppendLog(id string, seq uint64, chunk []byte, stderr bool) erro
 	var truncated bool
 	if err := tx.QueryRow(`SELECT last_seq, log_bytes, log_truncated FROM agent_jobs WHERE id = ?`, id).Scan(&last, &logBytes, &truncated); err != nil {
 		if err == sql.ErrNoRows {
-			return nil // job was deleted; discard its output
+			return nil, nil // job was deleted; discard its output
 		}
-		return err
+		return nil, err
 	}
 	now := time.Now().UTC()
+	startOffset := logBytes
+	var emitted bytes.Buffer
 	if seq != 0 {
 		if seq <= last {
-			return nil
+			return nil, nil
 		}
 		if seq > last+1 {
-			if err := appendChunk(tx, id, []byte(gapNotice), true, now, &logBytes, &truncated); err != nil {
-				return err
+			wrote, err := appendChunk(tx, id, []byte(gapNotice), true, now, &logBytes, &truncated)
+			if err != nil {
+				return nil, err
 			}
+			emitted.Write(wrote)
 		}
 		// last_seq advances even when the cap drops the chunk, so a reconnect
 		// does not replay output the master has already decided to discard.
 		if _, err := tx.Exec(`UPDATE agent_jobs SET last_seq = ? WHERE id = ?`, seq, id); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if err := appendChunk(tx, id, chunk, stderr, now, &logBytes, &truncated); err != nil {
-		return err
+	wrote, err := appendChunk(tx, id, chunk, stderr, now, &logBytes, &truncated)
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	emitted.Write(wrote)
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if emitted.Len() == 0 {
+		return nil, nil
+	}
+	return &LogDelta{
+		JobID:       id,
+		StartOffset: startOffset,
+		EndOffset:   logBytes,
+		Data:        emitted.String(),
+		Stderr:      stderr,
+	}, nil
 }
 
 // appendChunk stores one log chunk unless the job is already at its limit. The
 // chunk that crosses the limit is replaced by a single truncation notice.
-func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time, logBytes *int64, truncated *bool) error {
+func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time, logBytes *int64, truncated *bool) ([]byte, error) {
 	if *truncated {
-		return nil
+		return nil, nil
 	}
-	if *logBytes+int64(len(chunk)) > maxJobLogBytes {
-		if _, err := tx.Exec(`
-			INSERT INTO agent_job_logs (job_id, chunk, stderr, created_at) VALUES (?, ?, 1, ?)`,
-			id, []byte(truncationNotice), now); err != nil {
-			return err
-		}
+	written := chunk
+	isStderr := stderr
+	capLimit := maxJobLogBytes - int64(len(truncationNotice))
+	if *logBytes+int64(len(chunk)) > capLimit {
+		written = []byte(truncationNotice)
+		isStderr = true
 		*truncated = true
-		_, err := tx.Exec(`UPDATE agent_jobs SET log_truncated = 1 WHERE id = ?`, id)
-		return err
+		if _, err := tx.Exec(`UPDATE agent_jobs SET log_truncated = 1 WHERE id = ?`, id); err != nil {
+			return nil, err
+		}
 	}
+	startOffset := *logBytes
+	endOffset := startOffset + int64(len(written))
 	if _, err := tx.Exec(`
-		INSERT INTO agent_job_logs (job_id, chunk, stderr, created_at) VALUES (?, ?, ?, ?)`,
-		id, chunk, stderr, now); err != nil {
-		return err
+		INSERT INTO agent_job_logs (job_id, chunk, stderr, start_offset, end_offset, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		id, written, isStderr, startOffset, endOffset, now); err != nil {
+		return nil, err
 	}
-	*logBytes += int64(len(chunk))
-	_, err := tx.Exec(`UPDATE agent_jobs SET log_bytes = ? WHERE id = ?`, *logBytes, id)
-	return err
+	*logBytes = endOffset
+	if _, err := tx.Exec(`UPDATE agent_jobs SET log_bytes = ? WHERE id = ?`, *logBytes, id); err != nil {
+		return nil, err
+	}
+	return written, nil
 }
 
 // Resume reports how to pick up a job an agent says it still holds: the
@@ -206,16 +256,23 @@ func (t *Store) Resume(deviceID, id string) (ackedSeq uint64, active bool) {
 // agent still holds them. It is the reckoning after a reconnect: a job the
 // agent no longer knows about died with a previous agent process.
 func (t *Store) AbandonMissing(deviceID string, held map[string]bool, reason string) error {
+	_, err := t.AbandonMissingIDs(deviceID, held, reason)
+	return err
+}
+
+// AbandonMissingIDs marks a device's missing unfinished jobs as abandoned and
+// returns their IDs so callers can broadcast updates.
+func (t *Store) AbandonMissingIDs(deviceID string, held map[string]bool, reason string) ([]string, error) {
 	rows, err := t.db.Query(`SELECT id FROM agent_jobs WHERE device_id = ? AND status IN (?, ?)`, deviceID, JobPending, JobRunning)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var missing []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		if !held[id] {
 			missing = append(missing, id)
@@ -223,14 +280,16 @@ func (t *Store) AbandonMissing(deviceID string, held map[string]bool, reason str
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
+	var abandoned []string
 	for _, id := range missing {
 		if err := t.Abandon(id, reason); err != nil {
-			return err
+			return abandoned, err
 		}
+		abandoned = append(abandoned, id)
 	}
-	return nil
+	return abandoned, nil
 }
 
 // Abandon gives up on one unfinished job.
@@ -270,6 +329,129 @@ func (t *Store) Logs(id string) ([]string, error) {
 		lines = append(lines, buffer.String())
 	}
 	return lines, rows.Err()
+}
+
+const (
+	defaultLogPageBytes = 64 * 1024
+	minLogPageBytes     = 1024
+	maxLogPageBytes     = 512 * 1024
+)
+
+// LogPage returns one byte-addressed slice of a job's log using one strict
+// pagination pattern:
+//   - mode "tail" (default): up to limit bytes ending at total_bytes
+//   - mode "before": up to limit bytes ending at offset
+//   - mode "after": up to limit bytes starting at offset (used for gap recovery)
+func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, error) {
+	if limit <= 0 {
+		limit = defaultLogPageBytes
+	}
+	if limit < minLogPageBytes {
+		limit = minLogPageBytes
+	}
+	if limit > maxLogPageBytes {
+		limit = maxLogPageBytes
+	}
+
+	var totalBytes int64
+	if err := t.db.QueryRow(`SELECT COALESCE(MAX(end_offset), 0) FROM agent_job_logs WHERE job_id = ?`, id).Scan(&totalBytes); err != nil {
+		return nil, err
+	}
+	if totalBytes == 0 {
+		return &LogPage{}, nil
+	}
+
+	var rangeStart, rangeEnd int64
+	switch mode {
+	case "before":
+		if offset <= 0 {
+			return &LogPage{TotalBytes: totalBytes, HasMoreAfter: totalBytes > 0}, nil
+		}
+		if offset > totalBytes {
+			offset = totalBytes
+		}
+		rangeEnd = offset
+		rangeStart = max(0, rangeEnd-int64(limit))
+	case "after":
+		if offset < 0 {
+			offset = 0
+		}
+		if offset >= totalBytes {
+			return &LogPage{
+				StartOffset:   totalBytes,
+				EndOffset:     totalBytes,
+				TotalBytes:    totalBytes,
+				HasMoreBefore: totalBytes > 0,
+			}, nil
+		}
+		rangeStart = offset
+		rangeEnd = min(totalBytes, rangeStart+int64(limit))
+	default: // "tail"
+		rangeEnd = totalBytes
+		rangeStart = max(0, rangeEnd-int64(limit))
+	}
+
+	rows, err := t.db.Query(`
+		SELECT start_offset, end_offset, chunk
+		FROM agent_job_logs
+		WHERE job_id = ? AND end_offset > ? AND start_offset < ?
+		ORDER BY id ASC`,
+		id, rangeStart, rangeEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var buf bytes.Buffer
+	actualStart := int64(-1)
+	actualEnd := rangeStart
+	for rows.Next() {
+		var cs, ce int64
+		var chunk []byte
+		if err := rows.Scan(&cs, &ce, &chunk); err != nil {
+			return nil, err
+		}
+		sliceStart := max(cs, rangeStart) - cs
+		sliceEnd := min(ce, rangeEnd) - cs
+		if sliceEnd <= sliceStart || int(sliceStart) >= len(chunk) {
+			continue
+		}
+		if int(sliceEnd) > len(chunk) {
+			sliceEnd = int64(len(chunk))
+		}
+		if actualStart < 0 {
+			actualStart = cs + sliceStart
+		}
+		actualEnd = cs + sliceEnd
+		buf.Write(chunk[sliceStart:sliceEnd])
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if actualStart < 0 {
+		actualStart = rangeStart
+		actualEnd = rangeStart
+	}
+
+	raw := buf.Bytes()
+	// When slicing backwards from the middle of the stream, advance past a
+	// split first line so the returned text starts at a clean line boundary
+	// (only if a newline exists inside the window).
+	if (mode == "" || mode == "tail" || mode == "before") && actualStart > 0 {
+		if nl := bytes.IndexByte(raw, '\n'); nl >= 0 && nl+1 < len(raw) {
+			raw = raw[nl+1:]
+			actualStart += int64(nl + 1)
+		}
+	}
+
+	return &LogPage{
+		Text:          string(raw),
+		StartOffset:   actualStart,
+		EndOffset:     actualEnd,
+		TotalBytes:    totalBytes,
+		HasMoreBefore: actualStart > 0,
+		HasMoreAfter:  actualEnd < totalBytes,
+	}, nil
 }
 
 // Finish records a job's terminal result. stopped marks a job the user

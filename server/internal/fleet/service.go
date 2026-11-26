@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,7 +34,7 @@ type Registry struct {
 	store       *Store
 	deployments *DeploymentStore
 	join        string
-	timeout     time.Duration
+	timeoutNs   atomic.Int64
 	interval    int
 	version     string
 	onChange    func()
@@ -46,14 +47,15 @@ func NewRegistry(db *database.Database, cfg config.MasterConfig, version, dataDi
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{
+	reg := &Registry{
 		store:       NewStore(db),
 		deployments: NewDeploymentStore(db),
 		join:        join,
-		timeout:     time.Duration(cfg.DeviceTimeout) * time.Second,
 		interval:    cfg.HeartbeatInterval,
 		version:     version,
-	}, nil
+	}
+	reg.timeoutNs.Store(int64(time.Duration(cfg.DeviceTimeout) * time.Second))
+	return reg, nil
 }
 
 // SetOnChange registers a callback invoked after a device changes.
@@ -254,6 +256,19 @@ func (r *Registry) HeartbeatInterval() int {
 	return r.interval
 }
 
+// DeviceTimeout returns the offline timeout in seconds.
+func (r *Registry) DeviceTimeout() int {
+	return int(time.Duration(r.timeoutNs.Load()) / time.Second)
+}
+
+// SetDeviceTimeout updates the offline timeout in seconds at runtime.
+func (r *Registry) SetDeviceTimeout(seconds int) {
+	if seconds <= 0 {
+		return
+	}
+	r.timeoutNs.Store(int64(time.Duration(seconds) * time.Second))
+}
+
 // JoinToken returns the enrollment token agents must present.
 func (r *Registry) JoinToken() string {
 	return r.join
@@ -300,7 +315,7 @@ func (r *Registry) decorate(dev *Device) {
 		dev.OfflineReason = ""
 	case r.online != nil:
 		dev.Status = StatusOffline
-	case dev.LastSeen.IsZero() || time.Since(dev.LastSeen) > r.timeout:
+	case dev.LastSeen.IsZero() || time.Since(dev.LastSeen) > time.Duration(r.timeoutNs.Load()):
 		dev.Status = StatusOffline
 	default:
 		dev.Status = StatusOnline

@@ -78,11 +78,29 @@ type Target struct {
 	DesiredState        string     `json:"desired_state"`
 	Status              string     `json:"status"`
 	CurrentJobID        string     `json:"current_job_id,omitempty"`
+	CommandOverride     string     `json:"command_override,omitempty"`
+	CWDOverride         string     `json:"cwd_override,omitempty"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	NextRestartAt       *time.Time `json:"next_restart_at,omitempty"`
 	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
 	LastStatus          string     `json:"last_status,omitempty"`
 	LastError           string     `json:"last_error,omitempty"`
+}
+
+// EffectiveCommand resolves the command and working directory for a target,
+// applying any per-device override on top of the base script.
+func EffectiveCommand(sc Script, target *Target) (command, cwd string) {
+	command = sc.Command
+	cwd = sc.CWD
+	if target != nil {
+		if target.CommandOverride != "" {
+			command = target.CommandOverride
+		}
+		if target.CWDOverride != "" {
+			cwd = target.CWDOverride
+		}
+	}
+	return command, cwd
 }
 
 // TargetPatch updates runtime fields on a script target.

@@ -33,6 +33,9 @@ func (t *Tower) maintenanceLoop() {
 // history and metric samples. The result is recorded for the self-test, which
 // must not repeat the work or report a guess about the last run.
 func (t *Tower) pruneJobs() {
+	t.maintenanceRunMu.Lock()
+	defer t.maintenanceRunMu.Unlock()
+
 	err := func() error {
 		removed, err := t.agentService.PruneJobs(jobs.JobRetention)
 		if err != nil {

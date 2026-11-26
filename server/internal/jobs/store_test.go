@@ -172,11 +172,32 @@ func TestStoreLogCap(t *testing.T) {
 	if err := store.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(chunk)), 0) FROM agent_job_logs WHERE job_id = ?`, job.ID).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
-	if total > maxJobLogBytes+int64(len(truncationNotice)) {
-		t.Errorf("stored %d log bytes, want at most %d", total, maxJobLogBytes+int64(len(truncationNotice)))
+	if total > maxJobLogBytes {
+		t.Errorf("stored %d log bytes, want at most %d", total, maxJobLogBytes)
 	}
 	if acked, _ := store.Resume("device-1", job.ID); acked != 3 {
 		t.Errorf("resume sequence = %d, want 3", acked)
+	}
+
+	// Boundary test: filling right up to the notice reserve keeps total <= maxJobLogBytes.
+	boundaryJob, err := store.Create("device-1", "exact cap", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.MarkRunning(boundaryJob.ID)
+	fill := bytes.Repeat([]byte("a"), int(maxJobLogBytes)-len(truncationNotice))
+	if err := store.AppendLog(boundaryJob.ID, 1, fill, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendLog(boundaryJob.ID, 2, []byte("b"), false); err != nil {
+		t.Fatal(err)
+	}
+	var boundaryTotal int64
+	if err := store.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(chunk)), 0) FROM agent_job_logs WHERE job_id = ?`, boundaryJob.ID).Scan(&boundaryTotal); err != nil {
+		t.Fatal(err)
+	}
+	if boundaryTotal != maxJobLogBytes {
+		t.Errorf("boundary total = %d, want %d", boundaryTotal, maxJobLogBytes)
 	}
 }
 
@@ -310,5 +331,75 @@ func TestStoreOutputSequencing(t *testing.T) {
 	add(8, "late\n")
 	if logs, _ := store.Logs(job.ID); len(logs) != 0 {
 		t.Fatalf("output stored for a deleted job: %v", logs)
+	}
+}
+
+func TestLogDeltaAndStrictPagination(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db)
+	job, err := store.Create("device-1", "paginated", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkRunning(job.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build ~3 KB of lines so minLogPageBytes (1024) spans multiple pages.
+	var totalWritten strings.Builder
+	for i := 1; i <= 60; i++ {
+		line := strings.Repeat("x", 45) + string(rune('A'+(i%26))) + "\n"
+		delta, err := store.AppendLogDelta(job.ID, uint64(i), []byte(line), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta == nil || delta.StartOffset != int64(totalWritten.Len()) {
+			t.Fatalf("unexpected delta at %d: %+v", i, delta)
+		}
+		totalWritten.WriteString(line)
+		if delta.EndOffset != int64(totalWritten.Len()) {
+			t.Fatalf("delta end_offset = %d, want %d", delta.EndOffset, totalWritten.Len())
+		}
+	}
+	full := totalWritten.String()
+
+	// Default tail returns the latest window aligned to a newline.
+	tailPage, err := store.LogPage(job.ID, "tail", 0, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tailPage.HasMoreBefore || tailPage.HasMoreAfter {
+		t.Fatalf("unexpected tail flags: %+v", tailPage)
+	}
+	if tailPage.EndOffset != int64(len(full)) {
+		t.Fatalf("tail end_offset = %d, want %d", tailPage.EndOffset, len(full))
+	}
+	if tailPage.Text != full[tailPage.StartOffset:tailPage.EndOffset] {
+		t.Fatal("tail slice mismatch")
+	}
+
+	// Strict before pagination prepends seamlessly without overlap or gap.
+	prevPage, err := store.LogPage(job.ID, "before", tailPage.StartOffset, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevPage.EndOffset != tailPage.StartOffset {
+		t.Fatalf("before end_offset = %d, want %d", prevPage.EndOffset, tailPage.StartOffset)
+	}
+	if prevPage.Text+tailPage.Text != full[prevPage.StartOffset:tailPage.EndOffset] {
+		t.Fatal("concatenated before + tail mismatch")
+	}
+
+	// Strict after pagination recovers from an earlier offset.
+	afterPage, err := store.LogPage(job.ID, "after", prevPage.StartOffset, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterPage.StartOffset != prevPage.StartOffset || afterPage.Text != full[afterPage.StartOffset:afterPage.EndOffset] {
+		t.Fatalf("after slice mismatch: %+v", afterPage)
 	}
 }

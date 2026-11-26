@@ -135,10 +135,7 @@ func (l *lifecycle) Install(deployment *fleet.Deployment, force bool) (provision
 // install does the work; the caller has already marked the state busy.
 func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool) (provisioning.Result, error) {
 	t := l.tower
-	timeout := time.Duration(t.cfg.Master.DeployTimeout) * time.Second
-	if timeout <= 0 {
-		timeout = 120 * time.Second
-	}
+	timeout := t.deployTimeout()
 	ctx, cancel := context.WithTimeout(t.ctx, timeout)
 	defer cancel()
 

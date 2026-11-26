@@ -37,6 +37,20 @@ func SetLevel(l slog.Level) {
 	level.Set(l)
 }
 
+// LevelString returns the current global log level name.
+func LevelString() string {
+	switch level.Level() {
+	case slog.LevelDebug:
+		return "debug"
+	case slog.LevelWarn:
+		return "warn"
+	case slog.LevelError:
+		return "error"
+	default:
+		return "info"
+	}
+}
+
 // Debug logs a message at debug level.
 func Debug(format string, args ...interface{}) {
 	slog.Debug(fmt.Sprintf(format, args...))

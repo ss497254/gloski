@@ -19,6 +19,13 @@ type taskScheduler struct {
 	fleetSvc     *fleet.Registry
 	agentService *agentstream.Service
 	stop         <-chan struct{}
+	onChange     func(scriptID string)
+}
+
+func (s *taskScheduler) emitChange(scriptID string) {
+	if s.onChange != nil {
+		s.onChange(scriptID)
+	}
 }
 
 func newTaskScheduler(scriptStore *scripts.Store, fleetSvc *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *taskScheduler {
@@ -56,12 +63,13 @@ func (s *taskScheduler) tick(now time.Time) {
 			continue
 		}
 		for _, target := range sc.Targets {
-			s.dispatchTarget(now, sc, target.DeviceID)
+			s.dispatchTarget(now, sc, target)
 		}
 	}
 }
 
-func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, deviceID string) {
+func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, target scripts.Target) {
+	deviceID := target.DeviceID
 	if !s.agentService.Connected(deviceID) {
 		reason := "device offline"
 		if dev, err := s.fleetSvc.Get(deviceID); err == nil {
@@ -74,10 +82,12 @@ func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, deviceI
 			LastStatus: &lastStatus,
 			LastError:  &reason,
 		})
+		s.emitChange(sc.ID)
 		return
 	}
 
-	job, err := s.agentService.RunJobWithOptions(deviceID, sc.Command, sc.CWD, agentstream.JobRunOptions{
+	cmd, cwd := scripts.EffectiveCommand(sc, &target)
+	job, err := s.agentService.RunJobWithOptions(deviceID, cmd, cwd, agentstream.JobRunOptions{
 		ScriptID:     sc.ID,
 		RunKind:      "schedule",
 		Detach:       !sc.KillOnAgentExit,
@@ -93,6 +103,7 @@ func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, deviceI
 			LastStatus: &lastStatus,
 			LastError:  &errMsg,
 		})
+		s.emitChange(sc.ID)
 		return
 	}
 
@@ -106,4 +117,5 @@ func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, deviceI
 		LastStatus:   &lastStatus,
 		LastError:    &empty,
 	})
+	s.emitChange(sc.ID)
 }

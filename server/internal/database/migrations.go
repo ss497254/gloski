@@ -290,6 +290,22 @@ var migrations = []migration{
 		name:    "add_scripts_services_and_device_policy",
 		apply:   migrateScriptsAndPolicies,
 	},
+	{
+		version: 15,
+		name:    "add_script_overrides_and_log_offsets",
+		apply:   migrateOverridesAndLogOffsets,
+	},
+	{
+		version: 16,
+		name:    "add_tower_settings",
+		sql: `
+			CREATE TABLE IF NOT EXISTS tower_settings (
+				key TEXT PRIMARY KEY,
+				value TEXT NOT NULL,
+				updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+			);
+		`,
+	},
 }
 
 // migrateAgentJobs creates job storage and upgrades databases where the tables
@@ -428,4 +444,65 @@ func addColumnIfMissing(tx *sql.Tx, table, column, definition string) error {
 	}
 	_, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + definition)
 	return err
+}
+
+func migrateOverridesAndLogOffsets(tx *sql.Tx) error {
+	for _, col := range []struct{ name, def string }{
+		{"command_override", "TEXT NOT NULL DEFAULT ''"},
+		{"cwd_override", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumnIfMissing(tx, "script_targets", col.name, col.def); err != nil {
+			return err
+		}
+	}
+
+	for _, col := range []struct{ name, def string }{
+		{"start_offset", "INTEGER NOT NULL DEFAULT 0"},
+		{"end_offset", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := addColumnIfMissing(tx, "agent_job_logs", col.name, col.def); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_agent_job_logs_offset ON agent_job_logs(job_id, start_offset)`); err != nil {
+		return err
+	}
+
+	// Backfill byte offsets on existing log chunks so tail/before/after
+	// pagination works seamlessly on jobs recorded before migration 15.
+	rows, err := tx.Query(`SELECT id, job_id, LENGTH(chunk) FROM agent_job_logs ORDER BY job_id ASC, id ASC`)
+	if err != nil {
+		return err
+	}
+	type logSpan struct {
+		id         int64
+		start, end int64
+	}
+	var updates []logSpan
+	var curJob string
+	var offset int64
+	for rows.Next() {
+		var id, length int64
+		var jobID string
+		if err := rows.Scan(&id, &jobID, &length); err != nil {
+			rows.Close()
+			return err
+		}
+		if jobID != curJob {
+			curJob = jobID
+			offset = 0
+		}
+		updates = append(updates, logSpan{id: id, start: offset, end: offset + length})
+		offset += length
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE agent_job_logs SET start_offset = ?, end_offset = ? WHERE id = ?`, u.start, u.end, u.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

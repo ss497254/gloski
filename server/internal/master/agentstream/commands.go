@@ -57,8 +57,10 @@ func (svc *Service) RunJobWithOptions(deviceID, command, cwd string, opts JobRun
 	}
 	if err := conn.send(message); err != nil {
 		_ = svc.jobs.Finish(job.ID, -1, err.Error(), false)
+		svc.emitJobChange(deviceID, job.ID)
 		return nil, err
 	}
+	svc.emitJobChange(deviceID, job.ID)
 	return job, nil
 }
 
@@ -93,7 +95,11 @@ func (svc *Service) ActiveBlockingJobs(deviceID string) int {
 func (svc *Service) CancelJob(deviceID, jobID, reason string) error {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
-		return svc.jobs.Finish(jobID, -1, "", true)
+		if finishErr := svc.jobs.Finish(jobID, -1, "", true); finishErr != nil {
+			return finishErr
+		}
+		svc.emitJobChange(deviceID, jobID)
+		return nil
 	}
 	svc.stopMu.Lock()
 	svc.stopping[jobID] = struct{}{}
@@ -124,6 +130,11 @@ func (svc *Service) GetJob(id string) (*jobs.Job, error) { return svc.jobs.Get(i
 // JobLogs returns a job's streamed output.
 func (svc *Service) JobLogs(id string) ([]string, error) { return svc.jobs.Logs(id) }
 
+// JobLogPage returns one byte-addressed slice of a job's log.
+func (svc *Service) JobLogPage(id, mode string, offset int64, limit int) (*jobs.LogPage, error) {
+	return svc.jobs.LogPage(id, mode, offset, limit)
+}
+
 // RecentJobs returns the latest jobs across all fleet.
 func (svc *Service) RecentJobs(limit int) ([]jobs.Job, error) { return svc.jobs.Recent(limit) }
 
@@ -136,7 +147,16 @@ func (svc *Service) ProblemCountsByDevice(ctx context.Context) (map[string]int, 
 }
 
 // DeleteJob removes a job and its logs.
-func (svc *Service) DeleteJob(id string) error { return svc.jobs.Delete(id) }
+func (svc *Service) DeleteJob(id string) error {
+	job, _ := svc.jobs.Get(id)
+	if err := svc.jobs.Delete(id); err != nil {
+		return err
+	}
+	if job != nil && svc.onJobChange != nil {
+		svc.onJobChange(job.DeviceID, nil, id)
+	}
+	return nil
+}
 
 // PruneJobs deletes terminal jobs finished longer ago than olderThan.
 func (svc *Service) PruneJobs(olderThan time.Duration) (int64, error) {

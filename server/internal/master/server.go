@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ss497254/gloski/internal/actions"
@@ -21,11 +23,13 @@ import (
 	"github.com/ss497254/gloski/internal/database"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
+	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/metrics"
 	"github.com/ss497254/gloski/internal/provisioning"
 	"github.com/ss497254/gloski/internal/scripts"
+	"github.com/ss497254/gloski/internal/system"
 	"github.com/ss497254/gloski/internal/tailnet"
 	"github.com/ss497254/gloski/proto/agentv1"
 	"google.golang.org/grpc"
@@ -82,9 +86,12 @@ type Tower struct {
 
 	// Read-only state for the self-test. Maintenance records whether its last
 	// run succeeded; self-test runs keep three runtime points for a trend.
+	maintenanceRunMu   sync.Mutex
 	maintenanceMu      sync.Mutex
 	lastMaintenance    time.Time
 	lastMaintenanceErr error
+
+	deployTimeoutSec atomic.Int64
 }
 
 // New opens the database and wires the HTTP API, gRPC listeners, and local agent.
@@ -164,15 +171,91 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	}
 	t.reconciler = newServiceReconciler(t.scriptStore, fleetSvc, agentService, t.stop)
 	t.scheduler = newTaskScheduler(t.scriptStore, fleetSvc, agentService, t.stop)
+	broadcastScript := func(scriptID string, deleted bool) {
+		if deleted {
+			t.fleetEvents.Broadcast(fleet.Event{Type: "script.deleted", ScriptID: scriptID})
+			return
+		}
+		if sc, err := t.scriptStore.Get(scriptID); err == nil {
+			t.fleetEvents.Broadcast(fleet.Event{Type: "script.updated", ScriptID: scriptID, Script: sc})
+		}
+	}
+	t.reconciler.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
+	t.scheduler.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
+
 	agentService.SetLifecycleHooks(
 		func(deviceID string) { t.reconciler.Wake() },
 		func(jobID string) { t.reconciler.handleJobFinish(jobID) },
 	)
+	agentService.SetEventHooks(
+		func(delta jobs.LogDelta) {
+			t.fleetEvents.BroadcastTopic("job_logs:"+delta.JobID, fleet.Event{
+				Type:  "job.log",
+				JobID: delta.JobID,
+				Delta: delta,
+			})
+		},
+		func(deviceID string, job *jobs.Job, deletedID string) {
+			if deletedID != "" {
+				t.fleetEvents.BroadcastTopic("jobs:"+deviceID, fleet.Event{
+					Type:     "job.deleted",
+					DeviceID: deviceID,
+					JobID:    deletedID,
+				})
+				return
+			}
+			if job == nil {
+				return
+			}
+			t.fleetEvents.BroadcastTopic("jobs:"+deviceID, fleet.Event{
+				Type:     "job.updated",
+				DeviceID: deviceID,
+				JobID:    job.ID,
+				Job:      job,
+			})
+			if job.Status == jobs.JobFailed || job.Status == jobs.JobAbandoned {
+				t.fleetEvents.Broadcast(fleet.Event{
+					Type:     "notification",
+					DeviceID: deviceID,
+					JobID:    job.ID,
+					Notification: &fleet.Notification{
+						Level:    "error",
+						Title:    "Job " + job.Status,
+						Message:  job.Error,
+						DeviceID: deviceID,
+						JobID:    job.ID,
+						ScriptID: job.ScriptID,
+					},
+				})
+			}
+		},
+		func(deviceID string, stats *system.Stats) {
+			t.fleetEvents.BroadcastTopic("stats:"+deviceID, fleet.Event{
+				Type:     "device.stats",
+				DeviceID: deviceID,
+				Stats:    stats,
+			})
+		},
+	)
+	t.fleetEvents.SetSubscribeHook(func(topic string, reply func(fleet.Event)) {
+		if strings.HasPrefix(topic, "stats:") {
+			deviceID := strings.TrimPrefix(topic, "stats:")
+			t.touchStatsAccess()
+			if dev, err := fleetSvc.Get(deviceID); err == nil && dev.Stats != nil {
+				reply(fleet.Event{
+					Type:     "device.stats",
+					DeviceID: deviceID,
+					Stats:    dev.Stats,
+				})
+			}
+		}
+	})
 	t.scriptAPI = &scriptHandlers{
 		scripts:      t.scriptStore,
 		fleetSvc:     fleetSvc,
 		agentService: agentService,
 		reconciler:   t.reconciler,
+		onChange:     broadcastScript,
 	}
 	t.deviceAPI = &deviceHandlers{
 		agentService: agentService,
@@ -205,6 +288,9 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		tailnetClient: t.tailnetClient,
 		hasLocalAgent: func() bool { return t.localAgentProcess != nil },
 		deviceTarget:  t.deviceTarget,
+		towerInfo:     t.towerInfoPayload,
+		updateConfig:  t.applyTowerSettings,
+		runMaint:      t.runMaintenanceNow,
 		ctx:           ctx,
 	}
 	t.dashboardAPI = &dashboardHandlers{
@@ -220,6 +306,13 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		maintenance:  t.maintenanceState,
 		ctx:          ctx,
 	}
+
+	if cfg.Master.DeployTimeout > 0 {
+		t.deployTimeoutSec.Store(int64(cfg.Master.DeployTimeout))
+	} else {
+		t.deployTimeoutSec.Store(120)
+	}
+	t.loadTowerSettings()
 
 	if definitions := probeDefinitions(cfg.Probes); len(definitions) > 0 {
 		runner := newProbeRunner(definitions, t.agentService.Check)

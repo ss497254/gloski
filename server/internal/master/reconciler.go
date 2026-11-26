@@ -28,9 +28,16 @@ type serviceReconciler struct {
 	stop         <-chan struct{}
 	wakeCh       chan struct{}
 	mu           sync.Mutex
+	onChange     func(scriptID string)
 
 	cancelMu   sync.Mutex
 	cancelling map[string]time.Time
+}
+
+func (r *serviceReconciler) emitChange(scriptID string) {
+	if r.onChange != nil {
+		r.onChange(scriptID)
+	}
 }
 
 func newServiceReconciler(scriptStore *scripts.Store, fleetSvc *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *serviceReconciler {
@@ -80,13 +87,16 @@ func (r *serviceReconciler) handleJobFinish(jobID string) {
 	r.cancelMu.Unlock()
 
 	if job, err := r.agentService.GetJob(jobID); err == nil && job.ScriptID != "" && job.RunKind != "service" {
-		lastStatus := job.Status
-		lastErr := job.Error
-		_ = r.scripts.UpdateTargetRuntime(job.ScriptID, job.DeviceID, scripts.TargetPatch{
-			Status:     scripts.TargetIdle,
-			LastStatus: &lastStatus,
-			LastError:  &lastErr,
-		})
+		if target, tErr := r.scripts.GetTarget(job.ScriptID, job.DeviceID); tErr == nil && target.CurrentJobID == job.ID {
+			lastStatus := job.Status
+			lastErr := job.Error
+			_ = r.scripts.UpdateTargetRuntime(job.ScriptID, job.DeviceID, scripts.TargetPatch{
+				Status:     scripts.TargetIdle,
+				LastStatus: &lastStatus,
+				LastError:  &lastErr,
+			})
+			r.emitChange(job.ScriptID)
+		}
 	}
 	r.Wake()
 }
@@ -192,6 +202,7 @@ func (r *serviceReconciler) reconcileStopped(sc scripts.Script, target scripts.T
 			Status:        scripts.TargetStopped,
 			NextRestartAt: &nilTime,
 		})
+		r.emitChange(sc.ID)
 	}
 }
 
@@ -216,6 +227,7 @@ func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Scri
 			LastStatus:    &lastStatus,
 			LastError:     &lastErr,
 		})
+		r.emitChange(sc.ID)
 		return
 	}
 
@@ -239,6 +251,7 @@ func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Scri
 			LastStatus:          &lastStatus,
 			LastError:           &crashMsg,
 		})
+		r.emitChange(sc.ID)
 		return
 	}
 
@@ -258,6 +271,7 @@ func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Scri
 		LastStatus:          &lastStatus,
 		LastError:           &lastErr,
 	})
+	r.emitChange(sc.ID)
 }
 
 func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, target scripts.Target) {
@@ -272,7 +286,8 @@ func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, targ
 		}
 	}
 
-	job, err := r.agentService.RunJobWithOptions(target.DeviceID, sc.Command, sc.CWD, agentstream.JobRunOptions{
+	cmd, cwd := scripts.EffectiveCommand(sc, &target)
+	job, err := r.agentService.RunJobWithOptions(target.DeviceID, cmd, cwd, agentstream.JobRunOptions{
 		ScriptID:           sc.ID,
 		RunKind:            "service",
 		Detach:             !sc.KillOnAgentExit,
@@ -291,6 +306,7 @@ func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, targ
 			NextRestartAt:       &nextPtr,
 			LastError:           &errMsg,
 		})
+		r.emitChange(sc.ID)
 		return
 	}
 
@@ -306,4 +322,5 @@ func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, targ
 		LastStatus:    &lastStatus,
 		LastError:     &empty,
 	})
+	r.emitChange(sc.ID)
 }

@@ -22,7 +22,9 @@ copy.
 | **crash loop** | Service state entered after five consecutive rapid failures (< 60s uptime), pausing restarts until manually started. |
 | **session** | One live bidirectional gRPC stream for a device. |
 | **diagnosis** | An ordered chain of connection checks from the master outwards, with the first broken link as the headline. |
-| **self-test** | A read-only checklist of the master's own health, shown under Settings → Master health. |
+| **self-test** | A read-only checklist of the master's own health, shown on the Health page. |
+| **topic subscription** | A client-selected filter on `/api/fleet/ws` (`stats:<deviceId>`, `jobs:<deviceId>`, `job_logs:<jobId>`) that scopes live WebSocket updates to active views. |
+| **log delta** | A contiguous byte-addressed job output slice (`[start_offset, end_offset)`) pushed over `/api/fleet/ws` (`job.log`) and paired with tail-first HTTP pagination. |
 | **device action** | A master-owned change to a device, recorded so it can be explained and, when the previous wanted state is known, undone. |
 | **undo** | Restoring the wanted state recorded in a reversible device action. |
 | **check result** | One run of one check or native probe on one device: verdict, summary, details, timing. |

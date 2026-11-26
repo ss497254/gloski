@@ -26,5 +26,8 @@ type fleetHandlers struct {
 	tailnetClient *tailnet.Client
 	hasLocalAgent func() bool
 	deviceTarget  func(deviceID string) (provisioning.Target, error)
+	towerInfo     func() map[string]interface{}
+	updateConfig  func(towerSettingsPatch) error
+	runMaint      func() (time.Time, error)
 	ctx           context.Context
 }

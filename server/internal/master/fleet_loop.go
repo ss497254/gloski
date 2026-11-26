@@ -22,6 +22,9 @@ func (t *Tower) fleetLoop() {
 		case <-t.stop:
 			return
 		case <-ticker.C:
+			if t.fleetEvents.HasTopicPrefixSubscribers("stats:") {
+				t.touchStatsAccess()
+			}
 			list, err := t.fleetSvc.List()
 			if err != nil {
 				logger.Warn("Failed to refresh fleet status: %v", err)

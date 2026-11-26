@@ -174,6 +174,7 @@ and their per-device target state:
 - `script_targets`: `(script_id, device_id)`, `desired_state` (`running` |
   `stopped`), `status` (`idle` | `running` | `restarting` | `stopped` |
   `backoff` | `crash_loop` | `skipped`), `current_job_id`,
+  `command_override`, `cwd_override`,
   `consecutive_failures`, `next_restart_at`, `last_run_at`, `last_status`,
   `last_error`.
 
@@ -187,7 +188,19 @@ One row per streamed output chunk.
 | `job_id` | Owning job |
 | `chunk` | Raw bytes, stdout or stderr |
 | `stderr` | `1` for stderr and for synthetic gap/truncation notices |
+| `start_offset`, `end_offset` | Contiguous byte range `[start_offset, end_offset)` for delta streaming and tail/before/after pagination |
 | `created_at` | Timestamp |
+
+### `tower_settings`
+
+Key/value overrides (`log_level`, `device_timeout`, `deploy_timeout`) saved via
+`PATCH /api/tower/settings` and re-applied when the master starts.
+
+| Column | Meaning |
+|---|---|
+| `key` | Setting key |
+| `value` | String value |
+| `updated_at` | Last update timestamp |
 
 ## Status lifecycles
 

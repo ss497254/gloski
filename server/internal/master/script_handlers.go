@@ -17,6 +17,13 @@ type scriptHandlers struct {
 	fleetSvc     *fleet.Registry
 	agentService *agentstream.Service
 	reconciler   *serviceReconciler
+	onChange     func(scriptID string, deleted bool)
+}
+
+func (h *scriptHandlers) emitChange(scriptID string, deleted bool) {
+	if h.onChange != nil {
+		h.onChange(scriptID, deleted)
+	}
 }
 
 type saveScriptRequest struct {
@@ -35,6 +42,13 @@ type saveScriptRequest struct {
 
 type runScriptRequest struct {
 	DeviceIDs []string `json:"device_ids"`
+	Command   string   `json:"command"`
+	CWD       string   `json:"cwd"`
+}
+
+type updateTargetRequest struct {
+	CommandOverride string `json:"command_override"`
+	CWDOverride     string `json:"cwd_override"`
 }
 
 func (h *scriptHandlers) handleListScripts(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +104,7 @@ func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Reque
 		writeScriptError(w, err)
 		return
 	}
+	h.emitChange(sc.ID, false)
 	httpapi.SuccessWithMessage(w, sc)
 }
 
@@ -126,19 +141,25 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// If a service was disabled or switched to a task, cancel active service
-	// runs cleanly (reconciler also handles disabled services, while a
-	// service->task switch would otherwise leave the old service orphaned).
-	if existing.Kind == scripts.KindService && (sc.Kind != scripts.KindService || !sc.Enabled) {
+	// If a service was disabled, switched to a task, or had targets removed,
+	// cancel active service runs unconditionally (CancelJob marks offline jobs
+	// stopped so reconcileJobs stops them on reconnect).
+	if existing.Kind == scripts.KindService {
+		kept := make(map[string]bool, len(sc.Targets))
+		for _, t := range sc.Targets {
+			kept[t.DeviceID] = true
+		}
+		stopAll := sc.Kind != scripts.KindService || !sc.Enabled
 		for _, target := range existing.Targets {
-			if target.CurrentJobID != "" && h.agentService.Connected(target.DeviceID) {
-				if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
-					(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
-					if h.reconciler != nil {
-						h.reconciler.cancelJobOnce(target.DeviceID, job.ID, "service disabled or converted")
-					} else {
-						_ = h.agentService.CancelJob(target.DeviceID, job.ID, "service disabled or converted")
-					}
+			if (!stopAll && kept[target.DeviceID]) || target.CurrentJobID == "" {
+				continue
+			}
+			if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
+				(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
+				if h.reconciler != nil {
+					h.reconciler.cancelJobOnce(target.DeviceID, job.ID, "service disabled, converted, or target removed")
+				} else {
+					_ = h.agentService.CancelJob(target.DeviceID, job.ID, "service disabled, converted, or target removed")
 				}
 			}
 		}
@@ -146,6 +167,7 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 	if h.reconciler != nil {
 		h.reconciler.Wake()
 	}
+	h.emitChange(sc.ID, false)
 	httpapi.SuccessWithMessage(w, sc)
 }
 
@@ -167,6 +189,7 @@ func (h *scriptHandlers) handleDeleteScript(w http.ResponseWriter, r *http.Reque
 		writeScriptError(w, err)
 		return
 	}
+	h.emitChange(sc.ID, true)
 	httpapi.SuccessWithMessage(w, nil)
 }
 
@@ -196,6 +219,11 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	targetByDevice := make(map[string]*scripts.Target, len(sc.Targets))
+	for i := range sc.Targets {
+		targetByDevice[sc.Targets[i].DeviceID] = &sc.Targets[i]
+	}
+
 	now := time.Now().UTC()
 	results := make([]scripts.RunResult, 0, len(deviceIDs))
 	for _, deviceID := range deviceIDs {
@@ -214,7 +242,15 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 
-		job, err := h.agentService.RunJobWithOptions(deviceID, sc.Command, sc.CWD, agentstream.JobRunOptions{
+		cmd, cwd := scripts.EffectiveCommand(*sc, targetByDevice[deviceID])
+		if req.Command != "" {
+			cmd = req.Command
+		}
+		if req.CWD != "" {
+			cwd = req.CWD
+		}
+
+		job, err := h.agentService.RunJobWithOptions(deviceID, cmd, cwd, agentstream.JobRunOptions{
 			ScriptID:     sc.ID,
 			RunKind:      "task",
 			Detach:       !sc.KillOnAgentExit,
@@ -245,7 +281,27 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 		})
 		results = append(results, scripts.RunResult{DeviceID: deviceID, JobID: job.ID, Status: jobs.JobRunning})
 	}
+	h.emitChange(sc.ID, false)
 	httpapi.SuccessWithMessage(w, map[string]interface{}{"results": results})
+}
+
+func (h *scriptHandlers) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
+	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
+	req, ok := decodeJSON[updateTargetRequest](w, r, 1<<20)
+	if !ok {
+		return
+	}
+	if err := h.scripts.UpdateTargetOverrides(scriptID, deviceID, req.CommandOverride, req.CWDOverride); err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	updated, err := h.scripts.GetTarget(scriptID, deviceID)
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	h.emitChange(scriptID, false)
+	httpapi.SuccessWithMessage(w, updated)
 }
 
 func (h *scriptHandlers) handleStartTarget(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +338,7 @@ func (h *scriptHandlers) handleStartTarget(w http.ResponseWriter, r *http.Reques
 	if h.reconciler != nil {
 		h.reconciler.Wake()
 	}
+	h.emitChange(scriptID, false)
 	target, _ := h.scripts.GetTarget(scriptID, deviceID)
 	httpapi.SuccessWithMessage(w, target)
 }
@@ -312,6 +369,7 @@ func (h *scriptHandlers) handleStopTarget(w http.ResponseWriter, r *http.Request
 	if h.reconciler != nil {
 		h.reconciler.Wake()
 	}
+	h.emitChange(scriptID, false)
 	updated, _ := h.scripts.GetTarget(scriptID, deviceID)
 	httpapi.SuccessWithMessage(w, updated)
 }
@@ -380,6 +438,7 @@ func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Requ
 	if h.reconciler != nil {
 		h.reconciler.Wake()
 	}
+	h.emitChange(scriptID, false)
 	updated, _ := h.scripts.GetTarget(scriptID, deviceID)
 	httpapi.SuccessWithMessage(w, updated)
 }

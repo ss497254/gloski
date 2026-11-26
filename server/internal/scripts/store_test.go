@@ -99,3 +99,39 @@ func TestStoreCRUDAndTargets(t *testing.T) {
 		t.Fatalf("expected ErrScriptNotFound, got %v", err)
 	}
 }
+
+func TestTargetOverridesAndEffectiveCommand(t *testing.T) {
+	db := openTestDB(t)
+	store := NewStore(db)
+
+	sc, err := store.Create(SaveInput{
+		Name:      "worker",
+		Kind:      KindService,
+		Command:   "./run --workers 4",
+		CWD:       "/opt/app",
+		DeviceIDs: []string{"dev-1", "dev-2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateTargetOverrides(sc.ID, "dev-2", "./run --workers 2", "/srv/app"); err != nil {
+		t.Fatal(err)
+	}
+
+	t1, err := store.GetTarget(sc.ID, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := store.GetTarget(sc.ID, "dev-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, d1 := EffectiveCommand(*sc, t1)
+	c2, d2 := EffectiveCommand(*sc, t2)
+	if c1 != "./run --workers 4" || d1 != "/opt/app" {
+		t.Fatalf("dev-1 effective command = (%q, %q)", c1, d1)
+	}
+	if c2 != "./run --workers 2" || d2 != "/srv/app" {
+		t.Fatalf("dev-2 effective command = (%q, %q)", c2, d2)
+	}
+}

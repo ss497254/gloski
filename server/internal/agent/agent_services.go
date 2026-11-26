@@ -218,31 +218,36 @@ func (w *Runtime) drainDetachedLog(j *job) {
 	}
 
 	buf := make([]byte, 32*1024)
+	appended := false
 	for {
 		n, readErr := file.Read(buf)
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
 			offset += int64(n)
-			w.appendDetachedChunk(j, chunk, offset)
+			w.appendDetachedChunk(j, chunk, offset, false)
+			appended = true
 		}
 		if readErr != nil {
 			break
 		}
 	}
 	_ = file.Close()
+	if appended {
+		writeDetachedMeta(j, "")
+	}
 
 	if info.Size() > maxDetachedLogBytes {
 		if truncErr := os.Truncate(j.logPath, 0); truncErr == nil {
 			j.mu.Lock()
 			j.sentOffset = 0
 			j.mu.Unlock()
-			w.appendDetachedChunk(j, []byte("\n[gloski: device log rotated after 20 MB]\n"), 0)
+			w.appendDetachedChunk(j, []byte("\n[gloski: device log rotated after 20 MB]\n"), 0, true)
 		}
 	}
 }
 
-func (w *Runtime) appendDetachedChunk(j *job, chunk []byte, nextOffset int64) {
+func (w *Runtime) appendDetachedChunk(j *job, chunk []byte, nextOffset int64, persist bool) {
 	j.mu.Lock()
 	j.lastSeq++
 	j.chunks = append(j.chunks, outputChunk{seq: j.lastSeq, data: chunk})
@@ -257,7 +262,9 @@ func (w *Runtime) appendDetachedChunk(j *job, chunk []byte, nextOffset int64) {
 	w.flushLocked(j)
 	j.mu.Unlock()
 
-	writeMetaJSON(j.metaPath, meta)
+	if persist {
+		writeMetaJSON(j.metaPath, meta)
+	}
 }
 
 func writeDetachedMeta(j *job, command string) {
@@ -387,10 +394,7 @@ func (w *Runtime) monitorAdoptedProcess(j *job, tailStop chan struct{}, tailDone
 		close(tailStop)
 		<-tailDone
 		close(j.done)
-		j.mu.Lock()
-		j.exitedWhileOffline = true
-		j.mu.Unlock()
-		w.finishJob(j, -1, "service exited while detached from previous agent")
+		w.finishJob(j, -1, "adopted detached service exited")
 		return
 	}
 }

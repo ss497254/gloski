@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.5.1
 // - protoc             v3.21.12
-// source: agentv1/agent.proto
+// source: proto/agentv1/agent.proto
 
 package agentv1
 
@@ -117,5 +117,5 @@ var Agent_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
-	Metadata: "agentv1/agent.proto",
+	Metadata: "proto/agentv1/agent.proto",
 }

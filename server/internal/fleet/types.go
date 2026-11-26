@@ -77,10 +77,27 @@ type HeartbeatRequest struct {
 	Stats *system.Stats `json:"stats,omitempty"`
 }
 
+// Notification is a lightweight toast/alert pushed over the global WebSocket.
+type Notification struct {
+	Level    string `json:"level"` // info, success, warning, error
+	Title    string `json:"title"`
+	Message  string `json:"message,omitempty"`
+	DeviceID string `json:"device_id,omitempty"`
+	JobID    string `json:"job_id,omitempty"`
+	ScriptID string `json:"script_id,omitempty"`
+}
+
 // Event is broadcast to fleet WebSocket subscribers.
 type Event struct {
-	Type     string   `json:"type"`
-	Device   *Device  `json:"device,omitempty"`
-	DeviceID string   `json:"device_id,omitempty"`
-	Devices  []Device `json:"devices,omitempty"`
+	Type         string        `json:"type"`
+	Device       *Device       `json:"device,omitempty"`
+	DeviceID     string        `json:"device_id,omitempty"`
+	Devices      []Device      `json:"devices,omitempty"`
+	Stats        *system.Stats `json:"stats,omitempty"`
+	Job          any           `json:"job,omitempty"`
+	JobID        string        `json:"job_id,omitempty"`
+	Script       any           `json:"script,omitempty"`
+	ScriptID     string        `json:"script_id,omitempty"`
+	Delta        any           `json:"delta,omitempty"`
+	Notification *Notification `json:"notification,omitempty"`
 }

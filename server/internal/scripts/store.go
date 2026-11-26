@@ -258,12 +258,15 @@ func scanScript(row rowScanner) (*Script, error) {
 	return &sc, nil
 }
 
+const targetColumns = `script_id, device_id, desired_state, status, current_job_id,
+	command_override, cwd_override, consecutive_failures, next_restart_at, last_run_at, last_status, last_error`
+
 func scanTarget(row rowScanner) (*Target, error) {
 	var t Target
 	var nextRestart, lastRun sql.NullTime
 	if err := row.Scan(
 		&t.ScriptID, &t.DeviceID, &t.DesiredState, &t.Status, &t.CurrentJobID,
-		&t.ConsecutiveFailures, &nextRestart, &lastRun, &t.LastStatus, &t.LastError,
+		&t.CommandOverride, &t.CWDOverride, &t.ConsecutiveFailures, &nextRestart, &lastRun, &t.LastStatus, &t.LastError,
 	); err != nil {
 		return nil, err
 	}
@@ -321,10 +324,7 @@ func (s *Store) List() ([]Script, error) {
 		return []Script{}, nil
 	}
 
-	tRows, err := s.db.Query(`
-		SELECT script_id, device_id, desired_state, status, current_job_id,
-		       consecutive_failures, next_restart_at, last_run_at, last_status, last_error
-		FROM script_targets ORDER BY device_id ASC`)
+	tRows, err := s.db.Query(`SELECT ` + targetColumns + ` FROM script_targets ORDER BY device_id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -362,10 +362,7 @@ func (s *Store) ListForDevice(deviceID string) ([]Script, error) {
 }
 
 func (s *Store) targetsForScript(scriptID string) ([]Target, error) {
-	rows, err := s.db.Query(`
-		SELECT script_id, device_id, desired_state, status, current_job_id,
-		       consecutive_failures, next_restart_at, last_run_at, last_status, last_error
-		FROM script_targets WHERE script_id = ? ORDER BY device_id ASC`, scriptID)
+	rows, err := s.db.Query(`SELECT `+targetColumns+` FROM script_targets WHERE script_id = ? ORDER BY device_id ASC`, scriptID)
 	if err != nil {
 		return nil, err
 	}
@@ -384,10 +381,7 @@ func (s *Store) targetsForScript(scriptID string) ([]Target, error) {
 
 // GetTarget returns a single script/device target.
 func (s *Store) GetTarget(scriptID, deviceID string) (*Target, error) {
-	row := s.db.QueryRow(`
-		SELECT script_id, device_id, desired_state, status, current_job_id,
-		       consecutive_failures, next_restart_at, last_run_at, last_status, last_error
-		FROM script_targets WHERE script_id = ? AND device_id = ?`, scriptID, deviceID)
+	row := s.db.QueryRow(`SELECT `+targetColumns+` FROM script_targets WHERE script_id = ? AND device_id = ?`, scriptID, deviceID)
 	t, err := scanTarget(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -396,6 +390,21 @@ func (s *Store) GetTarget(scriptID, deviceID string) (*Target, error) {
 		return nil, err
 	}
 	return t, nil
+}
+
+// UpdateTargetOverrides stores per-device command/cwd overrides on a script target.
+func (s *Store) UpdateTargetOverrides(scriptID, deviceID, commandOverride, cwdOverride string) error {
+	res, err := s.db.Exec(`
+		UPDATE script_targets SET command_override = ?, cwd_override = ?
+		WHERE script_id = ? AND device_id = ?`,
+		strings.TrimSpace(commandOverride), strings.TrimSpace(cwdOverride), scriptID, deviceID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrTargetNotFound
+	}
+	return nil
 }
 
 // SetTargetDesiredState updates desired_state (and optionally resets failure/backoff state on start).

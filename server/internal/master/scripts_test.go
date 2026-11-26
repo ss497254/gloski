@@ -432,3 +432,198 @@ func TestReconcilerRestartingWaitsForOldJob(t *testing.T) {
 		t.Fatalf("expected RunJob for replacement %s, got %+v (%v)", afterLaunch.CurrentJobID, runMsg, err)
 	}
 }
+
+func TestUpdateScriptCancelsRemovedTargetAndGuardsStaleJobFinish(t *testing.T) {
+	tower := newRoutesTower(t)
+	dev1 := seedOfflineDevice(t, tower, "node-1", "offline")
+	dev2 := seedOfflineDevice(t, tower, "node-2", "offline")
+
+	sc, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:      "svc",
+		Kind:      scripts.KindService,
+		Command:   "sleep 30",
+		Enabled:   true,
+		DeviceIDs: []string{dev1.ID, dev2.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job2, err := tower.agentService.Jobs().CreateRun(dev2.ID, "sleep 30", "", sc.ID, "service", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tower.agentService.Jobs().MarkRunning(job2.ID)
+	_ = tower.scriptStore.UpdateTargetRuntime(sc.ID, dev2.ID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &job2.ID,
+	})
+
+	// Removing dev2 from device_ids while dev2 is offline must mark job2 stopped
+	// so reconcileJobs stops it on reconnect.
+	body, _ := json.Marshal(saveScriptRequest{
+		Name:      "svc",
+		Kind:      scripts.KindService,
+		Command:   "sleep 30",
+		DeviceIDs: []string{dev1.ID},
+	})
+	req := httptest.NewRequest("PATCH", "/api/scripts/"+sc.ID, bytes.NewReader(body))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	afterJob2, err := tower.agentService.GetJob(job2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterJob2.Status != jobs.JobStopped {
+		t.Fatalf("removed target job status = %s, want stopped", afterJob2.Status)
+	}
+
+	// Stale non-service job finish must not clobber a newer running job on the target.
+	task, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:      "task",
+		Kind:      scripts.KindTask,
+		Command:   "echo ok",
+		Enabled:   true,
+		DeviceIDs: []string{dev1.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTaskJob, _ := tower.agentService.Jobs().CreateRun(dev1.ID, "echo ok", "", task.ID, "task", false)
+	newTaskJob, _ := tower.agentService.Jobs().CreateRun(dev1.ID, "echo ok", "", task.ID, "task", false)
+	_ = tower.agentService.Jobs().Finish(oldTaskJob.ID, 0, "", false)
+	_ = tower.scriptStore.UpdateTargetRuntime(task.ID, dev1.ID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &newTaskJob.ID,
+	})
+	tower.reconciler.handleJobFinish(oldTaskJob.ID)
+	t1, _ := tower.scriptStore.GetTarget(task.ID, dev1.ID)
+	if t1.Status != scripts.TargetRunning || t1.CurrentJobID != newTaskJob.ID {
+		t.Fatalf("stale job finish clobbered target: %+v", t1)
+	}
+}
+
+func TestTargetOverrideEndpointAndPaginatedJobLogs(t *testing.T) {
+	tower := newRoutesTower(t)
+	dev := seedOfflineDevice(t, tower, "log-node", "offline")
+
+	sc, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:      "multi-host",
+		Kind:      scripts.KindTask,
+		Command:   "echo base",
+		CWD:       "/opt/base",
+		DeviceIDs: []string{dev.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PATCH /api/scripts/{id}/targets/{deviceId} sets per-device override.
+	ovReq := httptest.NewRequest("PATCH", "/api/scripts/"+sc.ID+"/targets/"+dev.ID,
+		strings.NewReader(`{"command_override":"echo override","cwd_override":"/srv/custom"}`))
+	ovReq.Host = "127.0.0.1:8080"
+	ovReq.Header.Set("Content-Type", "application/json")
+	ovRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(ovRec, ovReq)
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("update target status = %d, body=%s", ovRec.Code, ovRec.Body.String())
+	}
+	target, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.CommandOverride != "echo override" || target.CWDOverride != "/srv/custom" {
+		t.Fatalf("unexpected target overrides: %+v", target)
+	}
+
+	// Connect an agent stream so POST /api/scripts/{id}/run accepts custom command/cwd.
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-ov",
+		Payload: &agentv1.AgentMessage_Register{
+			Register: &agentv1.RegisterRequest{
+				JoinToken: tower.JoinToken(),
+				Name:      "log-node",
+				Hostname:  "log-node",
+				Platform:  "linux/amd64",
+				Version:   "test",
+				Protocol:  agentv1.ProtocolVersion,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+
+	runReq := httptest.NewRequest("POST", "/api/scripts/"+sc.ID+"/run",
+		strings.NewReader(fmt.Sprintf(`{"device_ids":[%q],"command":"echo adhoc-override","cwd":"/tmp"}`, dev.ID)))
+	runReq.Host = "127.0.0.1:8080"
+	runReq.Header.Set("Content-Type", "application/json")
+	runRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("run script status = %d, body=%s", runRec.Code, runRec.Body.String())
+	}
+	msg, err := stream.Recv()
+	if err != nil || msg.GetRunJob().GetCommand() != "echo adhoc-override" || msg.GetRunJob().GetCwd() != "/tmp" {
+		t.Fatalf("unexpected RunJob payload: %+v (%v)", msg, err)
+	}
+
+	// Seed multi-KB job output and test tail/before/after HTTP pagination.
+	job, err := tower.agentService.Jobs().Create(dev.ID, "echo lines", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tower.agentService.Jobs().MarkRunning(job.ID)
+	for i := 1; i <= 60; i++ {
+		line := fmt.Sprintf("line-%02d-%s\n", i, strings.Repeat("a", 40))
+		if err := tower.agentService.Jobs().AppendLog(job.ID, uint64(i), []byte(line), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	getPage := func(query string) jobs.LogPage {
+		req := httptest.NewRequest("GET", "/api/devices/"+dev.ID+"/api/jobs/"+job.ID+"/logs"+query, nil)
+		req.Host = "127.0.0.1:8080"
+		rec := httptest.NewRecorder()
+		tower.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET logs%s status = %d, body=%s", query, rec.Code, rec.Body.String())
+		}
+		var page jobs.LogPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	tail := getPage("?limit=1024")
+	if !tail.HasMoreBefore || tail.HasMoreAfter || tail.EndOffset != tail.TotalBytes {
+		t.Fatalf("unexpected tail page: %+v", tail)
+	}
+	before := getPage(fmt.Sprintf("?mode=before&offset=%d&limit=1024", tail.StartOffset))
+	if before.EndOffset != tail.StartOffset {
+		t.Fatalf("before end_offset = %d, want %d", before.EndOffset, tail.StartOffset)
+	}
+	after := getPage(fmt.Sprintf("?mode=after&offset=%d&limit=1024", before.StartOffset))
+	if after.StartOffset != before.StartOffset || !strings.HasPrefix(after.Text, strings.Split(before.Text, "\n")[0]) {
+		t.Fatalf("unexpected after page: %+v", after)
+	}
+}
