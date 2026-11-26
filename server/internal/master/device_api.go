@@ -94,13 +94,74 @@ func (d *deviceHandlers) handleDeviceProcesses(w http.ResponseWriter, r *http.Re
 	if limit <= 0 {
 		limit = 20
 	}
-	raw, err := d.agentService.Processes(r.Context(), r.PathValue("id"), limit, r.URL.Query().Get("sort"))
+	deviceID := r.PathValue("id")
+	raw, err := d.agentService.Processes(r.Context(), deviceID, limit, r.URL.Query().Get("sort"))
 	if err != nil {
-		writeAgentError(w, err)
+		d.writeDeviceError(w, deviceID, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(raw)
+}
+
+type devicePolicyRequest struct {
+	OnDisconnect       string `json:"on_disconnect"`
+	DisconnectGraceSec int    `json:"disconnect_grace_sec"`
+}
+
+func (d *deviceHandlers) handleSetDevicePolicy(w http.ResponseWriter, r *http.Request) {
+	request, ok := decodeJSON[devicePolicyRequest](w, r, 64<<10)
+	if !ok {
+		return
+	}
+	deviceID := r.PathValue("id")
+	if err := d.fleetSvc.SetDisconnectPolicy(deviceID, request.OnDisconnect, request.DisconnectGraceSec); err != nil {
+		if errors.Is(err, fleet.ErrInvalidPolicy) {
+			httpapi.BadRequest(w, err.Error())
+			return
+		}
+		writeAgentError(w, err)
+		return
+	}
+	device, err := d.fleetSvc.Get(deviceID)
+	if err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	if d.agentService.Connected(deviceID) {
+		_ = d.agentService.PushDisconnectPolicy(deviceID, device.OnDisconnect, device.DisconnectGraceSec)
+	}
+	httpapi.SuccessWithMessage(w, device)
+}
+
+func (d *deviceHandlers) writeDeviceError(w http.ResponseWriter, deviceID string, err error) {
+	if errors.Is(err, agentstream.ErrNoAgent) && d.fleetSvc != nil && deviceID != "" {
+		if device, getErr := d.fleetSvc.Get(deviceID); getErr == nil {
+			httpapi.Error(w, http.StatusBadGateway, offlineErrorMessage(device))
+			return
+		}
+	}
+	writeAgentError(w, err)
+}
+
+func offlineErrorMessage(device *fleet.Device) string {
+	if device == nil {
+		return agentstream.ErrNoAgent.Error()
+	}
+	reason := device.OfflineReason
+	if reason == "" && device.Deploy != nil && device.Deploy.Status == fleet.DeployFailed && device.Deploy.Error != "" {
+		reason = device.Deploy.Error
+	}
+	if reason == "" && device.Deploy != nil && device.Deploy.Status == fleet.DeployStopped {
+		reason = "stopped by owner"
+	}
+	if reason == "" {
+		reason = "agent stream is not connected"
+	}
+	if device.OfflineSince != nil && !device.OfflineSince.IsZero() {
+		return "agent is offline (since " + device.OfflineSince.UTC().Format(time.RFC3339) + "): " + reason
+	}
+	return "agent is offline: " + reason
 }
 
 func writeAgentError(w http.ResponseWriter, err error) {

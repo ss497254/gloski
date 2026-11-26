@@ -79,9 +79,13 @@ function DeviceRow({ device, hidden }: { device: FleetDevice; hidden: string[] }
             )}
             {!online && !problem && (
               <p className="mt-1 max-w-md whitespace-normal text-xs text-muted-foreground">
-                No live agent session
-                {device.last_seen ? ` · last seen ${formatRelativeTime(device.last_seen)}` : ''}. Diagnose to find where
-                the link breaks.
+                {device.offline_reason || 'No live agent session'}
+                {device.offline_since
+                  ? ` · offline ${formatRelativeTime(device.offline_since)}`
+                  : device.last_seen
+                    ? ` · last seen ${formatRelativeTime(device.last_seen)}`
+                    : ''}
+                .
               </p>
             )}
           </div>

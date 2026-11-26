@@ -24,6 +24,8 @@ var (
 	ErrInvalidJoinToken = errors.New("invalid join token")
 	// ErrDeviceNotFound means no device has that ID or token.
 	ErrDeviceNotFound = errors.New("device not found")
+	// ErrInvalidPolicy means a device disconnect policy value was invalid.
+	ErrInvalidPolicy = errors.New("invalid disconnect policy")
 )
 
 // Service implements registration, heartbeats, and fleet queries.
@@ -129,10 +131,12 @@ func (r *Registry) Register(req RegisterRequest) (*RegisterResponse, error) {
 	r.changed()
 
 	return &RegisterResponse{
-		DeviceID:          saved.ID,
-		DeviceToken:       saved.Token,
-		HeartbeatInterval: r.interval,
-		MasterVersion:     r.version,
+		DeviceID:           saved.ID,
+		DeviceToken:        saved.Token,
+		HeartbeatInterval:  r.interval,
+		MasterVersion:      r.version,
+		OnDisconnect:       saved.OnDisconnect,
+		DisconnectGraceSec: saved.DisconnectGraceSec,
 	}, nil
 }
 
@@ -255,10 +259,45 @@ func (r *Registry) JoinToken() string {
 	return r.join
 }
 
+// SetOffline records when and why a device became unreachable.
+func (r *Registry) SetOffline(id, reason string, since time.Time) error {
+	err := r.store.SetOffline(id, reason, since)
+	if err == nil {
+		r.changed()
+	}
+	return err
+}
+
+// ClearOffline clears offline status when an agent reconnects.
+func (r *Registry) ClearOffline(id string) error {
+	return r.store.ClearOffline(id)
+}
+
+// SetDisconnectPolicy updates how a device's agent handles prolonged
+// disconnection from the master.
+func (r *Registry) SetDisconnectPolicy(id, policy string, graceSec int) error {
+	if policy != DisconnectKeepRunning && policy != DisconnectStopAfterGrace {
+		return fmt.Errorf("%w: %q", ErrInvalidPolicy, policy)
+	}
+	if graceSec <= 0 {
+		graceSec = DefaultDisconnectGrace
+	}
+	if err := r.store.SetDisconnectPolicy(id, policy, graceSec); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrDeviceNotFound
+		}
+		return err
+	}
+	r.changed()
+	return nil
+}
+
 func (r *Registry) decorate(dev *Device) {
 	switch {
 	case r.online != nil && r.online(dev.ID):
 		dev.Status = StatusOnline
+		dev.OfflineSince = nil
+		dev.OfflineReason = ""
 	case r.online != nil:
 		dev.Status = StatusOffline
 	case dev.LastSeen.IsZero() || time.Since(dev.LastSeen) > r.timeout:

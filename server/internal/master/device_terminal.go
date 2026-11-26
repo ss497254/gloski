@@ -25,7 +25,7 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 	// Fail with a normal HTTP error while that is still possible; after the
 	// upgrade the response belongs to the WebSocket.
 	if !d.agentService.Connected(deviceID) {
-		writeAgentError(w, agentstream.ErrNoAgent)
+		d.writeDeviceError(w, deviceID, agentstream.ErrNoAgent)
 		return
 	}
 	query := r.URL.Query()

@@ -40,9 +40,13 @@ const truncationNotice = "\n[gloski: job log truncated after 10 MB]\n"
 type Job struct {
 	ID         string    `json:"id"`
 	DeviceID   string    `json:"device_id,omitempty"`
+	ScriptID   string    `json:"script_id,omitempty"`
+	RunKind    string    `json:"run_kind,omitempty"`
 	Command    string    `json:"command"`
 	CWD        string    `json:"cwd,omitempty"`
 	Status     string    `json:"status"`
+	PID        int       `json:"pid,omitempty"`
+	Detached   bool      `json:"detached,omitempty"`
 	ExitCode   int       `json:"exit_code,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -60,23 +64,52 @@ func NewStore(db *database.Database) *Store {
 	return &Store{db: db.DB()}
 }
 
-// Create stores a new pending job.
+// Create stores a new pending ad-hoc job.
 func (t *Store) Create(deviceID, command, cwd string) (*Job, error) {
+	return t.CreateRun(deviceID, command, cwd, "", "adhoc", false)
+}
+
+// CreateRun stores a new pending job linked to an optional script and execution mode.
+func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string, detached bool) (*Job, error) {
+	if runKind == "" {
+		runKind = "adhoc"
+	}
 	job := &Job{
 		ID:        uuid.NewString(),
 		DeviceID:  deviceID,
+		ScriptID:  scriptID,
+		RunKind:   runKind,
 		Command:   command,
 		CWD:       cwd,
 		Status:    JobPending,
+		Detached:  detached,
 		CreatedAt: time.Now().UTC(),
 	}
 	_, err := t.db.Exec(`
-		INSERT INTO agent_jobs (id, device_id, command, cwd, status, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, job.ID, deviceID, command, cwd, JobPending, job.CreatedAt)
+		INSERT INTO agent_jobs (id, device_id, script_id, run_kind, command, cwd, status, detached, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.ID, deviceID, scriptID, runKind, command, cwd, JobPending, detached, job.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return job, nil
+}
+
+// SetPID records the remote OS PID (and whether the process is detached) for a running job.
+func (t *Store) SetPID(id string, pid int, detached bool) error {
+	_, err := t.db.Exec(`UPDATE agent_jobs SET pid = ?, detached = ? WHERE id = ?`, pid, detached, id)
+	return err
+}
+
+// ActiveBlockingCount returns how many non-detached jobs are pending or running on a device.
+// Detached services survive agent restarts and do not block agent upgrades.
+func (t *Store) ActiveBlockingCount(deviceID string) (int, error) {
+	var count int
+	err := t.db.QueryRow(`
+		SELECT COUNT(*) FROM agent_jobs
+		WHERE device_id = ? AND status IN (?, ?) AND detached = 0`,
+		deviceID, JobPending, JobRunning).Scan(&count)
+	return count, err
 }
 
 // MarkRunning transitions a job to running.
@@ -289,8 +322,9 @@ func (t *Store) DeleteDevice(deviceID string) error {
 	return err
 }
 
-const jobColumns = `id, device_id, command, COALESCE(cwd, ''), status, exit_code,
-	COALESCE(error, ''), created_at, COALESCE(started_at, created_at),
+const jobColumns = `id, device_id, COALESCE(script_id, ''), COALESCE(run_kind, 'adhoc'),
+	command, COALESCE(cwd, ''), status, COALESCE(pid, 0), COALESCE(detached, 0),
+	exit_code, COALESCE(error, ''), created_at, COALESCE(started_at, created_at),
 	COALESCE(finished_at, created_at)`
 
 type jobScanner interface {
@@ -300,7 +334,8 @@ type jobScanner interface {
 func scanJob(row jobScanner) (*Job, error) {
 	var job Job
 	var created, started, finished interface{}
-	if err := row.Scan(&job.ID, &job.DeviceID, &job.Command, &job.CWD, &job.Status,
+	if err := row.Scan(&job.ID, &job.DeviceID, &job.ScriptID, &job.RunKind,
+		&job.Command, &job.CWD, &job.Status, &job.PID, &job.Detached,
 		&job.ExitCode, &job.Error, &created, &started, &finished); err != nil {
 		return nil, err
 	}

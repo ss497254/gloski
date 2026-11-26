@@ -15,6 +15,11 @@ copy.
 | **deployment** | The SSH record of how an agent was installed on a device. |
 | **install phase** | The named stage in an install error (`platform`, `prepare`, `binary`, `config`, `replace`, or `start`), carried in the error text. |
 | **job** | A command the master owns and one agent executes. |
+| **script** | A saved shell command on the master that runs on target devices as an on-demand task, scheduled job, or managed service. |
+| **managed service** | A long-running script whose desired state (`running` or `stopped`) and restart policy are reconciled by the master. |
+| **detached service** | A managed service launched in its own session (`setsid`) with file-backed output so it keeps running across `gloski-agent` restarts and upgrades. |
+| **disconnect policy** | Per-device setting (`keep_running` or `stop_after_grace`, overridable per service) controlling whether services stop when the agent loses its master stream. |
+| **crash loop** | Service state entered after five consecutive rapid failures (< 60s uptime), pausing restarts until manually started. |
 | **session** | One live bidirectional gRPC stream for a device. |
 | **diagnosis** | An ordered chain of connection checks from the master outwards, with the first broken link as the headline. |
 | **self-test** | A read-only checklist of the master's own health, shown under Settings → Master health. |

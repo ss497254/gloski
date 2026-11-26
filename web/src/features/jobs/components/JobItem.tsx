@@ -1,3 +1,4 @@
+import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card, CardContent } from '@/ui/card'
 import type { Job } from '@/shared/api'
@@ -44,9 +45,21 @@ export function JobItem({ job }: JobItemProps) {
         >
           {getStatusIcon(job.status)}
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-mono text-sm">{job.command}</span>
+            <span className="flex items-center gap-2">
+              <span className="truncate font-mono text-sm">{job.command}</span>
+              {job.run_kind && job.run_kind !== 'adhoc' && (
+                <Badge variant="outline" className="px-1.5 py-0 text-[10px] shrink-0">
+                  {job.run_kind}
+                </Badge>
+              )}
+              {job.detached && (
+                <Badge variant="secondary" className="px-1.5 py-0 text-[10px] shrink-0">
+                  detached
+                </Badge>
+              )}
+            </span>
             <span className="block text-xs text-muted-foreground">
-              {job.pid && `PID: ${job.pid} | `}Started: {job.started_at ? formatTime(job.started_at) : 'N/A'}
+              {job.pid ? `PID: ${job.pid} | ` : ''}Started: {job.started_at ? formatTime(job.started_at) : 'N/A'}
               {job.cwd && ` | ${job.cwd}`}
             </span>
           </span>

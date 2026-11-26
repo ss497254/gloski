@@ -14,9 +14,10 @@ type runJobRequest struct {
 }
 
 func (d *deviceHandlers) handleListJobs(w http.ResponseWriter, r *http.Request) {
-	jobs, err := d.agentService.ListJobs(r.PathValue("id"))
+	deviceID := r.PathValue("id")
+	jobs, err := d.agentService.ListJobs(deviceID)
 	if err != nil {
-		writeAgentError(w, err)
+		d.writeDeviceError(w, deviceID, err)
 		return
 	}
 	httpapi.Success(w, map[string]interface{}{"jobs": jobs})
@@ -31,9 +32,10 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		httpapi.BadRequest(w, "command is required")
 		return
 	}
-	job, err := d.agentService.RunJob(r.PathValue("id"), request.Command, request.CWD)
+	deviceID := r.PathValue("id")
+	job, err := d.agentService.RunJob(deviceID, request.Command, request.CWD)
 	if err != nil {
-		writeAgentError(w, err)
+		d.writeDeviceError(w, deviceID, err)
 		return
 	}
 	httpapi.Success(w, job)
@@ -42,12 +44,13 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 // deviceJob loads the job named in the URL and checks that it belongs to the
 // device in the same URL, so one device's path cannot reach another's jobs.
 func (d *deviceHandlers) deviceJob(w http.ResponseWriter, r *http.Request) (*jobs.Job, bool) {
+	deviceID := r.PathValue("id")
 	job, err := d.agentService.GetJob(r.PathValue("jobId"))
 	if err != nil {
-		writeAgentError(w, err)
+		d.writeDeviceError(w, deviceID, err)
 		return nil, false
 	}
-	if job.DeviceID != r.PathValue("id") {
+	if job.DeviceID != deviceID {
 		httpapi.NotFound(w, "job not found")
 		return nil, false
 	}

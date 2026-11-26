@@ -94,10 +94,70 @@ export interface FleetDevice {
   stats?: SystemStats | null
   created_at: string
   last_seen: string
+  on_disconnect?: 'keep_running' | 'stop_after_grace'
+  disconnect_grace_sec?: number
+  offline_since?: string
+  offline_reason?: string
   deploy_id?: string
   managed: boolean
   master: boolean
   deployment?: Deployment | null
+}
+
+export type ScriptKind = 'task' | 'service'
+export type RestartPolicy = 'never' | 'on-failure' | 'always'
+export type DisconnectOverride = 'inherit' | 'keep_running' | 'stop_after_grace'
+
+export interface ScriptTarget {
+  script_id: string
+  device_id: string
+  desired_state: 'running' | 'stopped'
+  status: 'idle' | 'running' | 'restarting' | 'stopped' | 'backoff' | 'crash_loop' | 'skipped'
+  current_job_id?: string
+  consecutive_failures: number
+  next_restart_at?: string
+  last_run_at?: string
+  last_status?: string
+  last_error?: string
+}
+
+export interface Script {
+  id: string
+  name: string
+  kind: ScriptKind
+  command: string
+  cwd?: string
+  stop_command?: string
+  schedule?: string
+  enabled: boolean
+  restart_policy: RestartPolicy
+  kill_on_agent_exit: boolean
+  on_disconnect: DisconnectOverride
+  last_scheduled_at?: string
+  created_at: string
+  updated_at: string
+  targets: ScriptTarget[]
+}
+
+export interface SaveScriptRequest {
+  name: string
+  kind: ScriptKind
+  command: string
+  cwd?: string
+  stop_command?: string
+  schedule?: string
+  enabled?: boolean
+  restart_policy?: RestartPolicy
+  kill_on_agent_exit?: boolean
+  on_disconnect?: DisconnectOverride
+  device_ids: string[]
+}
+
+export interface ScriptRunResult {
+  device_id: string
+  job_id?: string
+  status: string
+  error?: string
 }
 
 /** One metric value recorded by the master from a device heartbeat. */

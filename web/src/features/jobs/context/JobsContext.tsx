@@ -152,6 +152,44 @@ export function JobsProvider({ children }: JobsProviderProps) {
     setJobLogs([])
   }, [])
 
+  const selectedJobObj = useMemo(() => jobs.find((j) => j.id === selectedJob) ?? null, [jobs, selectedJob])
+  const selectedActive = selectedJobObj
+    ? selectedJobObj.status === 'pending' || selectedJobObj.status === 'running'
+    : false
+
+  // Live-poll logs while the selected job is still running or pending.
+  useEffect(() => {
+    if (!selectedJob) return
+    let cancelled = false
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const pollLogs = async () => {
+      if (cancelled) return
+      try {
+        const logs = unwrap(await device.getClient().jobs.getLogs(toJobId(selectedJob), { signal: controller.signal }))
+        if (!cancelled && !controller.signal.aborted) {
+          setJobLogs(logs || [])
+        }
+      } catch {
+        // Ignore abort/transient poll errors; list polling surfaces connectivity.
+      }
+      if (!cancelled && selectedActive) {
+        timer = setTimeout(() => void pollLogs(), 1200)
+      }
+    }
+
+    if (selectedActive) {
+      timer = setTimeout(() => void pollLogs(), 1200)
+    }
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (timer) clearTimeout(timer)
+    }
+  }, [device, selectedJob, selectedActive])
+
   // Initial load and serialized polling lifecycle follow the current device.
   useEffect(() => {
     let stopped = false

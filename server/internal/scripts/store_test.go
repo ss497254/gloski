@@ -1,0 +1,101 @@
+package scripts
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ss497254/gloski/internal/database"
+)
+
+func openTestDB(t *testing.T) *database.Database {
+	t.Helper()
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.DB().Exec(`
+		INSERT INTO devices (id, name, url, token, created_at, updated_at)
+		VALUES ('dev-1', 'alpha', 'grpc://agent', 'tok-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+		       ('dev-2', 'beta', 'grpc://agent', 'tok-2', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestStoreCRUDAndTargets(t *testing.T) {
+	db := openTestDB(t)
+	store := NewStore(db)
+
+	created, err := store.Create(SaveInput{
+		Name:          "web-app",
+		Kind:          KindService,
+		Command:       "python3 -m http.server 8080",
+		StopCommand:   "kill -TERM $(cat /tmp/app.pid) || true",
+		Enabled:       true,
+		RestartPolicy: RestartAlways,
+		OnDisconnect:  DisconnectStopAfterGrace,
+		DeviceIDs:     []string{"dev-1", "dev-2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(created.Targets) != 2 {
+		t.Fatalf("targets = %d, want 2", len(created.Targets))
+	}
+
+	if err := store.SetTargetDesiredState(created.ID, "dev-1", DesiredRunning, true); err != nil {
+		t.Fatal(err)
+	}
+	svcTargets, err := store.ListServiceTargets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svcTargets) != 2 {
+		t.Fatalf("service targets = %d, want 2", len(svcTargets))
+	}
+
+	updated, err := store.Update(created.ID, SaveInput{
+		Name:          "web-app-v2",
+		Kind:          KindService,
+		Command:       "caddy run",
+		Enabled:       true,
+		RestartPolicy: RestartOnFailure,
+		DeviceIDs:     []string{"dev-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Targets) != 1 || updated.Targets[0].DeviceID != "dev-1" {
+		t.Fatalf("unexpected targets after sync: %+v", updated.Targets)
+	}
+	if updated.Targets[0].DesiredState != DesiredRunning {
+		t.Fatalf("desired_state was reset on update: got %s", updated.Targets[0].DesiredState)
+	}
+
+	now := time.Now().UTC()
+	jobID := "job-123"
+	if err := store.UpdateTargetRuntime(created.ID, "dev-1", TargetPatch{
+		Status:       TargetRunning,
+		CurrentJobID: &jobID,
+		LastRunAt:    &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.GetTarget(created.ID, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Status != TargetRunning || target.CurrentJobID != jobID {
+		t.Fatalf("unexpected target runtime: %+v", target)
+	}
+
+	if err := store.Delete(created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get(created.ID); err != ErrScriptNotFound {
+		t.Fatalf("expected ErrScriptNotFound, got %v", err)
+	}
+}

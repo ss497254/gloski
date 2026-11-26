@@ -6,6 +6,10 @@ import type {
   DeviceAction,
   FleetDevice,
   MetricSample,
+  SaveScriptRequest,
+  Script,
+  ScriptRunResult,
+  ScriptTarget,
   SelfTestResult,
   FleetEvent,
   TailnetResponse,
@@ -184,6 +188,74 @@ export async function listDeviceActions(id: string): Promise<DeviceAction[]> {
 export async function undoDeviceAction(id: string, actionId: string): Promise<{ undone: boolean }> {
   return request<{ undone: boolean }>(
     `/api/devices/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}/undo`,
+    { method: 'POST' }
+  )
+}
+
+export async function setDevicePolicy(
+  id: string,
+  onDisconnect: 'keep_running' | 'stop_after_grace',
+  disconnectGraceSec: number
+): Promise<FleetDevice> {
+  return request<FleetDevice>(`/api/devices/${encodeURIComponent(id)}/policy`, {
+    method: 'PATCH',
+    body: JSON.stringify({ on_disconnect: onDisconnect, disconnect_grace_sec: disconnectGraceSec }),
+  })
+}
+
+export async function listScripts(deviceId?: string): Promise<Script[]> {
+  const query = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ''
+  const data = await request<{ scripts: Script[] }>(`/api/scripts${query}`)
+  return data.scripts ?? []
+}
+
+export async function getScript(id: string): Promise<Script> {
+  return request<Script>(`/api/scripts/${encodeURIComponent(id)}`)
+}
+
+export async function createScript(payload: SaveScriptRequest): Promise<Script> {
+  return request<Script>('/api/scripts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateScript(id: string, payload: SaveScriptRequest): Promise<Script> {
+  return request<Script>(`/api/scripts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteScript(id: string): Promise<void> {
+  await request<null>(`/api/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export async function runScript(id: string, deviceIds?: string[]): Promise<ScriptRunResult[]> {
+  const data = await request<{ results: ScriptRunResult[] }>(`/api/scripts/${encodeURIComponent(id)}/run`, {
+    method: 'POST',
+    body: deviceIds ? JSON.stringify({ device_ids: deviceIds }) : undefined,
+  })
+  return data.results ?? []
+}
+
+export async function startScriptTarget(scriptId: string, deviceId: string): Promise<ScriptTarget> {
+  return request<ScriptTarget>(
+    `/api/scripts/${encodeURIComponent(scriptId)}/targets/${encodeURIComponent(deviceId)}/start`,
+    { method: 'POST' }
+  )
+}
+
+export async function stopScriptTarget(scriptId: string, deviceId: string): Promise<ScriptTarget> {
+  return request<ScriptTarget>(
+    `/api/scripts/${encodeURIComponent(scriptId)}/targets/${encodeURIComponent(deviceId)}/stop`,
+    { method: 'POST' }
+  )
+}
+
+export async function restartScriptTarget(scriptId: string, deviceId: string): Promise<ScriptTarget> {
+  return request<ScriptTarget>(
+    `/api/scripts/${encodeURIComponent(scriptId)}/targets/${encodeURIComponent(deviceId)}/restart`,
     { method: 'POST' }
   )
 }

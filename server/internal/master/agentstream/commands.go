@@ -12,14 +12,30 @@ import (
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
+// JobRunOptions configures script linkage, detachment, and disconnect policy
+// when launching a job on an agent.
+type JobRunOptions struct {
+	ScriptID           string
+	RunKind            string
+	Detach             bool
+	StopCommand        string
+	OnDisconnect       string
+	DisconnectGraceSec int
+}
+
 // RunJob stores a pending job, marks it running and sends it to the device. A
 // send failure is recorded as a failed job.
 func (svc *Service) RunJob(deviceID, command, cwd string) (*jobs.Job, error) {
+	return svc.RunJobWithOptions(deviceID, command, cwd, JobRunOptions{})
+}
+
+// RunJobWithOptions launches a job or detached service on a device.
+func (svc *Service) RunJobWithOptions(deviceID, command, cwd string, opts JobRunOptions) (*jobs.Job, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, err
 	}
-	job, err := svc.jobs.Create(deviceID, command, cwd)
+	job, err := svc.jobs.CreateRun(deviceID, command, cwd, opts.ScriptID, opts.RunKind, opts.Detach)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +45,14 @@ func (svc *Service) RunJob(deviceID, command, cwd string) (*jobs.Job, error) {
 	message := &agentv1.MasterMessage{
 		RequestId: job.ID,
 		Payload: &agentv1.MasterMessage_RunJob{
-			RunJob: &agentv1.RunJob{Command: command, Cwd: cwd},
+			RunJob: &agentv1.RunJob{
+				Command:            command,
+				Cwd:                cwd,
+				Detach:             opts.Detach,
+				StopCommand:        opts.StopCommand,
+				OnDisconnect:       opts.OnDisconnect,
+				DisconnectGraceSec: int32(opts.DisconnectGraceSec),
+			},
 		},
 	}
 	if err := conn.send(message); err != nil {
@@ -37,6 +60,31 @@ func (svc *Service) RunJob(deviceID, command, cwd string) (*jobs.Job, error) {
 		return nil, err
 	}
 	return job, nil
+}
+
+// PushDisconnectPolicy sends updated disconnect policy to a connected agent.
+func (svc *Service) PushDisconnectPolicy(deviceID, policy string, graceSec int) error {
+	conn, err := svc.connection(deviceID)
+	if err != nil {
+		return err
+	}
+	return conn.send(&agentv1.MasterMessage{
+		Payload: &agentv1.MasterMessage_PolicyUpdate{
+			PolicyUpdate: &agentv1.PolicyUpdate{
+				OnDisconnect:       policy,
+				DisconnectGraceSec: int32(graceSec),
+			},
+		},
+	})
+}
+
+// ActiveBlockingJobs counts unfinished non-detached jobs on a device.
+func (svc *Service) ActiveBlockingJobs(deviceID string) int {
+	count, err := svc.jobs.ActiveBlockingCount(deviceID)
+	if err != nil {
+		return 0
+	}
+	return count
 }
 
 // CancelJob asks the agent to stop a running job. If the device is offline
@@ -63,6 +111,9 @@ func (svc *Service) CancelJob(deviceID, jobID, reason string) error {
 	}
 	return err
 }
+
+// Jobs returns the underlying job store.
+func (svc *Service) Jobs() *jobs.Store { return svc.jobs }
 
 // ListJobs returns a device's jobs from the master database.
 func (svc *Service) ListJobs(deviceID string) ([]jobs.Job, error) { return svc.jobs.List(deviceID) }

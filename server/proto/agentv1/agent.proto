@@ -22,6 +22,7 @@ message AgentMessage {
     TerminalOutput terminal_output = 7;
     ProcessResult process_result = 8;
     CheckResult check_result = 9;
+    JobStarted job_started = 10;
   }
 }
 
@@ -41,7 +42,13 @@ message MasterMessage {
     TerminalResize terminal_resize = 12;
     FileTransfer file_transfer = 13;
     CheckRequest check_request = 14;
+    PolicyUpdate policy_update = 15;
   }
+}
+
+message PolicyUpdate {
+  string on_disconnect = 1;
+  int32 disconnect_grace_sec = 2;
 }
 
 // FileTransfer moves file contents over plain HTTP on the agent port instead
@@ -106,6 +113,10 @@ message RegisterResponse {
   string master_version = 4;
   // jobs answers RegisterRequest.jobs, one entry per reported job.
   repeated JobResume jobs = 5;
+  // on_disconnect and disconnect_grace_sec tell the agent what to do with
+  // managed services if the stream drops for longer than the grace window.
+  string on_disconnect = 6;
+  int32 disconnect_grace_sec = 7;
 }
 
 // JobState is the agent's view of one job when it (re)connects.
@@ -116,6 +127,9 @@ message JobState {
   bool finished = 3;
   int32 exit_code = 4;
   string error = 5;
+  int32 pid = 6;
+  bool detached = 7;
+  bool exited_while_offline = 8;
 }
 
 // JobResume tells the agent where to pick a job back up.
@@ -159,6 +173,15 @@ message CheckResult {
 message RunJob {
   string command = 1;
   string cwd = 2;
+  bool detach = 3;
+  string stop_command = 4;
+  string on_disconnect = 5;
+  int32 disconnect_grace_sec = 6;
+}
+
+message JobStarted {
+  int32 pid = 1;
+  bool detached = 2;
 }
 
 message CancelRequest {

@@ -37,7 +37,7 @@ const (
 
 func selfTestSection(key string) string {
 	switch key {
-	case "database", "size", "data-dir", "free-space", "maintenance":
+	case "database", "size", "data-dir", "free-space", "backups", "maintenance":
 		return sectionData
 	case "join-token", "local-agent", "builds":
 		return sectionAgents
@@ -81,13 +81,7 @@ func (d *dashboardHandlers) selfTest(ctx context.Context) selfTestResult {
 	d.selfTestDataDir(add)
 	d.selfTestJoinToken(add)
 	d.selfTestFreeSpace(add)
-	add(selfTestLine{
-		Key:     "backups",
-		Title:   "Backups",
-		Status:  diagSkipped,
-		Summary: "Backups are not configured yet.",
-		Detail:  "Nightly backups are a later roadmap step; there is nothing fresh to check.",
-	})
+	d.selfTestBackups(add)
 	d.selfTestLocalAgent(add)
 	d.selfTestBuilds(add)
 	add(selfTestLine{
@@ -179,6 +173,46 @@ func (d *dashboardHandlers) selfTestDatabase(ctx context.Context, add func(selfT
 	}
 	add(selfTestLine{
 		Key: "size", Title: "Database size", Status: diagOK, Summary: size + ".",
+	})
+}
+
+func (d *dashboardHandlers) selfTestBackups(add func(selfTestLine)) {
+	name, at, found := latestBackup(d.dataDir)
+	if !found {
+		add(selfTestLine{
+			Key:     "backups",
+			Title:   "Backups",
+			Status:  diagSkipped,
+			Summary: "No backup snapshot has been created yet.",
+			Detail:  "Maintenance creates a snapshot in <data_dir>/backups shortly after startup and nightly thereafter.",
+		})
+		return
+	}
+	backupDir := filepath.Join(d.dataDir, backupDirName, name)
+	if _, err := os.Stat(filepath.Join(backupDir, "master.db")); err != nil {
+		add(selfTestLine{
+			Key:     "backups",
+			Title:   "Backups",
+			Status:  diagWarning,
+			Summary: "Latest backup is missing master.db.",
+			Detail:  backupDir,
+		})
+		return
+	}
+	if !at.IsZero() && time.Since(at) > 36*time.Hour {
+		add(selfTestLine{
+			Key:     "backups",
+			Title:   "Backups",
+			Status:  diagWarning,
+			Summary: fmt.Sprintf("Latest backup %s is %s old.", name, time.Since(at).Round(time.Minute)),
+		})
+		return
+	}
+	add(selfTestLine{
+		Key:     "backups",
+		Title:   "Backups",
+		Status:  diagOK,
+		Summary: fmt.Sprintf("Latest backup %s (%s ago).", name, time.Since(at).Round(time.Second)),
 	})
 }
 

@@ -47,6 +47,18 @@ type job struct {
 	lastSeq uint64 // newest chunk produced
 	sentSeq uint64 // newest chunk handed to the stream
 
+	pid                int
+	startTime          uint64
+	detached           bool
+	exitedWhileOffline bool
+	cwd                string
+	stopCommand        string
+	onDisconnect       string
+	disconnectGraceSec int
+	logPath            string
+	metaPath           string
+	sentOffset         int64
+
 	finished   bool
 	exitCode   int32
 	errMsg     string
@@ -56,8 +68,20 @@ type job struct {
 // startJob runs a command. The job is registered before this returns so a
 // Cancel that follows immediately on the stream always finds it.
 func (w *Runtime) startJob(id string, request *agentv1.RunJob) {
+	if request.GetDetach() {
+		w.startDetachedJob(id, request)
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &job{id: id, cancel: cancel, done: make(chan struct{})}
+	j := &job{
+		id:                 id,
+		cancel:             cancel,
+		done:               make(chan struct{}),
+		cwd:                strings.TrimSpace(request.GetCwd()),
+		stopCommand:        strings.TrimSpace(request.GetStopCommand()),
+		onDisconnect:       strings.TrimSpace(request.GetOnDisconnect()),
+		disconnectGraceSec: int(request.GetDisconnectGraceSec()),
+	}
 
 	w.mu.Lock()
 	if _, exists := w.jobs[id]; exists {
@@ -101,6 +125,15 @@ func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 		return
 	}
 	pid := command.Process.Pid
+	j.mu.Lock()
+	j.pid = pid
+	j.mu.Unlock()
+	_ = w.send(&agentv1.AgentMessage{
+		RequestId: j.id,
+		Payload: &agentv1.AgentMessage_JobStarted{
+			JobStarted: &agentv1.JobStarted{Pid: int32(pid), Detached: false},
+		},
+	})
 
 	err := command.Wait()
 	if ctx.Err() != nil {
@@ -216,11 +249,14 @@ func (w *Runtime) jobStates() []*agentv1.JobState {
 	for _, j := range w.jobs {
 		j.mu.Lock()
 		states = append(states, &agentv1.JobState{
-			Id:       j.id,
-			LastSeq:  j.lastSeq,
-			Finished: j.finished,
-			ExitCode: j.exitCode,
-			Error:    j.errMsg,
+			Id:                 j.id,
+			LastSeq:            j.lastSeq,
+			Finished:           j.finished,
+			ExitCode:           j.exitCode,
+			Error:              j.errMsg,
+			Pid:                int32(j.pid),
+			Detached:           j.detached,
+			ExitedWhileOffline: j.exitedWhileOffline,
 		})
 		j.mu.Unlock()
 	}
@@ -245,7 +281,12 @@ func (w *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
 		acked, ok := keep[id]
 		if !ok {
 			logger.Info("Master no longer tracks job %s; dropping it", id)
-			j.cancel()
+			if j.detached {
+				go w.cancelDetachedJob(j)
+				w.removeServiceDir(id)
+			} else {
+				j.cancel()
+			}
 			delete(w.jobs, id)
 			continue
 		}
@@ -275,9 +316,21 @@ func (w *Runtime) cancelJob(id string) {
 	w.mu.Lock()
 	j := w.jobs[id]
 	w.mu.Unlock()
-	if j != nil {
-		j.cancel()
+	if j == nil {
+		return
 	}
+	if j.detached {
+		go w.cancelDetachedJob(j)
+		return
+	}
+	if j.stopCommand != "" {
+		go func() {
+			w.runStopCommand(j.stopCommand, j.cwd)
+			j.cancel()
+		}()
+		return
+	}
+	j.cancel()
 }
 
 // forgetJob drops a finished job once the master has stored its result.
@@ -290,19 +343,25 @@ func (w *Runtime) forgetJob(id string) {
 	}
 	j.mu.Lock()
 	finished := j.finished
+	detached := j.detached
 	j.mu.Unlock()
 	if finished {
 		delete(w.jobs, id)
+		if detached {
+			w.removeServiceDir(id)
+		}
 	}
 }
 
-// stopJobs cancels every job and waits briefly for them to exit. It runs
-// when the agent itself is stopping.
+// stopJobs cancels non-detached jobs and waits briefly for them to exit.
+// Detached services keep running across agent restarts and upgrades.
 func (w *Runtime) stopJobs() {
 	w.mu.Lock()
 	jobs := make([]*job, 0, len(w.jobs))
 	for _, j := range w.jobs {
-		jobs = append(jobs, j)
+		if !j.detached {
+			jobs = append(jobs, j)
+		}
 	}
 	w.mu.Unlock()
 

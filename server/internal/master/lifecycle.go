@@ -91,7 +91,7 @@ func (l *lifecycle) tick(now time.Time) {
 			l.states[deployment.ID] = state
 		}
 		outdated := connected && t.agentOutdated(deployment.DeviceID)
-		idle := !outdated || t.agentService.ActiveJobs(deployment.DeviceID) == 0
+		idle := !outdated || t.agentService.ActiveBlockingJobs(deployment.DeviceID) == 0
 		reason := state.decide(now, connected, outdated, idle)
 		act := reason != ""
 		l.mu.Unlock()
@@ -179,6 +179,9 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 		logger.Warn("lifecycle: %s (%s): %s", deployment.Name, deployment.Host, message)
 		if statusErr := t.fleetSvc.SetDeploymentStatus(deployment.ID, fleet.DeployFailed, message); statusErr != nil {
 			logger.Warn("lifecycle: cannot record failure for %s: %v", deployment.Name, statusErr)
+		}
+		if deployment.DeviceID != "" && !t.agentService.Connected(deployment.DeviceID) {
+			_ = t.fleetSvc.SetOffline(deployment.DeviceID, message, now)
 		}
 		if err == nil {
 			err = fmt.Errorf("%s", message)

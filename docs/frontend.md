@@ -34,10 +34,11 @@ dashboard cards, and device pages.
 |---|---|
 | `/` | Dashboard: fleet health verdict, needs attention, master health, check matrix, devices, recent tasks |
 | `/devices` | Device list and agent deployment |
-| `/devices/:deviceId` | Device overview: live stats, metric history charts, processes, recent changes |
+| `/scripts` | Fleet scripts, scheduled tasks, and managed services |
+| `/devices/:deviceId` | Device overview: live stats, metric history charts, processes, disconnect policy, recent changes |
 | `/devices/:deviceId/files` | File browser and text/media preview |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal |
-| `/devices/:deviceId/jobs` | Ad-hoc jobs and logs |
+| `/devices/:deviceId/jobs` | Managed services, ad-hoc jobs, and live logs |
 | `/settings` | Appearance, Master health self-test, About |
 
 `/fleet/*` and `/servers/*` URLs redirect to the `/devices/*` routes for old

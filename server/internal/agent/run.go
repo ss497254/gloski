@@ -72,18 +72,21 @@ func Run(cfg *config.Config, version string) error {
 	defer shutdown()
 
 	worker := &Runtime{
-		cfg:       cfg,
-		version:   version,
-		name:      name,
-		machineID: machineID(),
-		buildHash: buildHash(),
-		stats:     system.NewService(statsStore, nil),
-		files:     files.NewService(cfg),
-		shutdown:  shutdown,
-		jobs:      make(map[string]*job),
-		terms:     make(map[string]*PTYSession),
+		cfg:        cfg,
+		version:    version,
+		name:       name,
+		machineID:  machineID(),
+		buildHash:  buildHash(),
+		stats:      system.NewService(statsStore, nil),
+		files:      files.NewService(cfg),
+		shutdown:   shutdown,
+		jobs:       make(map[string]*job),
+		terms:      make(map[string]*PTYSession),
+		serviceDir: defaultServiceDir,
 	}
-	// Jobs outlive connections but not the agent process.
+	worker.scanDetachedJobs()
+	// Non-detached jobs outlive connections but not the agent process; detached
+	// services survive agent exits and upgrades.
 	defer worker.stopJobs()
 
 	backoff := time.Second
@@ -135,9 +138,14 @@ type Runtime struct {
 	sendMu sync.Mutex
 	stream agentv1.Agent_ConnectClient
 
-	mu    sync.Mutex
-	jobs  map[string]*job
-	terms map[string]*PTYSession
+	mu                 sync.Mutex
+	jobs               map[string]*job
+	terms              map[string]*PTYSession
+	serviceDir         string
+	deviceOnDisconnect string
+	deviceGraceSec     int
+	disconnectTimer    *time.Timer
+	disconnectGen      uint64
 }
 
 func (w *Runtime) connectOnce(ctx context.Context) error {
@@ -197,6 +205,7 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 		return errors.New("master did not return a registration response")
 	}
 	w.deviceID = registration.GetDeviceId()
+	w.setDisconnectPolicy(registration.GetOnDisconnect(), int(registration.GetDisconnectGraceSec()))
 	interval := int(registration.GetHeartbeatInterval())
 	if interval <= 0 {
 		interval = w.cfg.Agent.HeartbeatInterval
@@ -210,8 +219,12 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 	// stream, then replay. Attaching first would let live output go out with
 	// a stale position and be mistaken for a gap.
 	w.resumeJobs(registration.GetJobs())
+	w.cancelDisconnectTimer()
 	w.attach(stream)
-	defer w.detach()
+	defer func() {
+		w.detach()
+		w.scheduleDisconnectStop()
+	}()
 	w.flushJobs()
 
 	sessionDone := make(chan struct{})
@@ -330,6 +343,8 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		w.resizeTerminal(message.RequestId, payload.TerminalResize.GetCols(), payload.TerminalResize.GetRows())
 	case *agentv1.MasterMessage_TerminalClose:
 		w.closeTerminal(message.RequestId)
+	case *agentv1.MasterMessage_PolicyUpdate:
+		w.setDisconnectPolicy(payload.PolicyUpdate.GetOnDisconnect(), int(payload.PolicyUpdate.GetDisconnectGraceSec()))
 	case *agentv1.MasterMessage_Shutdown:
 		// Cancel rather than exit so running jobs and terminals are cleaned up.
 		logger.Info("Master requested agent shutdown (uninstall=%v)", payload.Shutdown.GetUninstall())

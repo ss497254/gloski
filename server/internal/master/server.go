@@ -25,6 +25,7 @@ import (
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/metrics"
 	"github.com/ss497254/gloski/internal/provisioning"
+	"github.com/ss497254/gloski/internal/scripts"
 	"github.com/ss497254/gloski/internal/tailnet"
 	"github.com/ss497254/gloski/proto/agentv1"
 	"google.golang.org/grpc"
@@ -65,10 +66,14 @@ type Tower struct {
 	deployAPI    *deployHandlers
 	fleetAPI     *fleetHandlers
 	dashboardAPI *dashboardHandlers
+	scriptAPI    *scriptHandlers
 
 	checkStore  *checks.Store
 	actionStore *actions.Store
 	metricStore *metrics.Store
+	scriptStore *scripts.Store
+	reconciler  *serviceReconciler
+	scheduler   *taskScheduler
 
 	// Last time someone opened the dashboard or a device. Native probes stop
 	// when nobody is watching; metric sampling and heartbeats do not.
@@ -155,6 +160,19 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		checkStore:      checks.NewStore(db),
 		actionStore:     actions.NewStore(db),
 		metricStore:     metricStore,
+		scriptStore:     scripts.NewStore(db),
+	}
+	t.reconciler = newServiceReconciler(t.scriptStore, fleetSvc, agentService, t.stop)
+	t.scheduler = newTaskScheduler(t.scriptStore, fleetSvc, agentService, t.stop)
+	agentService.SetLifecycleHooks(
+		func(deviceID string) { t.reconciler.Wake() },
+		func(jobID string) { t.reconciler.handleJobFinish(jobID) },
+	)
+	t.scriptAPI = &scriptHandlers{
+		scripts:      t.scriptStore,
+		fleetSvc:     fleetSvc,
+		agentService: agentService,
+		reconciler:   t.reconciler,
 	}
 	t.deviceAPI = &deviceHandlers{
 		agentService: agentService,
@@ -230,6 +248,8 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 
 	go t.fleetLoop()
 	go t.maintenanceLoop()
+	go t.reconciler.loop()
+	go t.scheduler.loop()
 	t.lifecycle = newLifecycle(t)
 	t.deployAPI.lifecycle = t.lifecycle
 	go t.lifecycle.loop()

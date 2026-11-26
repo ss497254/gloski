@@ -1,3 +1,4 @@
+export { DeviceServicesSection } from './DeviceServicesSection'
 export { JobForm } from './JobForm'
 export { JobItem } from './JobItem'
 export { JobList } from './JobList'

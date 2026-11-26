@@ -29,8 +29,9 @@ Terms are defined in [glossary.md](glossary.md). Routes and payloads are in
 | Master | Fleet & deployments | Device registry, heartbeats, SSH deployment records, live fleet event fan-out |
 | Master | Lifecycle & provisioning | Local child-process supervision, 15s remote health/reinstall loop, SSH installer |
 | Master | Tailnet discovery | Reads tailnet peers directly from `tailscaled` LocalAPI |
-| Master | Jobs, checks, metrics, actions | Persists job logs, probe/check results, 5-minute metric samples, and device action undo log |
-| Master | Maintenance | Daily pass pruning finished jobs (>30d), thinning check history (>20/pair) and metric samples (7d full / 365d daily) |
+| Master | Jobs, checks, metrics, actions | Persists job logs, probe/check results, 5-minute metric samples, scripts/services, and device action undo log |
+| Master | Reconciler & scheduler | Reconciles managed service desired states (with backoff/crash-loop guard) and triggers scheduled tasks (skipping offline devices) |
+| Master | Maintenance | Daily pass pruning finished jobs (>30d), thinning check history (>20/pair) and metric samples (7d full / 365d daily), and creating SQLite + join-token backups (keeping 7) |
 | Agent | Agent runtime | Connects to master, runs jobs with output replay, handles small file ops, streams HTTP transfers, manages PTYs, runs native probes, collects stats |
 
 ## Connection lifecycle

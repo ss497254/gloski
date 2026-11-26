@@ -31,6 +31,12 @@ const router = createBrowserRouter([
         },
       },
       {
+        path: '/scripts',
+        lazy: {
+          Component: async () => (await import('@/features/scripts')).ScriptsPage,
+        },
+      },
+      {
         path: '/devices/:deviceId',
         element: <DeviceLayout />,
         errorElement: <RouteErrorBoundary />,

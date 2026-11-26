@@ -45,6 +45,8 @@ type Service struct {
 	// onHeartbeat, when set, is called off the stream dispatch loop so slow
 	// scheduled work cannot delay job or terminal messages.
 	onHeartbeat func(deviceID string)
+	onConnect   func(deviceID string)
+	onJobFinish func(jobID string)
 	version     string
 	interval    int
 
@@ -81,6 +83,13 @@ func New(db *database.Database, fleetSvc *fleet.Registry, metricStore *metrics.S
 // it.
 func (svc *Service) SetHeartbeatHook(fn func(deviceID string)) {
 	svc.onHeartbeat = fn
+}
+
+// SetLifecycleHooks installs callbacks invoked when an agent connects or a job
+// finishes so the service reconciler can react immediately.
+func (svc *Service) SetLifecycleHooks(onConnect, onJobFinish func(id string)) {
+	svc.onConnect = onConnect
+	svc.onJobFinish = onJobFinish
 }
 
 // Connect handles one agent stream. A reconnecting agent registers again and
@@ -161,11 +170,13 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		RequestId: first.RequestId,
 		Payload: &agentv1.MasterMessage_RegisterResponse{
 			RegisterResponse: &agentv1.RegisterResponse{
-				DeviceId:          device.ID,
-				DeviceToken:       registered.DeviceToken,
-				HeartbeatInterval: int32(svc.interval),
-				MasterVersion:     svc.version,
-				Jobs:              resumes,
+				DeviceId:           device.ID,
+				DeviceToken:        registered.DeviceToken,
+				HeartbeatInterval:  int32(svc.interval),
+				MasterVersion:      svc.version,
+				Jobs:               resumes,
+				OnDisconnect:       device.OnDisconnect,
+				DisconnectGraceSec: int32(device.DisconnectGraceSec),
 			},
 		},
 	}
@@ -175,6 +186,9 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 
 	logger.Info("Agent connected over gRPC: %s (%s)", device.Name, device.ID)
 	svc.fleetSvc.Changed()
+	if svc.onConnect != nil {
+		go svc.onConnect(device.ID)
+	}
 
 	// Recv blocks, so it runs on its own goroutine. Returning from this
 	// handler is the only way to end the stream from the master side, and
@@ -222,6 +236,10 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 		if svc.onHeartbeat != nil {
 			go svc.onHeartbeat(conn.deviceID)
 		}
+	case *agentv1.AgentMessage_JobStarted:
+		if err := svc.jobs.SetPID(message.RequestId, int(payload.JobStarted.GetPid()), payload.JobStarted.GetDetached()); err != nil {
+			logger.Warn("Failed to store PID for job %s: %v", message.RequestId, err)
+		}
 	case *agentv1.AgentMessage_JobOutput:
 		if err := svc.jobs.AppendLog(message.RequestId, payload.JobOutput.GetSeq(), payload.JobOutput.GetChunk(), payload.JobOutput.GetStderr()); err != nil {
 			logger.Warn("Failed to store job output for %s: %v", message.RequestId, err)
@@ -235,6 +253,9 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 		if err := svc.jobs.Finish(message.RequestId, int(result.GetExitCode()), result.GetError(), stopped); err != nil {
 			logger.Warn("Failed to finish job %s: %v", message.RequestId, err)
 			break // no ack: the agent keeps the result and offers it again
+		}
+		if svc.onJobFinish != nil {
+			go svc.onJobFinish(message.RequestId)
 		}
 		// Tell the agent the result is stored so it can drop the job.
 		_ = conn.send(&agentv1.MasterMessage{
@@ -290,7 +311,7 @@ func (svc *Service) disconnect(conn *connection) {
 	}
 	// Running jobs are left alone: the agent keeps them going and reports
 	// back when it reconnects.
-	svc.fleetSvc.Changed()
+	_ = svc.fleetSvc.SetOffline(conn.deviceID, "agent stream disconnected", time.Now().UTC())
 	logger.Info("Agent disconnected: %s", conn.deviceID)
 }
 
@@ -327,6 +348,9 @@ func (svc *Service) reconcileJobs(deviceID string, states []*agentv1.JobState) [
 		acked, active := svc.jobs.Resume(deviceID, state.GetId())
 		if active {
 			held[state.GetId()] = true
+			if state.GetPid() > 0 {
+				_ = svc.jobs.SetPID(state.GetId(), int(state.GetPid()), state.GetDetached())
+			}
 		}
 		resumes = append(resumes, &agentv1.JobResume{Id: state.GetId(), AckedSeq: acked, Forget: !active})
 	}

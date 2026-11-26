@@ -13,7 +13,7 @@ A high-level map of subsystems for common changes.
 | SQLite migrations | `server/internal/database/` |
 | Devices, deployments, and fleet events | `server/internal/fleet/` |
 | SSH installation and scripts | `server/internal/provisioning/`, `server/internal/agentdist/` |
-| Jobs, checks/probes, metrics, actions | `server/internal/jobs/`, `server/internal/checks/`, `server/internal/metrics/`, `server/internal/actions/` |
+| Jobs, checks/probes, metrics, actions | `server/internal/jobs/`, `server/internal/checks/`, `server/internal/metrics/`, `server/internal/actions/`, `server/internal/scripts/` |
 | Filesystem policy & operations | `server/internal/files/` |
 | System stats collection | `server/internal/system/` |
 | Config defaults and env overrides | `server/internal/config/` |

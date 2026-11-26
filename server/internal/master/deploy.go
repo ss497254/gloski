@@ -246,6 +246,7 @@ func (d *deployHandlers) stopDevice(ctx context.Context, device *fleet.Device) (
 	}
 	// The agent is gone; drop its stream now instead of waiting for TCP to notice.
 	d.agentService.Disconnect(device.ID)
+	_ = d.fleetSvc.SetOffline(device.ID, "stopped by owner", time.Now().UTC())
 	return stopped, nil
 }
 

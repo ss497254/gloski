@@ -1,6 +1,6 @@
 import { Button } from '@/ui/button'
 import { RefreshCw, Terminal } from 'lucide-react'
-import { JobForm, JobList, JobLogs } from '../components'
+import { DeviceServicesSection, JobForm, JobList, JobLogs } from '../components'
 import { JobsProvider, useJobs } from '../context'
 
 function JobsContent() {
@@ -26,6 +26,7 @@ function JobsContent() {
         {/* Main content */}
         <div className="flex-1 overflow-auto p-4">
           <div className="space-y-4">
+            <DeviceServicesSection />
             <JobForm />
             <JobList />
           </div>

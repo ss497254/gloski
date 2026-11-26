@@ -1,0 +1,396 @@
+package master
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/ss497254/gloski/internal/fleet"
+	"github.com/ss497254/gloski/internal/httpapi"
+	"github.com/ss497254/gloski/internal/jobs"
+	"github.com/ss497254/gloski/internal/master/agentstream"
+	"github.com/ss497254/gloski/internal/scripts"
+)
+
+type scriptHandlers struct {
+	scripts      *scripts.Store
+	fleetSvc     *fleet.Registry
+	agentService *agentstream.Service
+	reconciler   *serviceReconciler
+}
+
+type saveScriptRequest struct {
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"`
+	Command         string   `json:"command"`
+	CWD             string   `json:"cwd"`
+	StopCommand     string   `json:"stop_command"`
+	Schedule        string   `json:"schedule"`
+	Enabled         *bool    `json:"enabled"`
+	RestartPolicy   string   `json:"restart_policy"`
+	KillOnAgentExit bool     `json:"kill_on_agent_exit"`
+	OnDisconnect    string   `json:"on_disconnect"`
+	DeviceIDs       []string `json:"device_ids"`
+}
+
+type runScriptRequest struct {
+	DeviceIDs []string `json:"device_ids"`
+}
+
+func (h *scriptHandlers) handleListScripts(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.URL.Query().Get("device_id")
+	var (
+		list []scripts.Script
+		err  error
+	)
+	if deviceID != "" {
+		list, err = h.scripts.ListForDevice(deviceID)
+	} else {
+		list, err = h.scripts.List()
+	}
+	if err != nil {
+		httpapi.InternalError(w, "failed to list scripts", err.Error())
+		return
+	}
+	httpapi.SuccessWithMessage(w, map[string]interface{}{"scripts": list})
+}
+
+func (h *scriptHandlers) handleGetScript(w http.ResponseWriter, r *http.Request) {
+	sc, err := h.scripts.Get(r.PathValue("id"))
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	httpapi.SuccessWithMessage(w, sc)
+}
+
+func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[saveScriptRequest](w, r, 1<<20)
+	if !ok {
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	sc, err := h.scripts.Create(scripts.SaveInput{
+		Name:            req.Name,
+		Kind:            req.Kind,
+		Command:         req.Command,
+		CWD:             req.CWD,
+		StopCommand:     req.StopCommand,
+		Schedule:        req.Schedule,
+		Enabled:         enabled,
+		RestartPolicy:   req.RestartPolicy,
+		KillOnAgentExit: req.KillOnAgentExit,
+		OnDisconnect:    req.OnDisconnect,
+		DeviceIDs:       req.DeviceIDs,
+	})
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	httpapi.SuccessWithMessage(w, sc)
+}
+
+func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[saveScriptRequest](w, r, 1<<20)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	existing, err := h.scripts.Get(id)
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	sc, err := h.scripts.Update(id, scripts.SaveInput{
+		Name:            req.Name,
+		Kind:            req.Kind,
+		Command:         req.Command,
+		CWD:             req.CWD,
+		StopCommand:     req.StopCommand,
+		Schedule:        req.Schedule,
+		Enabled:         enabled,
+		RestartPolicy:   req.RestartPolicy,
+		KillOnAgentExit: req.KillOnAgentExit,
+		OnDisconnect:    req.OnDisconnect,
+		DeviceIDs:       req.DeviceIDs,
+	})
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+
+	// If a service was disabled or switched to a task, cancel active service
+	// runs cleanly (reconciler also handles disabled services, while a
+	// service->task switch would otherwise leave the old service orphaned).
+	if existing.Kind == scripts.KindService && (sc.Kind != scripts.KindService || !sc.Enabled) {
+		for _, target := range existing.Targets {
+			if target.CurrentJobID != "" && h.agentService.Connected(target.DeviceID) {
+				if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
+					(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
+					if h.reconciler != nil {
+						h.reconciler.cancelJobOnce(target.DeviceID, job.ID, "service disabled or converted")
+					} else {
+						_ = h.agentService.CancelJob(target.DeviceID, job.ID, "service disabled or converted")
+					}
+				}
+			}
+		}
+	}
+	if h.reconciler != nil {
+		h.reconciler.Wake()
+	}
+	httpapi.SuccessWithMessage(w, sc)
+}
+
+func (h *scriptHandlers) handleDeleteScript(w http.ResponseWriter, r *http.Request) {
+	sc, err := h.scripts.Get(r.PathValue("id"))
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	for _, target := range sc.Targets {
+		if target.CurrentJobID != "" && h.agentService.Connected(target.DeviceID) {
+			if job, err := h.agentService.GetJob(target.CurrentJobID); err == nil &&
+				(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
+				_ = h.agentService.CancelJob(target.DeviceID, job.ID, "script deleted")
+			}
+		}
+	}
+	if err := h.scripts.Delete(sc.ID); err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	httpapi.SuccessWithMessage(w, nil)
+}
+
+func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request) {
+	sc, err := h.scripts.Get(r.PathValue("id"))
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	var req runScriptRequest
+	if r.ContentLength > 0 {
+		decoded, ok := decodeJSON[runScriptRequest](w, r, 1<<20)
+		if !ok {
+			return
+		}
+		req = decoded
+	}
+
+	deviceIDs := req.DeviceIDs
+	if len(deviceIDs) == 0 {
+		for _, target := range sc.Targets {
+			deviceIDs = append(deviceIDs, target.DeviceID)
+		}
+	}
+	if len(deviceIDs) == 0 {
+		httpapi.BadRequest(w, "script has no target devices")
+		return
+	}
+
+	now := time.Now().UTC()
+	results := make([]scripts.RunResult, 0, len(deviceIDs))
+	for _, deviceID := range deviceIDs {
+		if !h.agentService.Connected(deviceID) {
+			msg := "agent is offline"
+			if dev, err := h.fleetSvc.Get(deviceID); err == nil {
+				msg = offlineErrorMessage(dev)
+			}
+			lastStatus := "failed"
+			_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+				LastRunAt:  &now,
+				LastStatus: &lastStatus,
+				LastError:  &msg,
+			})
+			results = append(results, scripts.RunResult{DeviceID: deviceID, Status: "offline", Error: msg})
+			continue
+		}
+
+		job, err := h.agentService.RunJobWithOptions(deviceID, sc.Command, sc.CWD, agentstream.JobRunOptions{
+			ScriptID:     sc.ID,
+			RunKind:      "task",
+			Detach:       !sc.KillOnAgentExit,
+			StopCommand:  sc.StopCommand,
+			OnDisconnect: sc.OnDisconnect,
+		})
+		if err != nil {
+			errMsg := err.Error()
+			lastStatus := "failed"
+			_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+				LastRunAt:  &now,
+				LastStatus: &lastStatus,
+				LastError:  &errMsg,
+			})
+			results = append(results, scripts.RunResult{DeviceID: deviceID, Status: "failed", Error: errMsg})
+			continue
+		}
+
+		jobID := job.ID
+		lastStatus := jobs.JobRunning
+		empty := ""
+		_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+			Status:       scripts.TargetRunning,
+			CurrentJobID: &jobID,
+			LastRunAt:    &now,
+			LastStatus:   &lastStatus,
+			LastError:    &empty,
+		})
+		results = append(results, scripts.RunResult{DeviceID: deviceID, JobID: job.ID, Status: jobs.JobRunning})
+	}
+	httpapi.SuccessWithMessage(w, map[string]interface{}{"results": results})
+}
+
+func (h *scriptHandlers) handleStartTarget(w http.ResponseWriter, r *http.Request) {
+	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
+	sc, err := h.scripts.Get(scriptID)
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if sc.Kind != scripts.KindService {
+		httpapi.BadRequest(w, "only service scripts can be started")
+		return
+	}
+	if !sc.Enabled {
+		httpapi.BadRequest(w, "script is disabled; enable it before starting")
+		return
+	}
+	if _, err := h.scripts.GetTarget(scriptID, deviceID); err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if !h.agentService.Connected(deviceID) {
+		msg := agentstream.ErrNoAgent.Error()
+		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
+			msg = offlineErrorMessage(dev)
+		}
+		httpapi.Error(w, http.StatusBadGateway, msg)
+		return
+	}
+	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if h.reconciler != nil {
+		h.reconciler.Wake()
+	}
+	target, _ := h.scripts.GetTarget(scriptID, deviceID)
+	httpapi.SuccessWithMessage(w, target)
+}
+
+func (h *scriptHandlers) handleStopTarget(w http.ResponseWriter, r *http.Request) {
+	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
+	target, err := h.scripts.GetTarget(scriptID, deviceID)
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredStopped, false); err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if target.CurrentJobID != "" {
+		if h.reconciler != nil {
+			h.reconciler.cancelJobOnce(deviceID, target.CurrentJobID, "service stopped")
+		} else {
+			_ = h.agentService.CancelJob(deviceID, target.CurrentJobID, "service stopped")
+		}
+	}
+	var nilTime *time.Time
+	_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+		Status:        scripts.TargetStopped,
+		NextRestartAt: &nilTime,
+	})
+	if h.reconciler != nil {
+		h.reconciler.Wake()
+	}
+	updated, _ := h.scripts.GetTarget(scriptID, deviceID)
+	httpapi.SuccessWithMessage(w, updated)
+}
+
+func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Request) {
+	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
+	sc, err := h.scripts.Get(scriptID)
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if sc.Kind != scripts.KindService {
+		httpapi.BadRequest(w, "only service scripts can be restarted")
+		return
+	}
+	if !sc.Enabled {
+		httpapi.BadRequest(w, "script is disabled; enable it before restarting")
+		return
+	}
+	target, err := h.scripts.GetTarget(scriptID, deviceID)
+	if err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if !h.agentService.Connected(deviceID) {
+		msg := agentstream.ErrNoAgent.Error()
+		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
+			msg = offlineErrorMessage(dev)
+		}
+		httpapi.Error(w, http.StatusBadGateway, msg)
+		return
+	}
+
+	var nilTime *time.Time
+	activeJob := false
+	if target.CurrentJobID != "" {
+		if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
+			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
+			activeJob = true
+			if h.reconciler != nil {
+				h.reconciler.cancelJobOnce(deviceID, job.ID, "service restarted")
+			} else {
+				_ = h.agentService.CancelJob(deviceID, job.ID, "service restarted")
+			}
+		}
+	}
+
+	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
+		writeScriptError(w, err)
+		return
+	}
+	if activeJob {
+		// Keep CurrentJobID and wait in TargetRestarting until the old job exits.
+		_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+			Status:        scripts.TargetRestarting,
+			NextRestartAt: &nilTime,
+		})
+	} else {
+		emptyJob := ""
+		_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+			Status:        scripts.TargetIdle,
+			CurrentJobID:  &emptyJob,
+			NextRestartAt: &nilTime,
+		})
+	}
+	if h.reconciler != nil {
+		h.reconciler.Wake()
+	}
+	updated, _ := h.scripts.GetTarget(scriptID, deviceID)
+	httpapi.SuccessWithMessage(w, updated)
+}
+
+func writeScriptError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, scripts.ErrScriptNotFound), errors.Is(err, scripts.ErrTargetNotFound):
+		httpapi.NotFound(w, err.Error())
+	case errors.Is(err, scripts.ErrInvalidScript):
+		httpapi.BadRequest(w, err.Error())
+	default:
+		httpapi.InternalError(w, "script operation failed", err.Error())
+	}
+}

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { FolderOpen, LayoutDashboard, ListTodo, Radar, Settings, Terminal } from 'lucide-react'
+import { FolderOpen, LayoutDashboard, ListTodo, Radar, ScrollText, Settings, Terminal } from 'lucide-react'
 
 export interface NavItem {
   id: string
@@ -20,6 +20,12 @@ export const mainNavItems: NavItem[] = [
     name: 'Devices',
     icon: Radar,
     path: '/devices',
+  },
+  {
+    id: 'scripts',
+    name: 'Scripts',
+    icon: ScrollText,
+    path: '/scripts',
   },
 ]
 

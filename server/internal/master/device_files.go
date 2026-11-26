@@ -53,7 +53,7 @@ func fileStatRequest(path string) *agentv1.FileRequest {
 func (d *deviceHandlers) performFile(ctx context.Context, w http.ResponseWriter, deviceID string, request *agentv1.FileRequest) *agentv1.FileResult {
 	result, err := d.agentService.File(ctx, deviceID, request)
 	if err != nil {
-		writeAgentError(w, err)
+		d.writeDeviceError(w, deviceID, err)
 		return nil
 	}
 	if result.GetCode() != 0 {

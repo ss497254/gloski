@@ -64,6 +64,25 @@ These came from the owner directly. Follow them unless told otherwise.
 - The owner likes to settle design through short question-and-answer rounds
   before a large build, and wants a written plan first.
 
+## Product goals
+
+Current scope is focused on these goals (more will be added over time):
+
+Core:
+1. Easy terminal access for each device.
+2. View / edit / upload / download files from devices.
+3. Run tasks / services / containers reliably.
+4. Read device status (CPU, disk, RAM, network, processes, etc.).
+
+Optional:
+1. Port forwarding between any devices (`A → B`, `C → A`, `D → A`).
+2. Tunnels / tunneling.
+3. Read logs.
+4. Simple VSCode-like file editor.
+
+Current gap analysis and open design questions for unbuilt/partial goals live
+in `docs/wip/goals.md`.
+
 ## Deployment context
 
 - The dashboard sits behind a reverse proxy with HTTP basic auth. The master
@@ -96,13 +115,17 @@ both refuse a protected root and anything below it, except under `/tmp`.
 File contents no longer travel on the gRPC stream. A download or upload sends a
 `FileTransfer` with a one-time id, and the agent makes one HTTP request to
 `/agent/transfer/{id}` on the same agent port (unix socket for the local agent).
-`ProtocolVersion` is 4 (native check probes); agents built before this change
-are refused and reinstalled by the lifecycle. Listing, stat, rename, delete and
-the editor's small text reads stay on gRPC.
+`ProtocolVersion` is 5 (detached services, PID/disconnect policy, and live
+policy updates); agents built before this change are refused and reinstalled by
+the lifecycle. Listing, stat, rename, delete and the editor's small text reads
+stay on gRPC.
 
-Job logs are capped at 10 MB each and a daily maintenance pass in
-Device metric history, the fleet check matrix, native TCP/HTTP/DNS/TLS probes
-and the installer/SPA hardening are in.
+Job logs are capped at 10 MB each and a daily maintenance pass runs job/check/metric
+pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`).
+Master-managed scripts (`once`, `schedule`, and `service` with configurable
+`kill_on_agent_exit`, per-device `on_disconnect` policy, backoff, and crash-loop
+protection) are in (`server/internal/scripts/`, `/scripts`), along with live
+job-log polling and plain offline reasons (`offline_since`, `offline_reason`).
 
 The master-owned agent lifecycle is built (`7b936a3`), and the protocol changes
 from `7f86d0a` and `ab0abad` are in. Agents built before those commits must be

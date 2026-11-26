@@ -55,6 +55,9 @@ func (t *Tower) pruneJobs() {
 		if thinned > 0 {
 			logger.Info("Deleted %d old metric samples", thinned)
 		}
+		if err := t.backupMaster(); err != nil {
+			return err
+		}
 		return nil
 	}()
 

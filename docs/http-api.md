@@ -111,11 +111,27 @@ All routes are **auth**.
 | `POST` | `/api/devices/{id}/diagnose` | — | wrapped `Diagnosis`: `device_id`, `device`, `status`, `headline`, `advice`, `steps`, `generated_at`; `404` when the device does not exist |
 | `GET` | `/api/devices/{id}/actions` | — | wrapped `{"actions":[DeviceAction]}`, newest first, at most 20 |
 | `POST` | `/api/devices/{id}/actions/{actionId}/undo` | — | wrapped `{"undone":true}`; `400` when the action is not reversible or was already undone |
+| `PATCH` | `/api/devices/{id}/policy` | `on_disconnect` (`keep_running` \| `stop_after_grace`), `disconnect_grace_sec` | wrapped `Device`; pushes the updated policy to a connected agent immediately |
 | `GET` | `/api/devices/{id}/history` | `metric` (empty = all), `range` (default `24h`), `limit` | wrapped `{"samples":[MetricSample],"metric":"...","range":"24h0m0s"}`; `400` for a bad range or limit, `404` for an unknown device |
-
 | `GET` | `/api/deployments` | — | wrapped `{"deployments":[Deployment]}` |
 | `GET` | `/api/deployments/{id}` | — | wrapped `Deployment` |
 | `GET` | `/api/tailnet/peers` | — | wrapped `available`, `backend_state`, `self`, `peers`; `available:false` plus `error` when tailscaled is unreachable |
+
+### Scripts and services
+
+All routes are **auth**.
+
+| Method | Path | Body / query | Response |
+|---|---|---|---|
+| `GET` | `/api/scripts` | optional `device_id` | wrapped `{"scripts":[Script]}` |
+| `POST` | `/api/scripts` | `name`, `kind` (`task` \| `service`), `command`, `cwd`, `stop_command`, `schedule`, `enabled`, `restart_policy`, `kill_on_agent_exit`, `on_disconnect`, `device_ids` | wrapped `Script`; `400` on validation error |
+| `GET` | `/api/scripts/{id}` | — | wrapped `Script`; `404` when missing |
+| `PATCH` | `/api/scripts/{id}` | same fields as `POST` | wrapped `Script` (syncs `targets` while keeping existing desired state) |
+| `DELETE` | `/api/scripts/{id}` | — | wrapped `null`; cancels any active jobs on connected targets |
+| `POST` | `/api/scripts/{id}/run` | optional `device_ids` | wrapped `{"results":[RunResult]}` (one per target; offline devices return `status: "offline"` immediately) |
+| `POST` | `/api/scripts/{id}/targets/{deviceId}/start` | — | wrapped `Target`; `502` with offline reason when device is offline |
+| `POST` | `/api/scripts/{id}/targets/{deviceId}/stop` | — | wrapped `Target` |
+| `POST` | `/api/scripts/{id}/targets/{deviceId}/restart` | — | wrapped `Target`; `502` with offline reason when device is offline |
 
 `verdict` counts matrix blocks as `ok`, `warning`, `critical` and `unknown`.
 These are counts, not a score; stale and never-run blocks are `unknown`.

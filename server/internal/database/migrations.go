@@ -285,6 +285,11 @@ var migrations = []migration{
 			DROP TABLE IF EXISTS pinned_folders;
 		`,
 	},
+	{
+		version: 14,
+		name:    "add_scripts_services_and_device_policy",
+		apply:   migrateScriptsAndPolicies,
+	},
 }
 
 // migrateAgentJobs creates job storage and upgrades databases where the tables
@@ -344,4 +349,83 @@ func migrateAgentJobs(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func migrateScriptsAndPolicies(tx *sql.Tx) error {
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS scripts (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			command TEXT NOT NULL,
+			cwd TEXT NOT NULL DEFAULT '',
+			stop_command TEXT NOT NULL DEFAULT '',
+			schedule TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			restart_policy TEXT NOT NULL DEFAULT 'never',
+			kill_on_agent_exit INTEGER NOT NULL DEFAULT 0,
+			on_disconnect TEXT NOT NULL DEFAULT 'inherit',
+			last_scheduled_at DATETIME,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS script_targets (
+			script_id TEXT NOT NULL,
+			device_id TEXT NOT NULL,
+			desired_state TEXT NOT NULL DEFAULT 'stopped',
+			status TEXT NOT NULL DEFAULT 'idle',
+			current_job_id TEXT NOT NULL DEFAULT '',
+			consecutive_failures INTEGER NOT NULL DEFAULT 0,
+			next_restart_at DATETIME,
+			last_run_at DATETIME,
+			last_status TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (script_id, device_id),
+			FOREIGN KEY (script_id) REFERENCES scripts(id) ON DELETE CASCADE,
+			FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_script_targets_device ON script_targets(device_id);
+	`); err != nil {
+		return err
+	}
+
+	deviceCols := []struct{ name, def string }{
+		{"on_disconnect", "TEXT NOT NULL DEFAULT 'keep_running'"},
+		{"disconnect_grace_sec", "INTEGER NOT NULL DEFAULT 60"},
+		{"offline_since", "DATETIME"},
+		{"offline_reason", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range deviceCols {
+		if err := addColumnIfMissing(tx, "devices", col.name, col.def); err != nil {
+			return err
+		}
+	}
+
+	jobCols := []struct{ name, def string }{
+		{"script_id", "TEXT NOT NULL DEFAULT ''"},
+		{"run_kind", "TEXT NOT NULL DEFAULT 'adhoc'"},
+		{"pid", "INTEGER NOT NULL DEFAULT 0"},
+		{"detached", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, col := range jobCols {
+		if err := addColumnIfMissing(tx, "agent_jobs", col.name, col.def); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_agent_jobs_script ON agent_jobs(script_id, device_id)`); err != nil {
+		return err
+	}
+	return nil
+}
+
+func addColumnIfMissing(tx *sql.Tx, table, column, definition string) error {
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('`+table+`') WHERE name = ?`, column).Scan(&count); err != nil {
+		return err
+	}
+	if count != 0 {
+		return nil
+	}
+	_, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + definition)
+	return err
 }

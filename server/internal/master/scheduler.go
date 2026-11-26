@@ -1,0 +1,109 @@
+package master
+
+import (
+	"time"
+
+	"github.com/ss497254/gloski/internal/fleet"
+	"github.com/ss497254/gloski/internal/jobs"
+	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/master/agentstream"
+	"github.com/ss497254/gloski/internal/scripts"
+)
+
+const schedulerInterval = 15 * time.Second
+
+// taskScheduler evaluates enabled scheduled task scripts and dispatches runs
+// to online targets while recording offline targets as skipped.
+type taskScheduler struct {
+	scripts      *scripts.Store
+	fleetSvc     *fleet.Registry
+	agentService *agentstream.Service
+	stop         <-chan struct{}
+}
+
+func newTaskScheduler(scriptStore *scripts.Store, fleetSvc *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *taskScheduler {
+	return &taskScheduler{
+		scripts:      scriptStore,
+		fleetSvc:     fleetSvc,
+		agentService: agentService,
+		stop:         stop,
+	}
+}
+
+func (s *taskScheduler) loop() {
+	ticker := time.NewTicker(schedulerInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-ticker.C:
+			s.tick(time.Now().UTC())
+		}
+	}
+}
+
+func (s *taskScheduler) tick(now time.Time) {
+	due, err := s.scripts.ListDueScheduled(now)
+	if err != nil {
+		logger.Warn("scheduler: failed to list due scripts: %v", err)
+		return
+	}
+	for _, sc := range due {
+		if err := s.scripts.MarkScheduled(sc.ID, now); err != nil {
+			logger.Warn("scheduler: failed to mark script %s scheduled: %v", sc.ID, err)
+			continue
+		}
+		for _, target := range sc.Targets {
+			s.dispatchTarget(now, sc, target.DeviceID)
+		}
+	}
+}
+
+func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, deviceID string) {
+	if !s.agentService.Connected(deviceID) {
+		reason := "device offline"
+		if dev, err := s.fleetSvc.Get(deviceID); err == nil {
+			reason = offlineErrorMessage(dev)
+		}
+		lastStatus := scripts.TargetSkipped
+		_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+			Status:     scripts.TargetSkipped,
+			LastRunAt:  &now,
+			LastStatus: &lastStatus,
+			LastError:  &reason,
+		})
+		return
+	}
+
+	job, err := s.agentService.RunJobWithOptions(deviceID, sc.Command, sc.CWD, agentstream.JobRunOptions{
+		ScriptID:     sc.ID,
+		RunKind:      "schedule",
+		Detach:       !sc.KillOnAgentExit,
+		StopCommand:  sc.StopCommand,
+		OnDisconnect: sc.OnDisconnect,
+	})
+	if err != nil {
+		errMsg := err.Error()
+		lastStatus := jobs.JobFailed
+		_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+			Status:     scripts.TargetIdle,
+			LastRunAt:  &now,
+			LastStatus: &lastStatus,
+			LastError:  &errMsg,
+		})
+		return
+	}
+
+	jobID := job.ID
+	lastStatus := jobs.JobRunning
+	empty := ""
+	_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &jobID,
+		LastRunAt:    &now,
+		LastStatus:   &lastStatus,
+		LastError:    &empty,
+	})
+}

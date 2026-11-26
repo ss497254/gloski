@@ -13,6 +13,7 @@ func (t *Tower) routes() http.Handler {
 	deploy := t.deployAPI
 	fleetH := t.fleetAPI
 	dash := t.dashboardAPI
+	script := t.scriptAPI
 
 	// Public endpoints. Agents enroll over the gRPC stream; the dashboard is
 	// protected by tailnet access and, optionally, by an API key / JWT.
@@ -36,6 +37,18 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("GET /api/devices/{id}/history", t.userAuth(http.HandlerFunc(device.handleDeviceHistory)))
 	mux.Handle("POST /api/devices/{id}/actions/{actionId}/undo", t.userAuth(http.HandlerFunc(deploy.handleUndoAction)))
 	mux.Handle("POST /api/devices/{id}/trust-host", t.userAuth(http.HandlerFunc(deploy.handleTrustHost)))
+	mux.Handle("PATCH /api/devices/{id}/policy", t.userAuth(http.HandlerFunc(device.handleSetDevicePolicy)))
+
+	// Master-managed scripts, services, and schedules.
+	mux.Handle("GET /api/scripts", t.userAuth(http.HandlerFunc(script.handleListScripts)))
+	mux.Handle("POST /api/scripts", t.userAuth(http.HandlerFunc(script.handleCreateScript)))
+	mux.Handle("GET /api/scripts/{id}", t.userAuth(http.HandlerFunc(script.handleGetScript)))
+	mux.Handle("PATCH /api/scripts/{id}", t.userAuth(http.HandlerFunc(script.handleUpdateScript)))
+	mux.Handle("DELETE /api/scripts/{id}", t.userAuth(http.HandlerFunc(script.handleDeleteScript)))
+	mux.Handle("POST /api/scripts/{id}/run", t.userAuth(http.HandlerFunc(script.handleRunScript)))
+	mux.Handle("POST /api/scripts/{id}/targets/{deviceId}/start", t.userAuth(http.HandlerFunc(script.handleStartTarget)))
+	mux.Handle("POST /api/scripts/{id}/targets/{deviceId}/stop", t.userAuth(http.HandlerFunc(script.handleStopTarget)))
+	mux.Handle("POST /api/scripts/{id}/targets/{deviceId}/restart", t.userAuth(http.HandlerFunc(script.handleRestartTarget)))
 
 	// Browser-facing device API. The master translates each call into gRPC
 	// commands on the device's agent stream.

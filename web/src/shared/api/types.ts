@@ -349,11 +349,15 @@ export type JobStatus = 'pending' | 'running' | 'stopped' | 'failed' | 'finished
 
 export interface Job {
   id: JobId
+  script_id?: string
+  run_kind?: string
   command: string
   cwd: string
   status: JobStatus
   pid?: number
+  detached?: boolean
   exit_code?: number
+  error?: string
   log_file?: string
   created_at: string
   started_at?: string

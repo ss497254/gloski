@@ -13,6 +13,7 @@ memory.
 | `<data_dir>/known_hosts` | SSH host keys trusted by the master |
 | `<data_dir>/agent.sock` | Unix socket for the master's own agent |
 | `<data_dir>/gloski-agent` | Local agent binary written from the embedded build |
+| `<data_dir>/backups/<timestamp>/` | Nightly SQLite (`VACUUM INTO`) and join-token snapshots (newest 7 kept) |
 
 The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 `synchronous=NORMAL`, and immediate transactions. Pragmas must be written as
@@ -36,6 +37,7 @@ The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 | 11 | `metric_samples` |
 | 12 | `agent_jobs`, `agent_job_logs` (including `last_seq`, `log_bytes`, `log_truncated` and backfill) |
 | 13 | Drop legacy standalone tables (`downloads`, `download_share_links`, `jobs`, `pinned_folders`) |
+| 14 | `scripts`, `script_targets`, device disconnect/offline columns, and `agent_jobs` script/PID/detached columns |
 
 ## Tables in use
 
@@ -56,6 +58,8 @@ rotates its token and keeps its ID.
 | `deploy_id` | Link to `deployments.id`, empty for unmanaged devices |
 | `master` | `1` for the master's own device |
 | `machine_id` | Agent-reported machine identity; stored but not returned by the API |
+| `on_disconnect`, `disconnect_grace_sec` | Agent disconnect policy (`keep_running` or `stop_after_grace`) and grace seconds |
+| `offline_since`, `offline_reason` | When and why the device went offline; cleared on reconnect |
 
 `status` is not a column. It is computed: online while the agent stream is
 connected, otherwise offline. Systems without a live connection check fall back
@@ -146,14 +150,32 @@ A command the master owns.
 |---|---|
 | `id` | UUID and gRPC request ID |
 | `device_id` | Owning device |
+| `script_id`, `run_kind` | Optional link to `scripts.id` and run origin (`adhoc`, `task`, `schedule`, `service`) |
 | `command`, `cwd` | What to run |
 | `status` | See below |
+| `pid`, `detached` | Remote OS PID and whether the run is detached from `gloski-agent` |
 | `exit_code` | Agent-reported; `0` until a result arrives |
 | `error` | Failure text, if any |
 | `created_at`, `started_at`, `finished_at` | Timestamps |
 | `last_seq` | Newest output sequence stored; used to drop replays and mark gaps |
 | `log_bytes` | Bytes of log stored so far; capped at 10 MB per job |
 | `log_truncated` | `1` once the truncation notice has been written |
+
+### `scripts` and `script_targets`
+
+Master-owned shell scripts (one-off tasks, scheduled jobs, and managed services)
+and their per-device target state:
+
+- `scripts`: `id`, `name`, `kind` (`task` | `service`), `command`, `cwd`,
+  `stop_command`, `schedule` (duration or 5-field cron), `enabled`,
+  `restart_policy` (`never` | `on-failure` | `always`), `kill_on_agent_exit`,
+  `on_disconnect` (`inherit` | `keep_running` | `stop_after_grace`),
+  `last_scheduled_at`, `created_at`, `updated_at`.
+- `script_targets`: `(script_id, device_id)`, `desired_state` (`running` |
+  `stopped`), `status` (`idle` | `running` | `restarting` | `stopped` |
+  `backoff` | `crash_loop` | `skipped`), `current_job_id`,
+  `consecutive_failures`, `next_restart_at`, `last_run_at`, `last_status`,
+  `last_error`.
 
 ### `agent_job_logs`
 

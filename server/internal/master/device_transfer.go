@@ -176,7 +176,7 @@ func (d *deviceHandlers) handleUploadFile(w http.ResponseWriter, r *http.Request
 func (d *deviceHandlers) uploadToDevice(w http.ResponseWriter, r *http.Request, deviceID, path string, content io.Reader) {
 	tr, err := d.startUpload(deviceID, path)
 	if err != nil {
-		writeAgentError(w, err)
+		d.writeDeviceError(w, deviceID, err)
 		return
 	}
 
