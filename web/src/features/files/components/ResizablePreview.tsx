@@ -1,8 +1,8 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, type CSSProperties, type ReactNode } from 'react'
 import { cn } from '@/shared/lib/utils'
 
 interface ResizablePreviewProps {
-  children: React.ReactNode
+  children: ReactNode
   defaultWidth?: number
   minWidth?: number
   maxWidth?: number
@@ -85,7 +85,7 @@ export function ResizablePreview({
         aria-valuenow={Math.round(width)}
         tabIndex={0}
         className={cn(
-          'w-1 bg-border hover:bg-primary hover:w-1.5 cursor-ew-resize transition-all shrink-0 group relative',
+          'hidden md:block w-1 bg-border hover:bg-primary hover:w-1.5 cursor-ew-resize transition-all shrink-0 group relative',
           isDragging && 'bg-primary w-1.5'
         )}
         onPointerDown={handlePointerDown}
@@ -103,7 +103,11 @@ export function ResizablePreview({
       </div>
 
       {/* Preview Content */}
-      <div ref={containerRef} style={{ width: `${width}%` }} className="flex flex-col bg-muted/20">
+      <div
+        ref={containerRef}
+        style={{ '--preview-width': `${width}%` } as CSSProperties}
+        className="flex w-full flex-col bg-muted/20 md:w-[var(--preview-width)]"
+      >
         {children}
       </div>
     </>

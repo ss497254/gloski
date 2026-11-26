@@ -23,7 +23,7 @@ export function PageLayout({
   return (
     <div className={cn('flex flex-col animate-in fade-in duration-200', fullHeight && 'h-full')}>
       {/* Header */}
-      <header className="border-b px-4 h-18 md:px-6 shrink-0 flex items-start md:items-center justify-between gap-3 flex-col sm:flex-row">
+      <header className="border-b px-4 py-3 sm:py-0 sm:min-h-18 md:px-6 shrink-0 flex items-start sm:items-center justify-between gap-3 flex-col sm:flex-row">
         <div className="min-w-0">
           <h1 className="text-lg md:text-xl font-semibold truncate">{title}</h1>
           {description && (

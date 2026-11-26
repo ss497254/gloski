@@ -31,6 +31,7 @@ import {
   List,
   Loader2,
   Menu,
+  Plus,
   RefreshCw,
   SortAsc,
   SortDesc,
@@ -83,8 +84,8 @@ export function FilesToolbar() {
     <div className="sticky top-0 z-10 bg-background border-b">
       {/* Bulk Action Bar - shown when items are selected */}
       {hasSelection ? (
-        <div className="flex items-center gap-3 px-4 py-3 bg-accent/50">
-          <Button variant="ghost" size="sm" onClick={clearSelection} className="gap-2">
+        <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2.5 bg-accent/50">
+          <Button variant="ghost" size="sm" onClick={clearSelection} className="gap-1.5">
             <X className="h-4 w-4" />
             Clear
           </Button>
@@ -97,26 +98,27 @@ export function FilesToolbar() {
             variant="outline"
             size="sm"
             onClick={selectedCount === totalCount ? clearSelection : handleSelectAll}
-            className="gap-2"
+            className="gap-1.5"
           >
             <CheckSquare className="h-4 w-4" />
-            {selectedCount === totalCount ? 'Deselect All' : 'Select All'}
+            <span className="hidden sm:inline">{selectedCount === totalCount ? 'Deselect All' : 'Select All'}</span>
+            <span className="sm:hidden">{selectedCount === totalCount ? 'None' : 'All'}</span>
           </Button>
 
-          <Button variant="outline" size="sm" onClick={handleDownloadSelected} className="gap-2">
+          <Button variant="outline" size="sm" onClick={handleDownloadSelected} className="gap-1.5">
             <Download className="h-4 w-4" />
-            Download
+            <span className="hidden sm:inline">Download</span>
           </Button>
 
-          <Button variant="destructive" size="sm" onClick={() => setBulkDeleteDialog(true)} className="gap-2">
+          <Button variant="destructive" size="sm" onClick={() => setBulkDeleteDialog(true)} className="gap-1.5">
             <Trash2 className="h-4 w-4" />
-            Delete
+            <span className="hidden sm:inline">Delete</span>
           </Button>
         </div>
       ) : (
         <>
           {/* Navigation Bar */}
-          <div className="flex items-center gap-2 px-4 py-3">
+          <div className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-3">
             {/* Sidebar toggle (mobile) */}
             <Button
               variant="ghost"
@@ -177,6 +179,23 @@ export function FilesToolbar() {
 
             {/* Actions */}
             <div className="flex items-center gap-1 shrink-0">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" className="sm:hidden" aria-label="Create new file or folder">
+                    <Plus className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setNewFolderDialog(true)}>
+                    <FolderPlus className="h-4 w-4 mr-2" />
+                    New Folder
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setNewFileDialog(true)}>
+                    <FilePlus className="h-4 w-4 mr-2" />
+                    New File
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button
                 variant="ghost"
                 size="icon"
@@ -208,7 +227,7 @@ export function FilesToolbar() {
                 {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
               </Button>
               <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleUpload} />
-              <div className="w-px h-6 bg-border mx-1" />
+              <div className="w-px h-6 bg-border mx-1 hidden sm:block" />
               <Button
                 variant="ghost"
                 size="icon"
@@ -225,12 +244,12 @@ export function FilesToolbar() {
           </div>
 
           {/* Search and Sort bar */}
-          <div className="flex items-center gap-3 px-4 pb-3">
+          <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 pb-3">
             <SearchInput
               value={searchQuery}
               onChange={setSearchQuery}
               placeholder="Filter files..."
-              className="flex-1"
+              className="min-w-0 flex-1"
             />
 
             <DropdownMenu>

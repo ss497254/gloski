@@ -32,6 +32,10 @@ interface MetricsChartProps {
   formatValue?: (value: number) => string
   max?: number
   icon?: ReactNode
+  currentValue?: number | null
+  subtitle?: ReactNode
+  headerExtra?: ReactNode
+  neutralTone?: boolean
   loading?: boolean
   className?: string
 }
@@ -157,6 +161,10 @@ export const MetricsChart = memo(function MetricsChart({
   formatValue,
   max = 100,
   icon,
+  currentValue,
+  subtitle,
+  headerExtra,
+  neutralTone = false,
   loading = false,
   className,
 }: MetricsChartProps) {
@@ -259,48 +267,51 @@ export const MetricsChart = memo(function MetricsChart({
   )
 
   // Format display values
-  const displayValue =
-    stats.current === null ? '—' : formatValue ? formatValue(stats.current) : `${stats.current.toFixed(1)}${unit}`
-  const colorClass = getColorClass(stats.current, max)
+  const liveValue = currentValue !== undefined ? currentValue : stats.current
+  const format = (value: number) => (formatValue ? formatValue(value) : `${value.toFixed(1)}${unit}`)
+  const displayValue = liveValue === null ? '—' : format(liveValue)
+  const colorClass = neutralTone ? 'text-foreground' : getColorClass(liveValue, max)
 
   return (
-    <Card className={cn('p-6 hover:shadow-lg transition-shadow duration-300', className)}>
+    <Card className={cn('gap-0 p-4', className)}>
       {/* Header */}
-      <div className="flex items-start justify-between mb-4">
-        <div className="flex items-center gap-2">
-          {icon && <div className="p-2 rounded-lg bg-muted/50 text-muted-foreground">{icon}</div>}
-          <div>
+      <div className="mb-3 flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          {icon && <div className="shrink-0 rounded-md bg-muted/60 p-1.5 text-muted-foreground">{icon}</div>}
+          <div className="min-w-0">
             <h3 className="text-sm font-medium text-foreground">{title}</h3>
-            {stats.avg !== null && (
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Avg: {formatValue ? formatValue(stats.avg) : `${stats.avg.toFixed(1)}${unit}`}
-              </p>
+            {subtitle ? (
+              <p className="mt-0.5 truncate text-[11px] font-mono text-muted-foreground">{subtitle}</p>
+            ) : (
+              stats.avg !== null && (
+                <p className="mt-0.5 text-[11px] font-mono text-muted-foreground">Avg: {format(stats.avg)}</p>
+              )
             )}
           </div>
         </div>
 
-        <div className="text-right">
-          <div className={cn('text-3xl font-bold tabular-nums tracking-tight', colorClass)}>
-            {loading ? <div className="h-9 w-24 animate-pulse bg-muted rounded" /> : displayValue}
+        <div className="shrink-0 text-right">
+          <div className={cn('text-2xl font-semibold tabular-nums tracking-tight', colorClass)}>
+            {loading ? <div className="h-7 w-20 animate-pulse rounded bg-muted" /> : displayValue}
           </div>
           {stats.min !== null && stats.max !== null && !loading && (
-            <p className="text-xs text-muted-foreground mt-1">
-              {formatValue ? formatValue(stats.min) : `${stats.min.toFixed(1)}${unit}`}
-              {' - '}
-              {formatValue ? formatValue(stats.max) : `${stats.max.toFixed(1)}${unit}`}
+            <p className="mt-0.5 text-[11px] font-mono text-muted-foreground">
+              {stats.avg !== null && subtitle ? `avg ${format(stats.avg)} · ` : ''}
+              {format(stats.min)} – {format(stats.max)}
             </p>
           )}
         </div>
       </div>
 
+      {headerExtra && <div className="mb-3">{headerExtra}</div>}
+
       {/* Chart */}
-      <div className="h-48 w-full" role="img" aria-label={`${title} chart showing ${displayValue}`}>
+      <div className="h-40 w-full" role="img" aria-label={`${title} chart showing ${displayValue}`}>
         {loading ? (
-          <div className="w-full h-full animate-pulse bg-muted rounded-lg" />
+          <div className="h-full w-full animate-pulse rounded-lg bg-muted" />
         ) : data.length === 0 ? (
-          <div className="w-full h-full flex flex-col items-center justify-center text-muted-foreground">
-            <div className="text-4xl mb-2">📊</div>
-            <p className="text-sm">No data available</p>
+          <div className="flex h-full w-full items-center justify-center rounded-lg border border-dashed border-border/60 text-xs text-muted-foreground">
+            Waiting for history samples…
           </div>
         ) : (
           <ChartErrorBoundary>

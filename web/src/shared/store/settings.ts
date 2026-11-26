@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { createJSONStorage, persist } from 'zustand/middleware'
 
 type Theme = 'light' | 'dark' | 'system'
 
@@ -40,6 +40,15 @@ export const useSettingsStore = create<SettingsState>()(
     {
       name: 'gloski-settings',
       version: 1,
+      storage: createJSONStorage(() => ({
+        getItem: (name) => (typeof localStorage !== 'undefined' ? localStorage.getItem(name) : null),
+        setItem: (name, value) => {
+          if (typeof localStorage !== 'undefined') localStorage.setItem(name, value)
+        },
+        removeItem: (name) => {
+          if (typeof localStorage !== 'undefined') localStorage.removeItem(name)
+        },
+      })),
       partialize: (state) => ({
         theme: state.theme,
         sidebarCollapsed: state.sidebarCollapsed,
