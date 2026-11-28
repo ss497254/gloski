@@ -77,17 +77,28 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 		}
 		// Stop the agent before forgetting it. A removed device whose agent
 		// kept running would simply enrol again on its next reconnect.
+		uninstalledOnline := false
 		if err := f.agentService.Shutdown(deviceID, agentstream.ShutdownUninstall); err == nil {
+			uninstalledOnline = f.agentService.WaitDisconnect(deviceID, 2*time.Second)
 			f.agentService.Disconnect(deviceID)
-		} else if target, err := f.deviceTarget(deviceID); err == nil {
-			// Offline, but installed over SSH: clean it up from this side.
-			go func() {
-				ctx, cancel := context.WithTimeout(f.ctx, 60*time.Second)
-				defer cancel()
-				if _, err := f.installer.Remove(ctx, target); err != nil {
-					logger.Warn("Could not uninstall the agent on %s over SSH: %v", target.Host, err)
-				}
-			}()
+		}
+		if !uninstalledOnline {
+			if target, err := f.deviceTarget(deviceID); err == nil {
+				// Offline or did not disconnect in time: clean it up over SSH.
+				deployID := device.DeployID
+				go func() {
+					if f.installer != nil {
+						ctx, cancel := context.WithTimeout(f.ctx, 60*time.Second)
+						if _, err := f.installer.Remove(ctx, target); err != nil {
+							logger.Warn("Could not uninstall the agent on %s over SSH: %v", target.Host, err)
+						}
+						cancel()
+					}
+					f.forgetDeviceHostIfUnused(target.Host, target.SSHPort, deployID)
+				}()
+			}
+		} else if device.Deploy != nil {
+			f.forgetDeviceHostIfUnused(device.Deploy.Host, device.Deploy.SSHPort, device.DeployID)
 		}
 		if device.DeployID != "" {
 			if err := f.fleetSvc.DeleteDeployment(device.DeployID); err != nil {
@@ -107,6 +118,34 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	httpapi.SuccessWithMessage(w, map[string]bool{"removed": true})
+}
+
+func (f *fleetHandlers) forgetDeviceHostIfUnused(host string, sshPort int, removedDeployID string) {
+	if f.installer == nil || host == "" {
+		return
+	}
+	deployments, err := f.fleetSvc.ListDeployments()
+	if err == nil {
+		for i := range deployments {
+			if deployments[i].ID == removedDeployID {
+				continue
+			}
+			port := deployments[i].SSHPort
+			if port == 0 {
+				port = 22
+			}
+			targetPort := sshPort
+			if targetPort == 0 {
+				targetPort = 22
+			}
+			if deployments[i].Host == host && port == targetPort {
+				return
+			}
+		}
+	}
+	if err := f.installer.ForgetHost(host, sshPort); err != nil {
+		logger.Warn("Failed to remove %s from known_hosts: %v", host, err)
+	}
 }
 
 func (f *fleetHandlers) handleFleetWS(w http.ResponseWriter, r *http.Request) {

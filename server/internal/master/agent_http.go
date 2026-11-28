@@ -2,7 +2,10 @@ package master
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -119,13 +122,32 @@ func (t *Tower) localAgentBinary() string {
 	}
 	path := filepath.Join(t.cfg.DataDir, "gloski-agent")
 	temp := path + ".new"
+	_ = os.Remove(temp)
+	if fileSHA256(path) == build.SHA256 {
+		return path
+	}
 	if err := os.WriteFile(temp, build.Data, 0755); err != nil {
+		_ = os.Remove(temp)
 		logger.Error("Cannot write local agent binary: %v", err)
 		return ""
 	}
 	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
 		logger.Error("Cannot place local agent binary: %v", err)
 		return ""
 	}
 	return path
+}
+
+func fileSHA256(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }

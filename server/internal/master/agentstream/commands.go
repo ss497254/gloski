@@ -381,6 +381,26 @@ func (svc *Service) request(ctx context.Context, deviceID string, message *agent
 	}
 }
 
+// WaitDisconnect waits up to timeout for a device's active stream to finish
+// disconnecting. It returns true if the device is disconnected.
+func (svc *Service) WaitDisconnect(deviceID string, timeout time.Duration) bool {
+	conn, err := svc.connection(deviceID)
+	if err != nil {
+		return true
+	}
+	if timeout <= 0 {
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-conn.disconnected:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // Disconnect hangs up a device's stream, if it has one.
 func (svc *Service) Disconnect(deviceID string) {
 	if conn, err := svc.connection(deviceID); err == nil {

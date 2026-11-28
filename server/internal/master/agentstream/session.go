@@ -21,8 +21,9 @@ type connection struct {
 	statsMu       sync.Mutex
 	statsInterval int32
 	// closed ends the stream handler; closing it is how the master hangs up.
-	closed    chan struct{}
-	closeOnce sync.Once
+	closed       chan struct{}
+	closeOnce    sync.Once
+	disconnected chan struct{}
 
 	sendMu  sync.Mutex // gRPC streams do not allow concurrent SendMsg
 	mu      sync.Mutex

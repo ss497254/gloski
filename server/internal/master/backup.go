@@ -78,10 +78,15 @@ func pruneOldBackups(root string, keep int) error {
 	}
 	var dirs []string
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".tmp-") {
+			_ = os.RemoveAll(filepath.Join(root, name))
 			continue
 		}
-		dirs = append(dirs, entry.Name())
+		if !entry.IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		dirs = append(dirs, name)
 	}
 	if len(dirs) <= keep {
 		return nil

@@ -2,6 +2,8 @@ package master
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -93,5 +95,26 @@ func TestPruneJobsThinsMetricSamples(t *testing.T) {
 	// Three samples within the 1-hour retention window remain; all older rows are deleted.
 	if got := count(); got != 3 {
 		t.Fatalf("samples after prune = %d, want 3", got)
+	}
+}
+
+func TestPruneOldBackupsRemovesStaleTmpDirs(t *testing.T) {
+	root := t.TempDir()
+	stale := filepath.Join(root, ".tmp-2026-01-01-000000")
+	keep := filepath.Join(root, "2026-01-02-000000")
+	if err := os.MkdirAll(stale, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(keep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneOldBackups(root, 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expected stale temp backup dir %s to be removed", stale)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("expected backup dir %s to remain: %v", keep, err)
 	}
 }

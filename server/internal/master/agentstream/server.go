@@ -170,14 +170,15 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 	}
 
 	conn := &connection{
-		deviceID:  device.ID,
-		arch:      registration.GetArch(),
-		buildHash: registration.GetBuildHash(),
-		token:     registered.DeviceToken,
-		stream:    stream,
-		closed:    make(chan struct{}),
-		pending:   make(map[string]chan *agentv1.AgentMessage),
-		terms:     make(map[string]*TerminalOutput),
+		deviceID:     device.ID,
+		arch:         registration.GetArch(),
+		buildHash:    registration.GetBuildHash(),
+		token:        registered.DeviceToken,
+		stream:       stream,
+		closed:       make(chan struct{}),
+		disconnected: make(chan struct{}),
+		pending:      make(map[string]chan *agentv1.AgentMessage),
+		terms:        make(map[string]*TerminalOutput),
 	}
 	svc.mu.Lock()
 	if previous := svc.connections[device.ID]; previous != nil {
@@ -325,6 +326,7 @@ func (svc *Service) recordMetrics(deviceID string, stats *system.Stats) {
 }
 
 func (svc *Service) disconnect(conn *connection) {
+	defer close(conn.disconnected)
 	svc.mu.Lock()
 	if svc.connections[conn.deviceID] == conn {
 		delete(svc.connections, conn.deviceID)
