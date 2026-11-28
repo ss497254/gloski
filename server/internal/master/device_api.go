@@ -165,8 +165,11 @@ func offlineErrorMessage(device *fleet.Device) string {
 }
 
 func writeAgentError(w http.ResponseWriter, err error) {
+	var remote *agentstream.RemoteError
 	switch {
 	case errors.Is(err, agentstream.ErrNoAgent):
+		httpapi.Error(w, http.StatusBadGateway, err.Error())
+	case errors.As(err, &remote):
 		httpapi.Error(w, http.StatusBadGateway, err.Error())
 	case errors.Is(err, agentstream.ErrRequestTimeout), errors.Is(err, context.DeadlineExceeded):
 		httpapi.Error(w, http.StatusGatewayTimeout, err.Error())

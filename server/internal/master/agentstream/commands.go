@@ -2,6 +2,7 @@ package agentstream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -282,6 +283,27 @@ func (svc *Service) Processes(ctx context.Context, deviceID string, limit int, s
 		return nil, errors.New("agent returned no process result")
 	}
 	return []byte(result.GetJson()), nil
+}
+
+// HostTool inspects or controls a systemd unit or container on an agent and
+// waits for its result. Names are validated again on the device.
+func (svc *Service) HostTool(ctx context.Context, deviceID, kind, op, name string) (json.RawMessage, error) {
+	reply, err := svc.request(ctx, deviceID, &agentv1.MasterMessage{
+		Payload: &agentv1.MasterMessage_HostTool{
+			HostTool: &agentv1.HostToolRequest{Kind: kind, Op: op, Name: name},
+		},
+	}, hostToolRequestTimeout)
+	if err != nil {
+		return nil, err
+	}
+	result := reply.GetHostToolResult()
+	if result == nil {
+		return nil, errors.New("agent returned no host tool result")
+	}
+	if result.GetError() != "" {
+		return nil, &RemoteError{Message: result.GetError()}
+	}
+	return json.RawMessage(result.GetJson()), nil
 }
 
 // Check asks an agent to run one native probe and waits for its result.

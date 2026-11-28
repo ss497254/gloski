@@ -23,6 +23,7 @@ message AgentMessage {
     ProcessResult process_result = 8;
     CheckResult check_result = 9;
     JobStarted job_started = 10;
+    HostToolResult host_tool_result = 11;
   }
 }
 
@@ -44,6 +45,7 @@ message MasterMessage {
     CheckRequest check_request = 14;
     PolicyUpdate policy_update = 15;
     StatsStreamControl stats_stream = 16;
+    HostToolRequest host_tool = 17;
   }
 }
 
@@ -87,6 +89,23 @@ message ProcessRequest {
 
 message ProcessResult {
   string json = 1;
+}
+
+// HostToolRequest inspects or controls systemd units and containers on the
+// device using the host's own CLI. The agent validates every name before
+// running anything, and the master passes only plain data over the stream.
+message HostToolRequest {
+  // kind is "service" or "container".
+  string kind = 1;
+  // op is "list", "start", "stop" or "restart".
+  string op = 2;
+  // name is a unit name or container ID; empty for "list".
+  string name = 3;
+}
+
+message HostToolResult {
+  string json = 1;
+  string error = 2;
 }
 
 message RegisterRequest {

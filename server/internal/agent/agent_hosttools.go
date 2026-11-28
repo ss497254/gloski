@@ -1,0 +1,230 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ss497254/gloski/proto/agentv1"
+)
+
+// Host tools use the host's own CLI, never a shell, so an argument can never
+// turn into another command. Names are validated with strict allowlists.
+const hostToolTimeout = 20 * time.Second
+
+var (
+	unitNamePattern  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]{0,250}\.(service|socket|timer|target|mount|automount|path)$`)
+	containerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+)
+
+var hostToolOps = map[string]bool{
+	"list": true, "start": true, "stop": true, "restart": true,
+}
+
+type unitRow struct {
+	Unit        string `json:"unit"`
+	Load        string `json:"load"`
+	Active      string `json:"active"`
+	Sub         string `json:"sub"`
+	Description string `json:"description"`
+}
+
+func (w *Runtime) handleHostTool(id string, request *agentv1.HostToolRequest) {
+	result := &agentv1.HostToolResult{}
+	if request != nil {
+		raw, err := w.runHostTool(request.GetKind(), request.GetOp(), request.GetName())
+		if err != nil {
+			result.Error = err.Error()
+		} else {
+			result.Json = raw
+		}
+	} else {
+		result.Error = "empty host tool request"
+	}
+	_ = w.send(&agentv1.AgentMessage{
+		RequestId: id,
+		Payload:   &agentv1.AgentMessage_HostToolResult{HostToolResult: result},
+	})
+}
+
+func (w *Runtime) runHostTool(kind, op, name string) (string, error) {
+	if !hostToolOps[op] {
+		return "", errors.New("unsupported operation: " + op)
+	}
+	switch kind {
+	case "service":
+		return w.runServiceTool(op, name)
+	case "container":
+		return w.runContainerTool(op, name)
+	default:
+		return "", errors.New("unsupported host tool kind: " + kind)
+	}
+}
+
+func (w *Runtime) runServiceTool(op, name string) (string, error) {
+	if op == "list" {
+		if name != "" {
+			return "", errors.New("name must be empty for list")
+		}
+		return w.listServices()
+	}
+	if !unitNamePattern.MatchString(name) {
+		return "", errors.New("invalid systemd unit name")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "systemctl", op, name).CombinedOutput()
+	if err != nil {
+		return "", commandError(err, output)
+	}
+	raw, err := json.Marshal(map[string]string{"unit": name, "op": op})
+	return string(raw), err
+}
+
+func (w *Runtime) listServices() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json").Output()
+	if err == nil {
+		var rows []unitRow
+		if err := json.Unmarshal(output, &rows); err == nil {
+			sortServiceRows(rows)
+			raw, err := json.Marshal(rows)
+			return string(raw), err
+		}
+	}
+	// Older systemd has no --output=json. Fall back to a plain listing.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), hostToolTimeout)
+	defer cancel2()
+	plain, fallbackErr := exec.CommandContext(ctx2, "systemctl", "list-units", "--type=service", "--all", "--no-pager", "--no-legend").Output()
+	if fallbackErr != nil {
+		return "", commandError(fallbackErr, plain)
+	}
+	var rows []unitRow
+	for _, line := range strings.Split(string(plain), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		description := ""
+		if len(fields) > 4 {
+			description = strings.Join(fields[4:], " ")
+		}
+		rows = append(rows, unitRow{
+			Unit: fields[0], Load: fields[1], Active: fields[2], Sub: fields[3], Description: description,
+		})
+	}
+	sortServiceRows(rows)
+	raw, err := json.Marshal(rows)
+	return string(raw), err
+}
+
+func sortServiceRows(rows []unitRow) {
+	rank := map[string]int{"failed": 0, "inactive": 1, "activating": 2, "active": 3}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ri, ok := rank[rows[i].Active]
+		if !ok {
+			ri = 4
+		}
+		rj, ok := rank[rows[j].Active]
+		if !ok {
+			rj = 4
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		return rows[i].Unit < rows[j].Unit
+	})
+}
+
+func containerRuntime() (string, error) {
+	if path, err := exec.LookPath("docker"); err == nil {
+		return path, nil
+	}
+	if path, err := exec.LookPath("podman"); err == nil {
+		return path, nil
+	}
+	return "", errors.New("neither docker nor podman is installed on this device")
+}
+
+func (w *Runtime) runContainerTool(op, name string) (string, error) {
+	runtime, err := containerRuntime()
+	if err != nil {
+		return "", err
+	}
+	if op == "list" {
+		if name != "" {
+			return "", errors.New("name must be empty for list")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
+		defer cancel()
+		output, err := exec.CommandContext(ctx, runtime, "ps", "-a", "--format", "json").Output()
+		if err != nil {
+			return "", commandError(err, output)
+		}
+		var rows []map[string]any
+		for _, line := range strings.Split(string(output), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var row map[string]any
+			if err := json.Unmarshal([]byte(line), &row); err != nil {
+				continue
+			}
+			rows = append(rows, row)
+		}
+		sort.SliceStable(rows, func(i, j int) bool {
+			si, _ := rows[i]["State"].(string)
+			sj, _ := rows[j]["State"].(string)
+			if si != sj {
+				return si < sj
+			}
+			ni, _ := rows[i]["Names"].(string)
+			nj, _ := rows[j]["Names"].(string)
+			return ni < nj
+		})
+		raw, err := json.Marshal(rows)
+		return string(raw), err
+	}
+	if !containerPattern.MatchString(name) {
+		return "", errors.New("invalid container name or ID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, runtime, op, name).CombinedOutput()
+	if err != nil {
+		return "", commandError(err, output)
+	}
+	raw, err := json.Marshal(map[string]string{"name": name, "op": op, "runtime": filepath.Base(runtime)})
+	return string(raw), err
+}
+
+// commandError returns one short line describing a failed CLI call, including
+// stderr when the process provided it.
+func commandError(err error, output []byte) error {
+	detail := strings.TrimSpace(string(output))
+	if detail == "" {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			detail = strings.TrimSpace(string(exitErr.Stderr))
+		}
+	}
+	if detail == "" {
+		return errors.New(err.Error())
+	}
+	if len(detail) > 500 {
+		detail = detail[:500]
+	}
+	if idx := strings.IndexByte(detail, '\n'); idx >= 0 {
+		detail = detail[:idx]
+	}
+	return fmt.Errorf("%s: %s", err.Error(), detail)
+}

@@ -26,6 +26,7 @@ const (
 	agentURLLabel            = "grpc://agent"
 	fileRequestTimeout       = 20 * time.Second
 	processRequestTimeout    = 10 * time.Second
+	hostToolRequestTimeout   = 25 * time.Second
 )
 
 // checkRequestTimeout is a var so transport tests can shorten the deadline
@@ -34,6 +35,12 @@ var checkRequestTimeout = 10 * time.Second
 
 // ErrNoAgent means the device has no live agent stream.
 var ErrNoAgent = errors.New("agent is not connected")
+
+// RemoteError is a plain error message reported by an agent, safe to show in
+// the browser (for example a failed systemctl or docker command).
+type RemoteError struct{ Message string }
+
+func (e *RemoteError) Error() string { return e.Message }
 
 // Service owns agent connections and dispatches commands to them.
 type Service struct {
@@ -305,6 +312,8 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 	case *agentv1.AgentMessage_ProcessResult:
 		conn.respond(message.RequestId, message)
 	case *agentv1.AgentMessage_CheckResult:
+		conn.respond(message.RequestId, message)
+	case *agentv1.AgentMessage_HostToolResult:
 		conn.respond(message.RequestId, message)
 	case *agentv1.AgentMessage_TerminalOutput:
 		conn.terminalOutput(message.RequestId, payload.TerminalOutput)
