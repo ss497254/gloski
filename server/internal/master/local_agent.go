@@ -1,6 +1,7 @@
 package master
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,8 +99,8 @@ func (l *localAgent) run() {
 	}
 }
 
-func (l *localAgent) startProcess() (*exec.Cmd, *os.File, <-chan error, error) {
-	logFile, err := os.OpenFile(l.logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+func (l *localAgent) startProcess() (*exec.Cmd, io.Closer, <-chan error, error) {
+	logFile, err := logger.NewRotatingFile(l.logPath, 1<<20)
 	if err != nil {
 		logger.Error("local agent: failed to open log %s: %v", l.logPath, err)
 		return nil, nil, nil, err

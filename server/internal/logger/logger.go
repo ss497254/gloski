@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"sync"
 )
 
 // ParseLevel converts a string log level to slog.Level.
@@ -24,12 +26,130 @@ func ParseLevel(s string) slog.Level {
 	}
 }
 
-var level = new(slog.LevelVar)
+var (
+	level      = new(slog.LevelVar)
+	outputMu   sync.Mutex
+	outputFile *RotatingFile
+)
 
 func init() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: level,
 	})))
+}
+
+// RotatingFile is an io.WriteCloser that caps a log file at maxBytes and keeps
+// at most one rotated backup (<path>.1).
+type RotatingFile struct {
+	path     string
+	maxBytes int64
+
+	mu   sync.Mutex
+	file *os.File
+	size int64
+}
+
+// NewRotatingFile opens path for appending and rotates it to <path>.1 once
+// writes would exceed maxBytes.
+func NewRotatingFile(path string, maxBytes int64) (*RotatingFile, error) {
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	var size int64
+	if info, statErr := file.Stat(); statErr == nil {
+		size = info.Size()
+	}
+	return &RotatingFile{
+		path:     path,
+		maxBytes: maxBytes,
+		file:     file,
+		size:     size,
+	}, nil
+}
+
+// Write appends p to the log file, rotating to <path>.1 before exceeding maxBytes.
+func (r *RotatingFile) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.file == nil {
+		return 0, os.ErrClosed
+	}
+	if r.size > 0 && r.size+int64(len(p)) > r.maxBytes {
+		if err := r.rotateLocked(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := r.file.Write(p)
+	r.size += int64(n)
+	return n, err
+}
+
+func (r *RotatingFile) rotateLocked() error {
+	if r.file != nil {
+		_ = r.file.Close()
+		r.file = nil
+	}
+	_ = os.Rename(r.path, r.path+".1")
+	file, err := os.OpenFile(r.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	r.file = file
+	r.size = 0
+	return nil
+}
+
+// Close closes the underlying file.
+func (r *RotatingFile) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.file == nil {
+		return nil
+	}
+	err := r.file.Close()
+	r.file = nil
+	return err
+}
+
+// SetOutputFile directs package logger output to a size-bounded rotating file.
+func SetOutputFile(path string, maxBytes int64) error {
+	rf, err := NewRotatingFile(path, maxBytes)
+	if err != nil {
+		return err
+	}
+	outputMu.Lock()
+	prev := outputFile
+	outputFile = rf
+	slog.SetDefault(slog.New(slog.NewTextHandler(rf, &slog.HandlerOptions{
+		Level: level,
+	})))
+	outputMu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
+	return nil
+}
+
+// CloseOutputFile switches package logger output back to stdout and closes any
+// active rotating log file.
+func CloseOutputFile() {
+	outputMu.Lock()
+	prev := outputFile
+	outputFile = nil
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+		Level: level,
+	})))
+	outputMu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
 }
 
 // SetLevel sets the global log level.

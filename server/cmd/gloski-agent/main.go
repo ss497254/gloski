@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/ss497254/gloski/internal/agent"
 	"github.com/ss497254/gloski/internal/config"
@@ -35,6 +36,11 @@ func main() {
 		logger.Fatal("Failed to load config: %v", err)
 	}
 	logger.SetLevel(logger.ParseLevel(cfg.LogLevel))
+	if logFile := strings.TrimSpace(os.Getenv("GLOSKI_LOG_FILE")); logFile != "" {
+		if err := logger.SetOutputFile(logFile, 1<<20); err != nil {
+			logger.Warn("Could not open log file %s: %v", logFile, err)
+		}
+	}
 
 	logger.Info("Gloski agent %s starting...", version)
 	if err := agent.Run(cfg, version); err != nil {
