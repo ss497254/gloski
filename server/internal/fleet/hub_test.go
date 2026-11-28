@@ -105,4 +105,38 @@ func TestEventHubTopicSubscriptions(t *testing.T) {
 	if hub.HasTopicPrefixSubscribers("stats:") {
 		t.Fatal("expected HasTopicPrefixSubscribers(stats:) = false after unsubscribe")
 	}
+
+	// BroadcastTopics delivers once even if a client is subscribed to multiple matching topics.
+	if err := conn1.WriteJSON(map[string]any{
+		"action": "subscribe",
+		"topics": []string{"stats:dev-1", "fleet:stats"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(time.Second)
+	for !hub.HasTopicSubscribers("fleet:stats") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Drain immediate subscribe-hook reply for stats:dev-1.
+	_ = conn1.SetReadDeadline(time.Now().Add(time.Second))
+	if err := conn1.ReadJSON(&statsEv); err != nil {
+		t.Fatalf("conn1 drain stats reply err=%v", err)
+	}
+
+	hub.BroadcastTopics([]string{"stats:dev-1", "fleet:stats"}, Event{Type: "device.stats", DeviceID: "dev-1"})
+	_ = conn1.SetReadDeadline(time.Now().Add(time.Second))
+	if err := conn1.ReadJSON(&statsEv); err != nil || statsEv.Type != "device.stats" {
+		t.Fatalf("conn1 BroadcastTopics = %+v, err=%v", statsEv, err)
+	}
+	// Send notification after BroadcastTopics; conn1 must see notification next (no duplicate stats).
+	hub.Broadcast(Event{Type: "notification", Notification: &Notification{Level: "info", Title: "after"}})
+	_ = conn1.SetReadDeadline(time.Now().Add(time.Second))
+	if err := conn1.ReadJSON(&globalEv); err != nil || globalEv.Type != "notification" {
+		t.Fatalf("conn1 got %+v (err=%v), want notification (no duplicate BroadcastTopics delivery)", globalEv, err)
+	}
+	// conn2 (not subscribed to stats or fleet:stats) must only get the notification.
+	_ = conn2.SetReadDeadline(time.Now().Add(time.Second))
+	if err := conn2.ReadJSON(&globalEv); err != nil || globalEv.Type != "notification" {
+		t.Fatalf("conn2 got %+v (err=%v), want notification without stats leak", globalEv, err)
+	}
 }

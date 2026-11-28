@@ -173,18 +173,31 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	t.scheduler = newTaskScheduler(t.scriptStore, fleetSvc, agentService, t.stop)
 	broadcastScript := func(scriptID string, deleted bool) {
 		if deleted {
-			t.fleetEvents.Broadcast(fleet.Event{Type: "script.deleted", ScriptID: scriptID})
+			t.fleetEvents.BroadcastTopic("scripts", fleet.Event{Type: "script.deleted", ScriptID: scriptID})
 			return
 		}
 		if sc, err := t.scriptStore.Get(scriptID); err == nil {
-			t.fleetEvents.Broadcast(fleet.Event{Type: "script.updated", ScriptID: scriptID, Script: sc})
+			t.fleetEvents.BroadcastTopic("scripts", fleet.Event{Type: "script.updated", ScriptID: scriptID, Script: sc})
 		}
 	}
 	t.reconciler.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
 	t.scheduler.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
 
+	syncStatsStreams := func() {
+		wantFleet := t.fleetEvents.HasTopicSubscribers("fleet:stats")
+		agentService.SyncStatsStreams(func(deviceID string) int {
+			if wantFleet || t.fleetEvents.HasTopicSubscribers("stats:"+deviceID) {
+				return 2
+			}
+			return 0
+		})
+	}
+
 	agentService.SetLifecycleHooks(
-		func(deviceID string) { t.reconciler.Wake() },
+		func(deviceID string) {
+			t.reconciler.Wake()
+			syncStatsStreams()
+		},
 		func(jobID string) { t.reconciler.handleJobFinish(jobID) },
 	)
 	agentService.SetEventHooks(
@@ -230,13 +243,14 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 			}
 		},
 		func(deviceID string, stats *system.Stats) {
-			t.fleetEvents.BroadcastTopic("stats:"+deviceID, fleet.Event{
+			t.fleetEvents.BroadcastTopics([]string{"stats:" + deviceID, "fleet:stats"}, fleet.Event{
 				Type:     "device.stats",
 				DeviceID: deviceID,
 				Stats:    stats,
 			})
 		},
 	)
+	t.fleetEvents.SetTopicsChangedHook(syncStatsStreams)
 	t.fleetEvents.SetSubscribeHook(func(topic string, reply func(fleet.Event)) {
 		if strings.HasPrefix(topic, "stats:") {
 			deviceID := strings.TrimPrefix(topic, "stats:")
@@ -247,6 +261,21 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 					DeviceID: deviceID,
 					Stats:    dev.Stats,
 				})
+			}
+			return
+		}
+		if topic == "fleet:stats" {
+			t.touchStatsAccess()
+			if list, err := fleetSvc.List(); err == nil {
+				for i := range list {
+					if list[i].Status == fleet.StatusOnline && list[i].Stats != nil {
+						reply(fleet.Event{
+							Type:     "device.stats",
+							DeviceID: list[i].ID,
+							Stats:    list[i].Stats,
+						})
+					}
+				}
 			}
 		}
 	})

@@ -43,12 +43,19 @@ message MasterMessage {
     FileTransfer file_transfer = 13;
     CheckRequest check_request = 14;
     PolicyUpdate policy_update = 15;
+    StatsStreamControl stats_stream = 16;
   }
 }
 
 message PolicyUpdate {
   string on_disconnect = 1;
   int32 disconnect_grace_sec = 2;
+}
+
+message StatsStreamControl {
+  // interval_sec > 0 enables live stats pushes at that interval; 0 returns to
+  // the default heartbeat cadence.
+  int32 interval_sec = 1;
 }
 
 // FileTransfer moves file contents over plain HTTP on the agent port instead

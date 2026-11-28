@@ -162,7 +162,6 @@ func (r *Registry) Heartbeat(token string, req HeartbeatRequest) (*Device, error
 		return nil, err
 	}
 	r.decorate(updated)
-	r.changed()
 	return updated, nil
 }
 

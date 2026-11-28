@@ -80,6 +80,36 @@ func (svc *Service) PushDisconnectPolicy(deviceID, policy string, graceSec int) 
 	})
 }
 
+// SyncStatsStreams pushes live stats stream cadence updates to connected agents
+// whenever their desired interval changes (e.g. 2s while subscribed, 0 when idle).
+func (svc *Service) SyncStatsStreams(wantInterval func(deviceID string) int) {
+	svc.mu.RLock()
+	conns := make([]*connection, 0, len(svc.connections))
+	for _, conn := range svc.connections {
+		conns = append(conns, conn)
+	}
+	svc.mu.RUnlock()
+
+	for _, conn := range conns {
+		conn.statsMu.Lock()
+		want := int32(wantInterval(conn.deviceID))
+		if conn.statsInterval == want {
+			conn.statsMu.Unlock()
+			continue
+		}
+		if err := conn.send(&agentv1.MasterMessage{
+			Payload: &agentv1.MasterMessage_StatsStream{
+				StatsStream: &agentv1.StatsStreamControl{
+					IntervalSec: want,
+				},
+			},
+		}); err == nil {
+			conn.statsInterval = want
+		}
+		conn.statsMu.Unlock()
+	}
+}
+
 // ActiveBlockingJobs counts unfinished non-detached jobs on a device.
 func (svc *Service) ActiveBlockingJobs(deviceID string) int {
 	count, err := svc.jobs.ActiveBlockingCount(deviceID)

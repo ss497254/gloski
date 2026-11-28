@@ -19,9 +19,10 @@ const (
 // EventHub fans fleet, job, log-delta, and stats events out to connected
 // dashboards over one global WebSocket.
 type EventHub struct {
-	mu          sync.RWMutex
-	clients     map[*wsClient]struct{}
-	onSubscribe func(topic string, reply func(Event))
+	mu              sync.RWMutex
+	clients         map[*wsClient]struct{}
+	onSubscribe     func(topic string, reply func(Event))
+	onTopicsChanged func()
 }
 
 type wsClient struct {
@@ -45,6 +46,29 @@ func (h *EventHub) SetSubscribeHook(fn func(topic string, reply func(Event))) {
 	h.mu.Lock()
 	h.onSubscribe = fn
 	h.mu.Unlock()
+}
+
+// SetTopicsChangedHook installs a callback invoked whenever any client subscribes,
+// unsubscribes, or disconnects while holding topic subscriptions.
+func (h *EventHub) SetTopicsChangedHook(fn func()) {
+	h.mu.Lock()
+	h.onTopicsChanged = fn
+	h.mu.Unlock()
+}
+
+// HasTopicSubscribers reports whether any client is subscribed to topic.
+func (h *EventHub) HasTopicSubscribers(topic string) bool {
+	if topic == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for client := range h.clients {
+		if client.topics[topic] {
+			return true
+		}
+	}
+	return false
 }
 
 // HasTopicPrefixSubscribers reports whether any client is subscribed to a topic
@@ -78,7 +102,36 @@ func (h *EventHub) BroadcastTopic(topic string, ev Event) {
 	})
 }
 
+// BroadcastTopics sends an event once to any dashboard subscribed to at least
+// one of topics.
+func (h *EventHub) BroadcastTopics(topics []string, ev Event) {
+	if len(topics) == 0 {
+		return
+	}
+	h.sendFiltered(ev, func(c *wsClient) bool {
+		for _, topic := range topics {
+			if topic != "" && c.topics[topic] {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func (h *EventHub) sendFiltered(ev Event, match func(*wsClient) bool) {
+	h.mu.RLock()
+	hasRecipient := false
+	for client := range h.clients {
+		if match == nil || match(client) {
+			hasRecipient = true
+			break
+		}
+	}
+	h.mu.RUnlock()
+	if !hasRecipient {
+		return
+	}
+
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return
@@ -165,10 +218,15 @@ func (h *EventHub) writeLoop(client *wsClient) {
 func (h *EventHub) readLoop(client *wsClient) {
 	defer func() {
 		h.mu.Lock()
+		hadTopics := len(client.topics) > 0
 		delete(h.clients, client)
 		close(client.send)
+		changedHook := h.onTopicsChanged
 		h.mu.Unlock()
 		client.conn.Close()
+		if hadTopics && changedHook != nil {
+			changedHook()
+		}
 	}()
 
 	client.conn.SetReadDeadline(time.Now().Add(wsPongTimeout))
@@ -208,6 +266,7 @@ func (h *EventHub) readLoop(client *wsClient) {
 			continue
 		}
 		var newlySubscribed []string
+		topicsChanged := false
 		h.mu.Lock()
 		switch ctrl.Action {
 		case "subscribe":
@@ -215,20 +274,28 @@ func (h *EventHub) readLoop(client *wsClient) {
 				if t != "" && !client.topics[t] {
 					client.topics[t] = true
 					newlySubscribed = append(newlySubscribed, t)
+					topicsChanged = true
 				}
 			}
 		case "unsubscribe":
 			for _, t := range ctrl.Topics {
-				delete(client.topics, t)
+				if client.topics[t] {
+					delete(client.topics, t)
+					topicsChanged = true
+				}
 			}
 		}
 		hook := h.onSubscribe
+		changedHook := h.onTopicsChanged
 		h.mu.Unlock()
 
 		if hook != nil {
 			for _, topic := range newlySubscribed {
 				hook(topic, reply)
 			}
+		}
+		if topicsChanged && changedHook != nil {
+			changedHook()
 		}
 	}
 }

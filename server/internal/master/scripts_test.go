@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/scripts"
@@ -625,5 +626,153 @@ func TestTargetOverrideEndpointAndPaginatedJobLogs(t *testing.T) {
 	after := getPage(fmt.Sprintf("?mode=after&offset=%d&limit=1024", before.StartOffset))
 	if after.StartOffset != before.StartOffset || !strings.HasPrefix(after.Text, strings.Split(before.Text, "\n")[0]) {
 		t.Fatalf("unexpected after page: %+v", after)
+	}
+}
+
+func TestFleetWSSendsStatsAndScriptsOnlyWhenSubscribed(t *testing.T) {
+	tower := newRoutesTower(t)
+
+	// Connect an agent over gRPC so heartbeats flow into Tower.
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-ws",
+		Payload: &agentv1.AgentMessage_Register{
+			Register: &agentv1.RegisterRequest{
+				JoinToken: tower.JoinToken(),
+				Name:      "ws-node",
+				Hostname:  "ws-node",
+				Platform:  "linux/amd64",
+				Version:   "test",
+				Protocol:  agentv1.ProtocolVersion,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(tower.Router())
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/fleet/ws"
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {srv.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	events := make(chan fleet.Event, 16)
+	go func() {
+		for {
+			var ev fleet.Event
+			if err := ws.ReadJSON(&ev); err != nil {
+				return
+			}
+			events <- ev
+		}
+	}()
+
+	select {
+	case snap := <-events:
+		if snap.Type != "snapshot" {
+			t.Fatalf("first event = %+v, want snapshot", snap)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for snapshot")
+	}
+
+	// Send a heartbeat with stats and create a script while client has NO topic subscriptions.
+	if err := stream.Send(&agentv1.AgentMessage{
+		Payload: &agentv1.AgentMessage_Heartbeat{
+			Heartbeat: &agentv1.Heartbeat{
+				StatsJson: `{"hostname":"ws-node","cpu":{"cores":2,"usage_percent":25},"memory":{"total":1024,"used":256,"used_percent":25}}`,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(saveScriptRequest{
+		Name:    "ws-task",
+		Kind:    scripts.KindTask,
+		Command: "echo hi",
+	})
+	createReq := httptest.NewRequest("POST", "/api/scripts", bytes.NewReader(body))
+	createReq.Host = "127.0.0.1:8080"
+	createReq.Header.Set("Content-Type", "application/json")
+	createRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create script status = %d", createRec.Code)
+	}
+
+	// Unsubscribed client must NOT receive devices, device.stats, or script.updated.
+	select {
+	case unexpected := <-events:
+		t.Fatalf("expected no WS frames while unsubscribed, got %+v", unexpected)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Subscribe to fleet:stats and scripts; client immediately gets cached device.stats
+	// and master tells the connected agent to stream stats every 2s.
+	if err := ws.WriteJSON(map[string]any{
+		"action": "subscribe",
+		"topics": []string{"fleet:stats", "scripts"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctrlMsg, err := stream.Recv()
+	if err != nil || ctrlMsg.GetStatsStream() == nil || ctrlMsg.GetStatsStream().GetIntervalSec() != 2 {
+		t.Fatalf("expected StatsStreamControl(2) on subscribe, got %+v (%v)", ctrlMsg, err)
+	}
+	select {
+	case cachedStats := <-events:
+		if cachedStats.Type != "device.stats" {
+			t.Fatalf("expected initial cached device.stats after subscribing to fleet:stats, got %+v", cachedStats)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for cached device.stats on subscribe")
+	}
+
+	// Next heartbeat and script update now arrive over WS.
+	if err := stream.Send(&agentv1.AgentMessage{
+		Payload: &agentv1.AgentMessage_Heartbeat{
+			Heartbeat: &agentv1.Heartbeat{
+				StatsJson: `{"hostname":"ws-node","cpu":{"cores":2,"usage_percent":55},"memory":{"total":1024,"used":512,"used_percent":50}}`,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case liveStats := <-events:
+		if liveStats.Type != "device.stats" || liveStats.Stats == nil || liveStats.Stats.CPU.UsagePercent != 55 {
+			t.Fatalf("expected live device.stats 55%%, got %+v", liveStats)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for live device.stats")
+	}
+
+	// Unsubscribing restores interval 0 (default idle heartbeat cadence).
+	if err := ws.WriteJSON(map[string]any{
+		"action": "unsubscribe",
+		"topics": []string{"fleet:stats"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stopCtrl, err := stream.Recv()
+	if err != nil || stopCtrl.GetStatsStream() == nil || stopCtrl.GetStatsStream().GetIntervalSec() != 0 {
+		t.Fatalf("expected StatsStreamControl(0) on unsubscribe, got %+v (%v)", stopCtrl, err)
 	}
 }

@@ -146,6 +146,7 @@ type Runtime struct {
 	deviceGraceSec     int
 	disconnectTimer    *time.Timer
 	disconnectGen      uint64
+	statsRateCh        chan int
 }
 
 func (w *Runtime) connectOnce(ctx context.Context) error {
@@ -227,10 +228,15 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 	}()
 	w.flushJobs()
 
+	statsRateCh := make(chan int, 1)
+	w.mu.Lock()
+	w.statsRateCh = statsRateCh
+	w.mu.Unlock()
+
 	sessionDone := make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(sessionDone) }) }
-	go w.heartbeatLoop(sessionDone, interval, finish)
+	go w.heartbeatLoop(sessionDone, interval, statsRateCh, finish)
 	go w.receiveLoop(stream, sessionDone, finish)
 
 	select {
@@ -275,28 +281,70 @@ func (w *Runtime) send(message *agentv1.AgentMessage) error {
 	return w.stream.Send(message)
 }
 
-func (w *Runtime) heartbeatLoop(done <-chan struct{}, interval int, finish func()) {
+func (w *Runtime) sendHeartbeat() error {
+	stats, err := w.stats.GetStats()
+	if err != nil {
+		return nil
+	}
+	raw, err := json.Marshal(stats)
+	if err != nil {
+		return nil
+	}
+	return w.send(&agentv1.AgentMessage{
+		Payload: &agentv1.AgentMessage_Heartbeat{
+			Heartbeat: &agentv1.Heartbeat{StatsJson: string(raw)},
+		},
+	})
+}
+
+func (w *Runtime) setStatsStreamInterval(sec int) {
+	w.mu.Lock()
+	ch := w.statsRateCh
+	w.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- sec:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- sec:
+		default:
+		}
+	}
+}
+
+func (w *Runtime) heartbeatLoop(done <-chan struct{}, baseInterval int, statsRateCh <-chan int, finish func()) {
 	defer finish()
-	ticker := time.NewTicker(time.Duration(interval) * time.Second)
+	activeSec := baseInterval
+	ticker := time.NewTicker(time.Duration(activeSec) * time.Second)
 	defer ticker.Stop()
+
 	for {
 		select {
 		case <-done:
 			return
+		case liveSec := <-statsRateCh:
+			nextSec := baseInterval
+			if liveSec > 0 {
+				nextSec = liveSec
+			}
+			if nextSec != activeSec {
+				wasSlow := activeSec > nextSec
+				activeSec = nextSec
+				ticker.Reset(time.Duration(activeSec) * time.Second)
+				if wasSlow {
+					if err := w.sendHeartbeat(); err != nil {
+						return
+					}
+				}
+			}
 		case <-ticker.C:
-			stats, err := w.stats.GetStats()
-			if err != nil {
-				continue
-			}
-			raw, err := json.Marshal(stats)
-			if err != nil {
-				continue
-			}
-			if err := w.send(&agentv1.AgentMessage{
-				Payload: &agentv1.AgentMessage_Heartbeat{
-					Heartbeat: &agentv1.Heartbeat{StatsJson: string(raw)},
-				},
-			}); err != nil {
+			if err := w.sendHeartbeat(); err != nil {
 				return
 			}
 		}
@@ -345,6 +393,8 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		w.closeTerminal(message.RequestId)
 	case *agentv1.MasterMessage_PolicyUpdate:
 		w.setDisconnectPolicy(payload.PolicyUpdate.GetOnDisconnect(), int(payload.PolicyUpdate.GetDisconnectGraceSec()))
+	case *agentv1.MasterMessage_StatsStream:
+		w.setStatsStreamInterval(int(payload.StatsStream.GetIntervalSec()))
 	case *agentv1.MasterMessage_Shutdown:
 		// Cancel rather than exit so running jobs and terminals are cleaned up.
 		logger.Info("Master requested agent shutdown (uninstall=%v)", payload.Shutdown.GetUninstall())

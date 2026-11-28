@@ -1,6 +1,8 @@
 package master
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ss497254/gloski/internal/fleet"
@@ -17,12 +19,13 @@ func (t *Tower) fleetLoop() {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	lastDigest := ""
 	for {
 		select {
 		case <-t.stop:
 			return
 		case <-ticker.C:
-			if t.fleetEvents.HasTopicPrefixSubscribers("stats:") {
+			if t.fleetEvents.HasTopicPrefixSubscribers("stats:") || t.fleetEvents.HasTopicSubscribers("fleet:stats") {
 				t.touchStatsAccess()
 			}
 			list, err := t.fleetSvc.List()
@@ -30,9 +33,32 @@ func (t *Tower) fleetLoop() {
 				logger.Warn("Failed to refresh fleet status: %v", err)
 				continue
 			}
-			t.fleetEvents.Broadcast(fleet.Event{Type: "devices", Devices: list})
+			digest := fleetStateDigest(list)
+			if lastDigest != "" && digest != lastDigest {
+				t.fleetEvents.Broadcast(fleet.Event{Type: "devices", Devices: list})
+			}
+			lastDigest = digest
 		}
 	}
+}
+
+// fleetStateDigest captures device status and deployment metadata (ignoring
+// routine heartbeat stats/timestamps) so idle ticks do not broadcast updates
+// when no client is subscribed to stats.
+func fleetStateDigest(devices []fleet.Device) string {
+	var b strings.Builder
+	for i := range devices {
+		d := &devices[i]
+		depStatus := ""
+		depErr := ""
+		if d.Deploy != nil {
+			depStatus = d.Deploy.Status
+			depErr = d.Deploy.Error
+		}
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|%d;",
+			d.ID, d.Status, d.OfflineReason, depStatus, depErr, d.OnDisconnect, d.DisconnectGraceSec)
+	}
+	return b.String()
 }
 
 // routes registers browser endpoints. Agent traffic never arrives here.

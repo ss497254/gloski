@@ -17,7 +17,9 @@ type connection struct {
 
 	// replaced is set when a newer connection took over this device, so this
 	// one's teardown must not mark the device offline or abort its jobs.
-	replaced atomic.Bool
+	replaced      atomic.Bool
+	statsMu       sync.Mutex
+	statsInterval int32
 	// closed ends the stream handler; closing it is how the master hangs up.
 	closed    chan struct{}
 	closeOnce sync.Once
