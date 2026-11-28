@@ -28,6 +28,20 @@ func TestHostToolValidatesBeforeRunning(t *testing.T) {
 	}
 }
 
+func TestParseContainersDockerAndPodmanShapes(t *testing.T) {
+	docker := []byte("{\"ID\":\"abc\",\"Names\":\"web\",\"State\":\"running\"}\n{\"ID\":\"def\",\"Names\":\"db\",\"State\":\"exited\"}\n")
+	rows := parseContainers(docker)
+	if len(rows) != 2 || containerLabel(rows[0]) != "web" {
+		t.Fatalf("docker rows = %+v", rows)
+	}
+
+	podman := []byte("[\n {\"Id\":\"abc\",\"Names\":[\"web\"],\"State\":\"running\"},\n {\"Id\":\"def\",\"Names\":[\"db\"],\"State\":\"exited\"}\n]\n")
+	rows = parseContainers(podman)
+	if len(rows) != 2 || containerLabel(rows[0]) != "web" {
+		t.Fatalf("podman rows = %+v", rows)
+	}
+}
+
 func TestHandleHostToolReportsInvalidRequest(t *testing.T) {
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 4)}
 	w := &Runtime{stream: stream}

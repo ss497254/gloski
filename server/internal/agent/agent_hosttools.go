@@ -169,27 +169,14 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 		if err != nil {
 			return "", commandError(err, output)
 		}
-		var rows []map[string]any
-		for _, line := range strings.Split(string(output), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			var row map[string]any
-			if err := json.Unmarshal([]byte(line), &row); err != nil {
-				continue
-			}
-			rows = append(rows, row)
-		}
+		rows := parseContainers(output)
 		sort.SliceStable(rows, func(i, j int) bool {
 			si, _ := rows[i]["State"].(string)
 			sj, _ := rows[j]["State"].(string)
 			if si != sj {
 				return si < sj
 			}
-			ni, _ := rows[i]["Names"].(string)
-			nj, _ := rows[j]["Names"].(string)
-			return ni < nj
+			return containerLabel(rows[i]) < containerLabel(rows[j])
 		})
 		raw, err := json.Marshal(rows)
 		return string(raw), err
@@ -205,6 +192,49 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 	}
 	raw, err := json.Marshal(map[string]string{"name": name, "op": op, "runtime": filepath.Base(runtime)})
 	return string(raw), err
+}
+
+// parseContainers accepts Docker's line-delimited objects and Podman's single
+// JSON array without depending on which runtime is installed.
+func parseContainers(output []byte) []map[string]any {
+	var rows []map[string]any
+	if err := json.Unmarshal(output, &rows); err == nil {
+		return rows
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// containerLabel returns a display name from either runtime's JSON shape:
+// Docker uses a string "Names", Podman an array of names.
+func containerLabel(row map[string]any) string {
+	if names, ok := row["Names"].([]any); ok {
+		for _, name := range names {
+			if text, ok := name.(string); ok && text != "" {
+				return text
+			}
+		}
+	}
+	if text, ok := row["Names"].(string); ok {
+		return text
+	}
+	if text, ok := row["Id"].(string); ok {
+		return text
+	}
+	if text, ok := row["ID"].(string); ok {
+		return text
+	}
+	return ""
 }
 
 // commandError returns one short line describing a failed CLI call, including
