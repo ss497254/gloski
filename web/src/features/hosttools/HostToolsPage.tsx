@@ -97,6 +97,24 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
   return { items, loading, error, busyKey, refresh, run }
 }
 
+function Unavailable({ reason, kind }: { reason: string; kind: string }) {
+  return (
+    <Card className="border-destructive/40 p-6 text-sm text-muted-foreground">
+      <span className="inline-flex items-center gap-2 text-destructive">
+        <AlertCircle className="h-4 w-4" />
+        Device is offline — {kind} cannot be read.
+      </span>
+      {reason && <p className="mt-2 break-words">{reason}</p>}
+    </Card>
+  )
+}
+
+function offlineReason(
+  device: { offline_reason?: string; deployment?: { error?: string } | null } | undefined
+): string {
+  return device?.offline_reason || device?.deployment?.error || 'Start the agent to use this view.'
+}
+
 export function ServicesPage() {
   const { deviceId } = useDevice()
   const { mode, devices } = useTower()
@@ -123,7 +141,9 @@ export function ServicesPage() {
           </span>
         </Card>
       )}
-      {loading && items.length === 0 ? (
+      {mode === 'tower' && device && !enabled ? (
+        <Unavailable reason={offlineReason(device)} kind="Systemd units" />
+      ) : loading && items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">Loading systemd units…</Card>
       ) : items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">No systemd units reported.</Card>
@@ -188,7 +208,9 @@ export function ContainersPage() {
           </span>
         </Card>
       )}
-      {loading && items.length === 0 ? (
+      {mode === 'tower' && device && !enabled ? (
+        <Unavailable reason={offlineReason(device)} kind="Containers" />
+      ) : loading && items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">Loading containers…</Card>
       ) : items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">
