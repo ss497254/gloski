@@ -1,14 +1,13 @@
 import { devicePath } from '@/app/navigation'
-import { PageLayout } from '@/layouts'
-import { EmptyState, SearchInput } from '@/shared/components'
+import { EmptyState, PageLayout, RunScriptDialog, SearchInput } from '@/shared/components'
 import { formatRelativeTime } from '@/shared/lib/utils'
 import {
   deleteScript,
-  listScripts,
   restartScriptTarget,
   runScript,
   startScriptTarget,
   stopScriptTarget,
+  useScriptLibrary,
   useTower,
   type Script,
 } from '@/shared/tower'
@@ -31,7 +30,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { ScriptFormDialog } from '../components/ScriptFormDialog'
@@ -54,10 +53,8 @@ function statusVariant(status: string): 'success' | 'warning' | 'info' | 'destru
 }
 
 export function ScriptsPage() {
-  const { mode, devices, connected, subscribeTopic } = useTower()
-  const [scripts, setScripts] = useState<Script[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const { mode, devices } = useTower()
+  const { scripts, loading, error, refresh } = useScriptLibrary()
   const [filter, setFilter] = useState<'all' | 'service' | 'scheduled' | 'task'>('all')
   const [query, setQuery] = useState('')
   const [formOpen, setFormOpen] = useState(false)
@@ -70,41 +67,17 @@ export function ScriptsPage() {
     jobId: string | null
     title: string
   }>({ open: false, deviceId: null, deviceName: '', jobId: null, title: '' })
+  const [runModal, setRunModal] = useState<{
+    open: boolean
+    script: Script | null
+    deviceIds: string[]
+    targetLabel: string
+    busyId: string
+  }>({ open: false, script: null, deviceIds: [], targetLabel: '', busyId: '' })
 
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices])
 
-  const load = useCallback(
-    async (showSpinner = false) => {
-      if (mode !== 'tower') return
-      if (showSpinner) setLoading(true)
-      try {
-        const list = await listScripts()
-        setScripts(list)
-        setError('')
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load scripts')
-      } finally {
-        setLoading(false)
-      }
-    },
-    [mode]
-  )
-
-  useEffect(() => {
-    void load(true)
-    return subscribeTopic('scripts', (event) => {
-      if (event.type === 'script.updated' && event.script) {
-        const updated = event.script
-        setScripts((prev) => {
-          const exists = prev.some((s) => s.id === updated.id)
-          if (!exists) return [...prev, updated].sort((a, b) => a.name.localeCompare(b.name))
-          return prev.map((s) => (s.id === updated.id ? updated : s))
-        })
-      } else if (event.type === 'script.deleted' && event.script_id) {
-        setScripts((prev) => prev.filter((s) => s.id !== event.script_id))
-      }
-    })
-  }, [load, connected, subscribeTopic])
+  const load = useCallback((showSpinner = false) => refresh(showSpinner), [refresh])
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -128,6 +101,47 @@ export function ScriptsPage() {
     } finally {
       setBusyKey(null)
     }
+  }
+
+  const executeScriptRun = async (
+    targetScript: Script,
+    targetIds: string[],
+    label: string,
+    busyId: string,
+    params?: Record<string, string>
+  ) => {
+    await runAction(busyId, async () => {
+      const results = await runScript(targetScript.id, { device_ids: targetIds, params })
+      if (targetIds.length === 1) {
+        const first = results[0]
+        if (!first) {
+          toast.error(`Failed to run on ${label}`)
+          return
+        }
+        if (first.status === 'skipped') {
+          toast.warning(first.error || `Skipped on ${label}`)
+          return
+        }
+        if (first.status !== 'running') {
+          toast.error(first.error || `Failed to run on ${label}`)
+          return
+        }
+        toast.success(`Triggered on ${label}`)
+        return
+      }
+      const runningCount = results.filter((r) => r.status === 'running').length
+      const failed = results.filter((r) => r.status !== 'running')
+      if (failed.length > 0) {
+        const details = failed
+          .slice(0, 3)
+          .map((r) => `${deviceById.get(r.device_id)?.name ?? r.device_id}: ${r.error || r.status}`)
+          .join('; ')
+        const extra = failed.length > 3 ? ` (+${failed.length - 3} more)` : ''
+        toast.warning(`Started on ${runningCount}/${results.length} devices — ${details}${extra}`)
+      } else {
+        toast.success(`Running on ${results.length} device(s)`)
+      }
+    })
   }
 
   if (mode === 'standalone') {
@@ -237,7 +251,19 @@ export function ScriptsPage() {
                   ? `Scheduled · ${script.schedule}`
                   : `Task · ${script.targets.length} device${script.targets.length === 1 ? '' : 's'}`,
               script.kind === 'service' && !script.kill_on_agent_exit ? 'detached' : null,
+              script.kind === 'task' && script.timeout_sec > 0 ? `timeout ${script.timeout_sec}s` : null,
+              script.kind === 'task' && script.exclusive ? 'exclusive' : null,
+              script.confirm_before_run ? 'confirm' : null,
+              script.params?.length ? `${script.params.length} param${script.params.length === 1 ? '' : 's'}` : null,
             ].filter(Boolean)
+
+            const triggerRun = (targetIds: string[], label: string, busyId: string) => {
+              if (script.confirm_before_run || (script.params?.length ?? 0) > 0) {
+                setRunModal({ open: true, script, deviceIds: targetIds, targetLabel: label, busyId })
+                return
+              }
+              void executeScriptRun(script, targetIds, label, busyId)
+            }
 
             return (
               <Card key={script.id}>
@@ -259,15 +285,11 @@ export function ScriptsPage() {
                           variant="outline"
                           disabled={busyKey === `${script.id}-run-all`}
                           onClick={() =>
-                            void runAction(`${script.id}-run-all`, async () => {
-                              const results = await runScript(script.id)
-                              const offline = results.filter((r) => r.status !== 'running').length
-                              if (offline > 0) {
-                                toast.warning(`Started on ${results.length - offline}/${results.length} devices`)
-                              } else {
-                                toast.success(`Running on ${results.length} device(s)`)
-                              }
-                            })
+                            triggerRun(
+                              script.targets.map((t) => t.device_id),
+                              'all assigned devices',
+                              `${script.id}-run-all`
+                            )
                           }
                         >
                           {busyKey === `${script.id}-run-all` ? (
@@ -429,15 +451,7 @@ export function ScriptsPage() {
                                 variant="outline"
                                 disabled={actionBusy}
                                 onClick={() =>
-                                  void runAction(`${script.id}-${target.device_id}-run`, async () => {
-                                    const results = await runScript(script.id, [target.device_id])
-                                    const first = results[0]
-                                    if (!first || first.status !== 'running') {
-                                      toast.error(first?.error || `Failed to run on ${deviceName}`)
-                                      return
-                                    }
-                                    toast.success(`Triggered on ${deviceName}`)
-                                  })
+                                  triggerRun([target.device_id], deviceName, `${script.id}-${target.device_id}-run`)
                                 }
                               >
                                 <Play className="mr-1 h-3.5 w-3.5" />
@@ -471,6 +485,19 @@ export function ScriptsPage() {
         deviceName={logModal.deviceName}
         jobId={logModal.jobId}
         title={logModal.title}
+      />
+
+      <RunScriptDialog
+        open={runModal.open}
+        onOpenChange={(open) => setRunModal((prev) => ({ ...prev, open }))}
+        script={runModal.script}
+        deviceIds={runModal.deviceIds}
+        targetLabel={runModal.targetLabel}
+        onConfirm={async (params) => {
+          const targetScript = runModal.script
+          if (!targetScript) return
+          await executeScriptRun(targetScript, runModal.deviceIds, runModal.targetLabel, runModal.busyId, params)
+        }}
       />
     </PageLayout>
   )

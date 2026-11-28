@@ -121,6 +121,13 @@ export type ScriptKind = 'task' | 'service'
 export type RestartPolicy = 'never' | 'on-failure' | 'always'
 export type DisconnectOverride = 'inherit' | 'keep_running' | 'stop_after_grace'
 
+export interface ScriptParam {
+  name: string
+  label?: string
+  default?: string
+  required?: boolean
+}
+
 export interface ScriptTarget {
   script_id: string
   device_id: string
@@ -148,6 +155,10 @@ export interface Script {
   restart_policy: RestartPolicy
   kill_on_agent_exit: boolean
   on_disconnect: DisconnectOverride
+  timeout_sec: number
+  confirm_before_run: boolean
+  exclusive: boolean
+  params: ScriptParam[]
   last_scheduled_at?: string
   created_at: string
   updated_at: string
@@ -165,6 +176,10 @@ export interface SaveScriptRequest {
   restart_policy?: RestartPolicy
   kill_on_agent_exit?: boolean
   on_disconnect?: DisconnectOverride
+  timeout_sec?: number
+  confirm_before_run?: boolean
+  exclusive?: boolean
+  params?: ScriptParam[]
   device_ids: string[]
 }
 

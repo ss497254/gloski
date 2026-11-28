@@ -7,6 +7,7 @@ import {
   type SaveScriptRequest,
   type Script,
   type ScriptKind,
+  type ScriptParam,
 } from '@/shared/tower'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
@@ -16,7 +17,7 @@ import { Label } from '@/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Switch } from '@/ui/switch'
 import { Textarea } from '@/ui/textarea'
-import { CircleAlert, Loader2 } from 'lucide-react'
+import { CircleAlert, Loader2, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 
 interface ScriptFormDialogProps {
@@ -38,6 +39,10 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
   const [restartPolicy, setRestartPolicy] = useState<RestartPolicy>('on-failure')
   const [killOnAgentExit, setKillOnAgentExit] = useState(false)
   const [onDisconnect, setOnDisconnect] = useState<DisconnectOverride>('inherit')
+  const [timeoutSec, setTimeoutSec] = useState('')
+  const [confirmBeforeRun, setConfirmBeforeRun] = useState(false)
+  const [exclusive, setExclusive] = useState(false)
+  const [params, setParams] = useState<ScriptParam[]>([])
   const [selectedDevices, setSelectedDevices] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -56,6 +61,10 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setRestartPolicy(editing.restart_policy)
       setKillOnAgentExit(editing.kill_on_agent_exit)
       setOnDisconnect(editing.on_disconnect)
+      setTimeoutSec(editing.timeout_sec > 0 ? String(editing.timeout_sec) : '')
+      setConfirmBeforeRun(Boolean(editing.confirm_before_run))
+      setExclusive(Boolean(editing.exclusive))
+      setParams(editing.params ? editing.params.map((p) => ({ ...p })) : [])
       setSelectedDevices(editing.targets.map((t) => t.device_id))
     } else {
       setName('')
@@ -68,6 +77,10 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setRestartPolicy('on-failure')
       setKillOnAgentExit(false)
       setOnDisconnect('inherit')
+      setTimeoutSec('')
+      setConfirmBeforeRun(false)
+      setExclusive(false)
+      setParams([])
       setSelectedDevices([])
     }
   }, [open, editing])
@@ -79,6 +92,11 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setError('')
+    const parsedTimeout = timeoutSec.trim() ? Number.parseInt(timeoutSec.trim(), 10) : 0
+    if (Number.isNaN(parsedTimeout) || parsedTimeout < 0) {
+      setError('Timeout must be 0 or a positive number of seconds.')
+      return
+    }
     const payload: SaveScriptRequest = {
       name,
       kind,
@@ -90,6 +108,10 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       restart_policy: kind === 'service' ? restartPolicy : 'never',
       kill_on_agent_exit: killOnAgentExit,
       on_disconnect: onDisconnect,
+      timeout_sec: kind === 'task' ? parsedTimeout : 0,
+      confirm_before_run: kind === 'task' ? confirmBeforeRun : false,
+      exclusive: kind === 'task' ? exclusive : false,
+      params: kind === 'task' ? params.filter((p) => p.name.trim() !== '') : [],
       device_ids: selectedDevices,
     }
     setSaving(true)
@@ -241,7 +263,115 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
               />
               <Label htmlFor="script-kill-exit">Detached (survives agent restarts)</Label>
             </div>
+            {kind === 'task' && (
+              <>
+                <div className="flex items-center gap-2">
+                  <Switch id="script-confirm" checked={confirmBeforeRun} onCheckedChange={setConfirmBeforeRun} />
+                  <Label htmlFor="script-confirm">Confirm before run</Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Switch id="script-exclusive" checked={exclusive} onCheckedChange={setExclusive} />
+                  <Label htmlFor="script-exclusive">Exclusive (1 task at a time on device)</Label>
+                </div>
+              </>
+            )}
           </div>
+
+          {kind === 'task' && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="script-timeout">Timeout (seconds, optional)</Label>
+                <Input
+                  id="script-timeout"
+                  type="number"
+                  min={0}
+                  value={timeoutSec}
+                  onChange={(e) => setTimeoutSec(e.target.value)}
+                  placeholder="0 (no timeout)"
+                />
+              </div>
+            </div>
+          )}
+
+          {kind === 'task' && (
+            <div className="space-y-2 rounded-md border p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <Label>Parameters (optional)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    Exposed to shell as <code className="font-mono">$GLOSKI_PARAM_&lt;NAME&gt;</code>
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setParams((prev) => [...prev, { name: '', label: '', default: '', required: false }])}
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  Add param
+                </Button>
+              </div>
+              {params.map((param, idx) => (
+                <div key={idx} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto_auto] items-center">
+                  <Input
+                    value={param.name}
+                    onChange={(e) =>
+                      setParams((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, name: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '') } : item
+                        )
+                      )
+                    }
+                    placeholder="NAME (e.g. PKG)"
+                    className="font-mono text-xs"
+                  />
+                  <Input
+                    value={param.label ?? ''}
+                    onChange={(e) =>
+                      setParams((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, label: e.target.value } : item))
+                      )
+                    }
+                    placeholder="Label"
+                    className="text-xs"
+                  />
+                  <Input
+                    value={param.default ?? ''}
+                    onChange={(e) =>
+                      setParams((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, default: e.target.value } : item))
+                      )
+                    }
+                    placeholder="Default value"
+                    className="text-xs"
+                  />
+                  <Label className="flex items-center gap-1.5 text-xs whitespace-nowrap cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(param.required)}
+                      onChange={(e) =>
+                        setParams((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, required: e.target.checked } : item))
+                        )
+                      }
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    Required
+                  </Label>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Remove parameter"
+                    onClick={() => setParams((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="space-y-2">
             <Label>Target devices</Label>

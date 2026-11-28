@@ -272,7 +272,7 @@ export async function deleteScript(id: string): Promise<void> {
 
 export async function runScript(
   id: string,
-  opts?: string[] | { device_ids?: string[]; command?: string; cwd?: string }
+  opts?: string[] | { device_ids?: string[]; command?: string; cwd?: string; params?: Record<string, string> }
 ): Promise<ScriptRunResult[]> {
   const body = Array.isArray(opts) ? { device_ids: opts } : opts
   const data = await request<{ results: ScriptRunResult[] }>(`/api/scripts/${encodeURIComponent(id)}/run`, {
