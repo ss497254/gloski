@@ -119,7 +119,7 @@ func TestRecordThrottlesEachMetricIndependently(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A metric that first appears inside the interval must still be written.
-	written, err := store.Record(ctx, "dev", now.Add(time.Minute), []Sample{
+	written, err := store.Record(ctx, "dev", now.Add(SampleInterval/2), []Sample{
 		{Metric: MetricCPU, Value: 2},
 		{Metric: MetricMemory, Value: 50},
 		{Metric: MetricSwap, Value: 10},
@@ -142,11 +142,13 @@ func TestHistoryIsChronologicalAndFiltered(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	seed(t, store, "dev", MetricCPU, now.Add(-3*time.Hour), 10)
-	seed(t, store, "dev", MetricCPU, now.Add(-1*time.Hour), 30)
-	seed(t, store, "dev", MetricLoad, now.Add(-2*time.Hour), 2)
-	seed(t, store, "other", MetricCPU, now.Add(-1*time.Hour), 99)
+	seed(t, store, "dev", MetricCPU, now.Add(-2*time.Hour), 5) // outside 1h cap
+	seed(t, store, "dev", MetricCPU, now.Add(-45*time.Minute), 10)
+	seed(t, store, "dev", MetricCPU, now.Add(-15*time.Minute), 30)
+	seed(t, store, "dev", MetricLoad, now.Add(-30*time.Minute), 2)
+	seed(t, store, "other", MetricCPU, now.Add(-15*time.Minute), 99)
 
+	// Ranges larger than MaxRetention are capped to 1h.
 	got, err := store.History(ctx, "dev", MetricCPU, 6*time.Hour, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -161,13 +163,30 @@ func TestHistoryIsChronologicalAndFiltered(t *testing.T) {
 		t.Fatal("history is not chronological")
 	}
 
-	all, err := store.History(ctx, "dev", "", 6*time.Hour, 100)
+	all, err := store.History(ctx, "dev", "", time.Hour, 100)
 	if err != nil || len(all) != 3 {
 		t.Fatalf("all metrics = %d rows, %v; want 3", len(all), err)
 	}
-	recent, err := store.History(ctx, "dev", MetricCPU, 2*time.Hour, 100)
+	recent, err := store.History(ctx, "dev", MetricCPU, 30*time.Minute, 100)
 	if err != nil || len(recent) != 1 {
 		t.Fatalf("narrow range = %d rows, %v; want 1", len(recent), err)
+	}
+}
+
+func TestRecordPrunesSamplesOlderThanMaxRetention(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seed(t, store, "dev", MetricCPU, now.Add(-90*time.Minute), 1)
+	seed(t, store, "other", MetricCPU, now.Add(-90*time.Minute), 2)
+
+	written, err := store.Record(ctx, "dev", now, []Sample{{Metric: MetricCPU, Value: 42}})
+	if err != nil || !written {
+		t.Fatalf("Record() = %v, %v; want true", written, err)
+	}
+	// Expired row for "dev" is pruned immediately; "other" stays until its own write or Thin.
+	if got := count(t, store); got != 2 {
+		t.Fatalf("rows after Record prune = %d, want 2", got)
 	}
 }
 
@@ -191,25 +210,21 @@ func TestHistoryReturnsNewestWhenTruncated(t *testing.T) {
 	}
 }
 
-func TestThinKeepsRecentFullAndOnePerOldDay(t *testing.T) {
+func TestThinDeletesOlderThanMaxRetention(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	// Recent samples stay at full resolution.
-	for i := 0; i < 3; i++ {
-		seed(t, store, "dev", MetricCPU, now.Add(-time.Duration(i)*time.Hour), float64(i))
-	}
-	// Older samples collapse to the earliest of each day.
-	seed(t, store, "dev", MetricCPU, now.AddDate(0, 0, -10).Add(3*time.Hour), 1)
-	seed(t, store, "dev", MetricCPU, now.AddDate(0, 0, -10).Add(2*time.Hour), 2)
-	seed(t, store, "dev", MetricCPU, now.AddDate(0, 0, -10).Add(time.Hour), 3)
-	seed(t, store, "dev", MetricLoad, now.AddDate(0, 0, -20).Add(5*time.Hour), 4)
-	// Past the cap: gone.
-	seed(t, store, "dev", MetricCPU, now.AddDate(0, 0, -400), 5)
+	// Samples inside the 1-hour retention window stay.
+	seed(t, store, "dev", MetricCPU, now.Add(-10*time.Minute), 1)
+	seed(t, store, "dev", MetricCPU, now.Add(-50*time.Minute), 2)
+	// Samples older than 1 hour are deleted.
+	seed(t, store, "dev", MetricCPU, now.Add(-70*time.Minute), 3)
+	seed(t, store, "dev", MetricLoad, now.Add(-3*time.Hour), 4)
+	seed(t, store, "other", MetricCPU, now.AddDate(0, 0, -1), 5)
 
-	if got := count(t, store); got != 8 {
-		t.Fatalf("seeded rows = %d, want 8", got)
+	if got := count(t, store); got != 5 {
+		t.Fatalf("seeded rows = %d, want 5", got)
 	}
 	removed, err := store.Thin(ctx, now)
 	if err != nil {
@@ -218,16 +233,19 @@ func TestThinKeepsRecentFullAndOnePerOldDay(t *testing.T) {
 	if removed != 3 {
 		t.Fatalf("thinned rows = %d, want 3", removed)
 	}
-	if got := count(t, store); got != 5 {
-		t.Fatalf("rows after thinning = %d, want 5", got)
+	if got := count(t, store); got != 2 {
+		t.Fatalf("rows after thinning = %d, want 2", got)
 	}
 
-	got, err := store.History(ctx, "dev", MetricCPU, 365*24*time.Hour, 100)
+	got, err := store.History(ctx, "dev", MetricCPU, time.Hour, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(got) != 2 {
+		t.Fatalf("history length = %d, want 2", len(got))
+	}
 	for _, sample := range got {
-		if sample.TS.Before(now.AddDate(0, 0, -365)) {
+		if sample.TS.Before(now.Add(-MaxRetention)) {
 			t.Fatalf("expired sample survived: %v", sample.TS)
 		}
 	}

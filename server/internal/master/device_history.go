@@ -9,7 +9,7 @@ import (
 	"github.com/ss497254/gloski/internal/metrics"
 )
 
-const defaultHistoryRange = 24 * time.Hour
+const defaultHistoryRange = metrics.MaxRetention
 
 // handleDeviceHistory returns metric samples recorded by the master from this
 // device's heartbeats. It is a master-owned read; no agent call is involved.
@@ -27,6 +27,9 @@ func (d *deviceHandlers) handleDeviceHistory(w http.ResponseWriter, r *http.Requ
 		if err != nil || parsed <= 0 || parsed > 365*24*time.Hour {
 			httpapi.BadRequest(w, "invalid range")
 			return
+		}
+		if parsed > metrics.MaxRetention {
+			parsed = metrics.MaxRetention
 		}
 		within = parsed
 	}

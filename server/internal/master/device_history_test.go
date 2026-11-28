@@ -63,6 +63,23 @@ func TestDeviceHistory(t *testing.T) {
 		t.Fatalf("unexpected metadata: %+v", envelope.Data)
 	}
 
+	// Ranges above 1h are clamped to the 1h max retention window.
+	clamped := send("/api/devices/" + registered.DeviceID + "/history?metric=cpu&range=24h")
+	if clamped.Code != http.StatusOK {
+		t.Fatalf("clamped history status = %d, body = %s", clamped.Code, clamped.Body.String())
+	}
+	var clampedEnv struct {
+		Data struct {
+			Range string `json:"range"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(clamped.Body).Decode(&clampedEnv); err != nil {
+		t.Fatal(err)
+	}
+	if clampedEnv.Data.Range != "1h0m0s" {
+		t.Fatalf("clamped range = %q, want 1h0m0s", clampedEnv.Data.Range)
+	}
+
 	if got := send("/api/devices/" + registered.DeviceID + "/history?range=nope").Code; got != http.StatusBadRequest {
 		t.Fatalf("bad range status = %d, want 400", got)
 	}

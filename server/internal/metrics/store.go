@@ -1,6 +1,6 @@
-// Package metrics stores a small, bounded history of device metrics on the
+// Package metrics stores a bounded 1-hour window of device metrics on the
 // master. Samples are written from the heartbeat path, at most once per sample
-// interval, and thinned by the daily maintenance pass.
+// interval, and expired rows are pruned on write and during maintenance.
 package metrics
 
 import (
@@ -13,17 +13,17 @@ import (
 )
 
 const (
-	// SampleInterval is the shortest gap between two samples of one device.
-	// Heartbeats are much more frequent; only one in every few is persisted.
-	SampleInterval = 5 * time.Minute
+	// SampleInterval is the shortest gap between two persisted samples of one
+	// device. Heartbeats may arrive every 2s during live viewing; only one in
+	// every few is persisted.
+	SampleInterval = 10 * time.Second
 
-	// FullDays is how long samples stay at full resolution. Older samples are
-	// reduced to one per day, up to MaxDays.
-	FullDays = 7
-	MaxDays  = 365
+	// MaxRetention is the longest window of metric history kept by the master.
+	// Samples older than this are deleted on write and during maintenance.
+	MaxRetention = time.Hour
 
-	defaultRange = 24 * time.Hour
-	defaultLimit = 2000
+	defaultRange = MaxRetention
+	defaultLimit = 10000
 
 	// MaxHistoryLimit is the largest number of samples a history query may
 	// request. The HTTP handler rejects anything above it.
@@ -44,8 +44,8 @@ type Store struct {
 
 	// mu makes the check-then-insert atomic across overlapping heartbeat
 	// handlers, for example when an agent reconnects while its old stream is
-	// still winding down. Volume is tiny: one write per metric per five
-	// minutes, so one lock for the whole store is enough.
+	// still winding down. Volume is small: at most one write per metric per
+	// SampleInterval (10 seconds), so one lock for the whole store is enough.
 	mu sync.Mutex
 }
 
@@ -132,6 +132,9 @@ func (s *Store) Record(ctx context.Context, deviceID string, ts time.Time, sampl
 	if err := stmt.Close(); err != nil {
 		return false, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM metric_samples WHERE device_id = ? AND ts < ?`, deviceID, ts.Add(-MaxRetention)); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -139,10 +142,10 @@ func (s *Store) Record(ctx context.Context, deviceID string, ts time.Time, sampl
 }
 
 // History returns samples in chronological order, ready for a chart. An empty
-// metric returns every metric for the device. The range and count are bounded
-// so a long-lived device cannot make an unbounded query.
+// metric returns every metric for the device. The range is capped to
+// MaxRetention and the row count is bounded.
 func (s *Store) History(ctx context.Context, deviceID, metric string, within time.Duration, limit int) ([]Sample, error) {
-	if within <= 0 {
+	if within <= 0 || within > MaxRetention {
 		within = defaultRange
 	}
 	if limit <= 0 || limit > MaxHistoryLimit {
@@ -186,50 +189,13 @@ func (s *Store) History(ctx context.Context, deviceID, metric string, within tim
 	return samples, nil
 }
 
-// Thin keeps full resolution for FullDays, then one sample per (device, metric,
-// day), and drops everything older than MaxDays. It is meant to be called by
-// the daily maintenance pass, not after every write.
+// Thin deletes metric samples older than MaxRetention across all devices
+// (including offline or removed ones).
 func (s *Store) Thin(ctx context.Context, now time.Time) (int64, error) {
-	now = now.UTC()
-	fullCutoff := now.Add(-FullDays * 24 * time.Hour)
-	maxCutoff := now.Add(-MaxDays * 24 * time.Hour)
-
-	tx, err := s.db.BeginTx(ctx, nil)
+	cutoff := now.UTC().Add(-MaxRetention)
+	expired, err := s.db.ExecContext(ctx, `DELETE FROM metric_samples WHERE ts < ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-
-	// Keep the earliest sample of each old day. Comparing the stored day key,
-	// rather than calling SQLite's date(), keeps this independent of how the
-	// driver formats time.Time.
-	thinned, err := tx.ExecContext(ctx, `
-		DELETE FROM metric_samples
-		WHERE ts < ? AND EXISTS (
-			SELECT 1 FROM metric_samples AS keep
-			WHERE keep.device_id = metric_samples.device_id
-			  AND keep.metric = metric_samples.metric
-			  AND keep.day = metric_samples.day
-			  AND keep.ts < metric_samples.ts
-		)`, fullCutoff)
-	if err != nil {
-		return 0, err
-	}
-	count, err := thinned.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-
-	expired, err := tx.ExecContext(ctx, `DELETE FROM metric_samples WHERE ts < ?`, maxCutoff)
-	if err != nil {
-		return 0, err
-	}
-	expiredCount, err := expired.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return count + expiredCount, nil
+	return expired.RowsAffected()
 }

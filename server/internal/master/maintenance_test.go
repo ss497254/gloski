@@ -76,10 +76,10 @@ func TestPruneJobsThinsMetricSamples(t *testing.T) {
 	}
 
 	for i := 0; i < 3; i++ {
-		insert(now.Add(-time.Duration(i) * time.Hour))
+		insert(now.Add(-time.Duration(i*15) * time.Minute))
 	}
 	for i := 0; i < 3; i++ {
-		insert(now.AddDate(0, 0, -10).Add(-time.Duration(i) * time.Hour))
+		insert(now.Add(-time.Duration(i+2) * time.Hour))
 	}
 	insert(now.AddDate(0, 0, -400))
 	if got := count(); got != 7 {
@@ -90,8 +90,8 @@ func TestPruneJobsThinsMetricSamples(t *testing.T) {
 	if _, err := tower.maintenanceState(); err != nil {
 		t.Fatalf("maintenance after thinning failed: %v", err)
 	}
-	// Three recent samples, one for the old day, none expired.
-	if got := count(); got != 4 {
-		t.Fatalf("samples after prune = %d, want 4", got)
+	// Three samples within the 1-hour retention window remain; all older rows are deleted.
+	if got := count(); got != 3 {
+		t.Fatalf("samples after prune = %d, want 3", got)
 	}
 }
