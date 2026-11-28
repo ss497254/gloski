@@ -16,6 +16,8 @@ copy.
 | **install phase** | The named stage in an install error (`platform`, `prepare`, `binary`, `config`, `replace`, or `start`), carried in the error text. |
 | **job** | A command the master owns and one agent executes. |
 | **script** | A saved shell command on the master that runs on target devices as an on-demand task, scheduled job, or managed service. |
+| **script parameter** | A named runtime input on a script, validated on the master and passed to the shell as `GLOSKI_PARAM_<NAME>` without shell interpolation. |
+| **exclusive task** | A task script marked `exclusive` that cannot start while another non-service task runs on the same device, and blocks other tasks until it finishes. |
 | **managed service** | A long-running script whose desired state (`running` or `stopped`) and restart policy are reconciled by the master. |
 | **detached service** | A managed service launched in its own session (`setsid`) with file-backed output so it keeps running across `gloski-agent` restarts and upgrades. |
 | **disconnect policy** | Per-device setting (`keep_running` or `stop_after_grace`, overridable per service) controlling whether services stop when the agent loses its master stream. |

@@ -38,6 +38,9 @@ The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 | 12 | `agent_jobs`, `agent_job_logs` (including `last_seq`, `log_bytes`, `log_truncated` and backfill) |
 | 13 | Drop legacy standalone tables (`downloads`, `download_share_links`, `jobs`, `pinned_folders`) |
 | 14 | `scripts`, `script_targets`, device disconnect/offline columns, and `agent_jobs` script/PID/detached columns |
+| 15 | `script_targets.command_override`, `cwd_override`, and `agent_job_logs.start_offset`, `end_offset` (+ backfill) |
+| 16 | `tower_settings` |
+| 17 | `scripts.timeout_sec`, `confirm_before_run`, `exclusive`, `params_json` |
 
 ## Tables in use
 
@@ -170,6 +173,7 @@ and their per-device target state:
   `stop_command`, `schedule` (duration or 5-field cron), `enabled`,
   `restart_policy` (`never` | `on-failure` | `always`), `kill_on_agent_exit`,
   `on_disconnect` (`inherit` | `keep_running` | `stop_after_grace`),
+  `timeout_sec`, `confirm_before_run`, `exclusive`, `params_json`,
   `last_scheduled_at`, `created_at`, `updated_at`.
 - `script_targets`: `(script_id, device_id)`, `desired_state` (`running` |
   `stopped`), `status` (`idle` | `running` | `restarting` | `stopped` |

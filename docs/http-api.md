@@ -126,11 +126,11 @@ All routes are **auth**.
 | Method | Path | Body / query | Response |
 |---|---|---|---|
 | `GET` | `/api/scripts` | optional `device_id` | wrapped `{"scripts":[Script]}` |
-| `POST` | `/api/scripts` | `name`, `kind` (`task` \| `service`), `command`, `cwd`, `stop_command`, `schedule`, `enabled`, `restart_policy`, `kill_on_agent_exit`, `on_disconnect`, `device_ids` | wrapped `Script`; `400` on validation error |
+| `POST` | `/api/scripts` | `name`, `kind` (`task` \| `service`), `command`, `cwd`, `stop_command`, `schedule`, `enabled`, `restart_policy`, `kill_on_agent_exit`, `on_disconnect`, `timeout_sec`, `confirm_before_run`, `exclusive`, `params`, `device_ids` | wrapped `Script`; `400` on validation error |
 | `GET` | `/api/scripts/{id}` | — | wrapped `Script`; `404` when missing |
 | `PATCH` | `/api/scripts/{id}` | same fields as `POST` | wrapped `Script` (syncs `targets` while keeping existing desired state) |
 | `DELETE` | `/api/scripts/{id}` | — | wrapped `null`; cancels any active jobs on connected targets |
-| `POST` | `/api/scripts/{id}/run` | optional `device_ids`, `command`, `cwd` | wrapped `{"results":[RunResult]}` (one per target; offline devices return `status: "offline"` immediately) |
+| `POST` | `/api/scripts/{id}/run` | optional `device_ids`, `command`, `cwd`, `params` | wrapped `{"results":[RunResult]}` (one per target; offline or exclusive-blocked devices return `offline` / `skipped`) |
 | `PATCH` | `/api/scripts/{id}/targets/{deviceId}` | `command_override`, `cwd_override` | wrapped `Target`; sets per-device command/cwd overrides |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/start` | — | wrapped `Target`; `502` with offline reason when device is offline |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/stop` | — | wrapped `Target` |
