@@ -232,7 +232,7 @@ func (i *Installer) uninstall(ctx context.Context, target Target, stopOnly bool,
 
 func (i *Installer) upload(ctx context.Context, target Target, binary []byte) error {
 	destination := path.Join(target.RemoteBase, "gloski-agent.upload")
-	command := fmt.Sprintf("mkdir -p %s && cat > %s", quote(target.RemoteBase), quote(destination))
+	command := fmt.Sprintf("mkdir -p %s && { cat > %s || { rm -f %s; exit 1; }; }", quote(target.RemoteBase), quote(destination), quote(destination))
 	if _, err := i.runCommand(ctx, target, command, bytes.NewReader(binary)); err != nil {
 		return fmt.Errorf("failed to copy agent binary: %w", err)
 	}

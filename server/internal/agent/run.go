@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -71,23 +73,42 @@ func Run(cfg *config.Config, version string) error {
 	ctx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 
+	serviceDir := defaultServiceDir
+	legacyServiceDir := ""
+	if dataDir := strings.TrimSpace(cfg.DataDir); dataDir != "" {
+		serviceDir = filepath.Join(dataDir, "services")
+		if serviceDir != defaultServiceDir {
+			legacyServiceDir = defaultServiceDir
+		}
+	}
+
 	worker := &Runtime{
-		cfg:        cfg,
-		version:    version,
-		name:       name,
-		machineID:  machineID(),
-		buildHash:  buildHash(),
-		stats:      system.NewService(statsStore, nil),
-		files:      files.NewService(cfg),
-		shutdown:   shutdown,
-		jobs:       make(map[string]*job),
-		terms:      make(map[string]*PTYSession),
-		serviceDir: defaultServiceDir,
+		cfg:              cfg,
+		version:          version,
+		name:             name,
+		machineID:        machineID(),
+		buildHash:        buildHash(),
+		stats:            system.NewService(statsStore, nil),
+		files:            files.NewService(cfg),
+		shutdown:         shutdown,
+		jobs:             make(map[string]*job),
+		terms:            make(map[string]*PTYSession),
+		serviceDir:       serviceDir,
+		legacyServiceDir: legacyServiceDir,
 	}
 	worker.scanDetachedJobs()
 	// Non-detached jobs outlive connections but not the agent process; detached
-	// services survive agent exits and upgrades.
-	defer worker.stopJobs()
+	// services survive agent exits and upgrades unless the agent is uninstalled.
+	defer func() {
+		if worker.uninstall.Load() {
+			worker.stopAllJobs()
+			worker.removeAllServiceDirs()
+			logger.CloseOutputFile()
+			removeInstall()
+			return
+		}
+		worker.stopJobs()
+	}()
 
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -142,11 +163,13 @@ type Runtime struct {
 	jobs               map[string]*job
 	terms              map[string]*PTYSession
 	serviceDir         string
+	legacyServiceDir   string
 	deviceOnDisconnect string
 	deviceGraceSec     int
 	disconnectTimer    *time.Timer
 	disconnectGen      uint64
 	statsRateCh        chan int
+	uninstall          atomic.Bool
 }
 
 func (w *Runtime) connectOnce(ctx context.Context) error {
@@ -399,7 +422,7 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		// Cancel rather than exit so running jobs and terminals are cleaned up.
 		logger.Info("Master requested agent shutdown (uninstall=%v)", payload.Shutdown.GetUninstall())
 		if payload.Shutdown.GetUninstall() {
-			removeInstall()
+			w.uninstall.Store(true)
 		}
 		w.shutdown()
 	}

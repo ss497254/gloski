@@ -57,12 +57,21 @@ type job struct {
 	disconnectGraceSec int
 	logPath            string
 	metaPath           string
+	serviceRoot        string
 	sentOffset         int64
+	tailStop           chan struct{}
+	tailStopOnce       sync.Once
 
 	finished   bool
 	exitCode   int32
 	errMsg     string
 	resultSent bool
+}
+
+func (j *job) stopTailing() {
+	if j.tailStop != nil {
+		j.tailStopOnce.Do(func() { close(j.tailStop) })
+	}
 }
 
 // startJob runs a command. The job is registered before this returns so a
@@ -282,8 +291,11 @@ func (w *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
 		if !ok {
 			logger.Info("Master no longer tracks job %s; dropping it", id)
 			if j.detached {
-				go w.cancelDetachedJob(j)
-				w.removeServiceDir(id)
+				j.stopTailing()
+				go func(jobCopy *job, jobID string) {
+					w.cancelDetachedJob(jobCopy)
+					w.removeServiceDir(jobID)
+				}(j, id)
 			} else {
 				j.cancel()
 			}
@@ -375,6 +387,55 @@ func (w *Runtime) stopJobs() {
 		case <-deadline:
 			return
 		}
+	}
+}
+
+// stopAllJobs stops both non-detached and detached jobs (used on uninstall).
+func (w *Runtime) stopAllJobs() {
+	w.mu.Lock()
+	var normal []*job
+	var detached []*job
+	for _, j := range w.jobs {
+		if j.detached {
+			detached = append(detached, j)
+		} else {
+			normal = append(normal, j)
+		}
+	}
+	w.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, j := range normal {
+		j.cancel()
+		wg.Add(1)
+		go func(jb *job) {
+			defer wg.Done()
+			<-jb.done
+		}(j)
+	}
+	for _, j := range detached {
+		j.mu.Lock()
+		finished := j.finished
+		j.mu.Unlock()
+		j.stopTailing()
+		if finished {
+			continue
+		}
+		wg.Add(1)
+		go func(jb *job) {
+			defer wg.Done()
+			w.cancelDetachedJob(jb)
+		}(j)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(stopCommandTimeout + jobStopGrace + time.Second):
 	}
 }
 

@@ -48,10 +48,10 @@ start_agent() {
     return 0
   fi
   # Keep one previous log so the file cannot grow without limit.
-  if [ -f "$DIR/agent.log" ] && [ "$(wc -c < "$DIR/agent.log")" -gt 5000000 ]; then
-    mv "$DIR/agent.log" "$DIR/agent.log.1"
+  if [ -f "$DIR/agent.log" ] && [ "$(wc -c < "$DIR/agent.log")" -gt 1048576 ]; then
+    mv -f "$DIR/agent.log" "$DIR/agent.log.1"
   fi
-  GLOSKI_AGENT_INSTALL_DIR="$DIR" GLOSKI_DATA_DIR="$DIR/data" \
+  GLOSKI_AGENT_INSTALL_DIR="$DIR" GLOSKI_DATA_DIR="$DIR/data" GLOSKI_LOG_FILE="$DIR/agent.log" \
     nohup "$BIN" -c "$DIR/agent.json" >> "$DIR/agent.log" 2>&1 < /dev/null &
   PID=$!
   echo "$PID" > "$DIR/agent.pid"
@@ -102,7 +102,7 @@ rollback() {
     elif [ "$HAD_SHA" = no ]; then
       rm -f "$BIN.sha256" 2>/dev/null || true
     fi
-    rm -f "$DIR/agent.json.new" 2>/dev/null || true
+    rm -f "$DIR/agent.json.new" "$DIR/gloski-agent.upload" 2>/dev/null || true
     if [ "$restored" = yes ] && [ "$WAS_RUNNING" = yes ]; then
       if start_agent; then
         echo "replace: install failed; restored and restarted the previous agent" >&2
@@ -229,7 +229,7 @@ if [ "$CHANGED" = 1 ]; then
   fi
   mv "$DIR/agent.json.new" "$DIR/agent.json"
 else
-  rm -f "$DIR/agent.json.new"
+  rm -f "$DIR/agent.json.new" "$BIN.upload"
 fi
 
 PHASE=start

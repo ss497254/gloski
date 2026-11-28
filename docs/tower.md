@@ -54,7 +54,7 @@ build for the device's CPU (`amd64`, `arm64` or 32-bit `arm`, all embedded in
 the master), preserves existing operator settings while updating master-owned
 fields, verifies size and SHA-256, stages and swaps the binary atomically with
 rollback on failure, and starts it if it is not running. Everything lives in
-`/tmp/gloski`: the binary, `agent.json`, `agent.log` (rolled over at 5 MB) and
+`/tmp/gloski`: the binary, `agent.json`, `agent.log` (rolled over at 1 MB) and
 `agent.pid`.
 
 From then on a loop in the master looks at every deployed device every 15

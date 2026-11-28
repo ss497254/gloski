@@ -20,7 +20,7 @@ import (
 
 const (
 	defaultServiceDir    = "/tmp/gloski-services"
-	maxDetachedLogBytes  = 20 << 20 // cap per-service /tmp log before rotating
+	maxDetachedLogBytes  = 10 << 20 // cap per-service log before rotating
 	tailPollInterval     = 150 * time.Millisecond
 	adoptedPollInterval  = 500 * time.Millisecond
 	stopCommandTimeout   = 10 * time.Second
@@ -56,7 +56,28 @@ func (w *Runtime) removeServiceDir(id string) {
 	if id == "" {
 		return
 	}
-	_ = os.RemoveAll(w.serviceDirFor(id))
+	root := w.servicesRoot()
+	_ = os.RemoveAll(filepath.Join(root, id))
+	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
+		_ = os.RemoveAll(filepath.Join(w.legacyServiceDir, id))
+	}
+	w.pruneEmptyServiceRoots()
+}
+
+func (w *Runtime) removeAllServiceDirs() {
+	root := w.servicesRoot()
+	_ = os.RemoveAll(root)
+	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
+		_ = os.RemoveAll(w.legacyServiceDir)
+	}
+}
+
+func (w *Runtime) pruneEmptyServiceRoots() {
+	root := w.servicesRoot()
+	_ = os.Remove(root)
+	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
+		_ = os.Remove(w.legacyServiceDir)
+	}
 }
 
 func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
@@ -101,6 +122,7 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 
 	pid := cmd.Process.Pid
 	startTime, _ := processStartTime(pid)
+	tailStop := make(chan struct{})
 	j := &job{
 		id:                 id,
 		cancel:             func() {},
@@ -114,6 +136,8 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 		disconnectGraceSec: int(request.GetDisconnectGraceSec()),
 		logPath:            logPath,
 		metaPath:           metaPath,
+		serviceRoot:        w.servicesRoot(),
+		tailStop:           tailStop,
 	}
 
 	w.mu.Lock()
@@ -135,7 +159,6 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 		},
 	})
 
-	tailStop := make(chan struct{})
 	tailDone := make(chan struct{})
 	go func() {
 		defer close(tailDone)
@@ -144,7 +167,7 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 
 	go func() {
 		err := cmd.Wait()
-		close(tailStop)
+		j.stopTailing()
 		<-tailDone
 		close(j.done)
 
@@ -242,7 +265,7 @@ func (w *Runtime) drainDetachedLog(j *job) {
 			j.mu.Lock()
 			j.sentOffset = 0
 			j.mu.Unlock()
-			w.appendDetachedChunk(j, []byte("\n[gloski: device log rotated after 20 MB]\n"), 0, true)
+			w.appendDetachedChunk(j, []byte("\n[gloski: device log rotated after 10 MB]\n"), 0, true)
 		}
 	}
 }
@@ -309,35 +332,60 @@ func writeMetaJSON(path string, meta detachedMeta) {
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0644); err == nil {
-		_ = os.Rename(tmp, path)
+		if renameErr := os.Rename(tmp, path); renameErr != nil {
+			_ = os.Remove(tmp)
+		}
+	} else {
+		_ = os.Remove(tmp)
 	}
 }
 
 // scanDetachedJobs adopts detached services that survived an earlier agent
-// process, or reports ones that exited while the agent was down.
+// process, or reports ones that exited while the agent was down. It also
+// sweeps corrupt/incomplete service directories and legacy /tmp/gloski-services.
 func (w *Runtime) scanDetachedJobs() {
-	entries, err := os.ReadDir(w.servicesRoot())
+	root := w.servicesRoot()
+	w.scanServiceRoot(root)
+	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
+		w.scanServiceRoot(w.legacyServiceDir)
+	}
+	w.pruneEmptyServiceRoots()
+}
+
+func (w *Runtime) scanServiceRoot(root string) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
+		id := entry.Name()
+		dir := filepath.Join(root, id)
 		if !entry.IsDir() {
+			_ = os.Remove(dir)
 			continue
 		}
-		id := entry.Name()
-		dir := w.serviceDirFor(id)
 		metaPath := filepath.Join(dir, "meta.json")
+		_ = os.Remove(metaPath + ".tmp")
 		raw, err := os.ReadFile(metaPath)
 		if err != nil {
+			_ = os.RemoveAll(dir)
 			continue
 		}
 		var meta detachedMeta
 		if err := json.Unmarshal(raw, &meta); err != nil || meta.ID == "" {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		w.mu.Lock()
+		_, dup := w.jobs[meta.ID]
+		w.mu.Unlock()
+		if dup {
 			continue
 		}
 		logPath := filepath.Join(dir, "output.log")
 		alive := processAlive(meta.PID, meta.StartTime)
 
+		tailStop := make(chan struct{})
 		j := &job{
 			id:                 meta.ID,
 			cancel:             func() {},
@@ -351,9 +399,11 @@ func (w *Runtime) scanDetachedJobs() {
 			disconnectGraceSec: meta.DisconnectGraceSec,
 			logPath:            logPath,
 			metaPath:           metaPath,
+			serviceRoot:        root,
 			lastSeq:            meta.LastSeq,
 			sentSeq:            meta.LastSeq,
 			sentOffset:         meta.SentOffset,
+			tailStop:           tailStop,
 		}
 
 		w.mu.Lock()
@@ -373,7 +423,6 @@ func (w *Runtime) scanDetachedJobs() {
 		}
 
 		logger.Info("Adopted running detached service %s (pid %d)", j.id, j.pid)
-		tailStop := make(chan struct{})
 		tailDone := make(chan struct{})
 		go func() {
 			defer close(tailDone)
@@ -387,15 +436,21 @@ func (w *Runtime) monitorAdoptedProcess(j *job, tailStop chan struct{}, tailDone
 	ticker := time.NewTicker(adoptedPollInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		if processAlive(j.pid, j.startTime) {
-			continue
+	for {
+		select {
+		case <-tailStop:
+			<-tailDone
+			return
+		case <-ticker.C:
+			if processAlive(j.pid, j.startTime) {
+				continue
+			}
+			j.stopTailing()
+			<-tailDone
+			close(j.done)
+			w.finishJob(j, -1, "adopted detached service exited")
+			return
 		}
-		close(tailStop)
-		<-tailDone
-		close(j.done)
-		w.finishJob(j, -1, "adopted detached service exited")
-		return
 	}
 }
 

@@ -159,3 +159,65 @@ func TestDisconnectGraceStopsConfiguredJob(t *testing.T) {
 	}
 	t.Fatalf("service pid %d was not stopped after disconnect grace", pid)
 }
+
+func TestScanDetachedJobsSweepsGarbageAndStopAllJobsCleansUp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "services")
+	if err := os.MkdirAll(filepath.Join(dir, "broken-empty"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "broken-json"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "broken-json", "meta.json"), []byte("{not-json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stray.tmp"), []byte("junk"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	w := &Runtime{
+		cfg:        &config.Config{Mode: config.ModeAgent, Shell: "/bin/sh"},
+		jobs:       make(map[string]*job),
+		terms:      make(map[string]*PTYSession),
+		serviceDir: dir,
+	}
+	w.scanDetachedJobs()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("expected empty services dir %s to be pruned, stat err = %v", dir, err)
+	}
+
+	// Now start a detached job, stopAllJobs, and removeAllServiceDirs.
+	w.startJob("svc-clean", &agentv1.RunJob{
+		Command: "sleep 30",
+		Detach:  true,
+	})
+	var pid int
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		j := w.jobs["svc-clean"]
+		w.mu.Unlock()
+		if j != nil {
+			j.mu.Lock()
+			pid = j.pid
+			j.mu.Unlock()
+			if pid > 0 {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("service did not start")
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+
+	w.stopAllJobs()
+	w.removeAllServiceDirs()
+	if processAlive(pid, 0) {
+		t.Fatalf("detached pid %d still alive after stopAllJobs", pid)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("services dir %s still exists after removeAllServiceDirs: %v", dir, err)
+	}
+}

@@ -2,13 +2,17 @@ package agentdist
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestBuildPrefersEmbedded(t *testing.T) {
@@ -173,5 +177,66 @@ func TestInstallScriptNamesPhases(t *testing.T) {
 		if !strings.Contains(script, phase) {
 			t.Errorf("install script is missing %s", phase)
 		}
+	}
+}
+
+func TestUninstallStopsDetachedServicesAndRemovesDir(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	dir := filepath.Join(t.TempDir(), "gloski-install")
+	svcDir := filepath.Join(dir, "data", "services", "svc-1")
+	if err := os.MkdirAll(svcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_, _ = cmd.Process.Wait()
+	})
+
+	statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := strings.LastIndexByte(string(statRaw), ')')
+	fields := strings.Fields(string(statRaw[idx+2:]))
+	startTime, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	meta := fmt.Sprintf(`{"id":"svc-1","pid":%d,"start_time":%d}`, pid, startTime)
+	if err := os.WriteFile(filepath.Join(svcDir, "meta.json"), []byte(meta), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptPath := filepath.Join(t.TempDir(), "uninstall.sh")
+	if err := os.WriteFile(scriptPath, []byte(UninstallScript(dir, false)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command("sh", scriptPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("uninstall failed: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("uninstall left install directory %s behind: %v", dir, err)
+	}
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	select {
+	case <-waitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("detached pid %d was not stopped by uninstall script", pid)
 	}
 }
