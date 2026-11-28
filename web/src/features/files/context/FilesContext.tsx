@@ -1,5 +1,5 @@
 import { useDevice } from '@/shared/context'
-import { unwrap, type FileEntry } from '@/shared/api'
+import type { FileEntry } from '@/shared/api'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { getParentPath } from '../lib/file-utils'
@@ -7,6 +7,7 @@ import { useFilesStore } from '../stores/files'
 import { useFileDirectory } from '../hooks/useFileDirectory'
 import { useFileOperations } from '../hooks/useFileOperations'
 import { useFilePreview } from '../hooks/useFilePreview'
+import { usePinnedFolders } from '../hooks/usePinnedFolders'
 import {
   FilesActionsContext,
   FilesDirectoryContext,
@@ -32,9 +33,12 @@ export function FilesProvider({ children }: FilesProviderProps) {
   const setPath = useCallback((path: string) => setSearchParams({ path }), [setSearchParams])
   const { data, loading, error, loadDirectory } = useFileDirectory(device, queryPath)
   const preview = useFilePreview(device, setPath)
+  const { pinnedFolders, homeDir, pinnedError, loadPinnedFolders, addPinnedFolder, removePinnedFolder } =
+    usePinnedFolders(device)
   const {
     selectedFile,
     fileContent,
+    fileError,
     fileLoading,
     isEditing,
     editedContent,
@@ -58,7 +62,6 @@ export function FilesProvider({ children }: FilesProviderProps) {
   const sortBy = useFilesStore((s) => s.sortBy)
   const sortOrder = useFilesStore((s) => s.sortOrder)
 
-  const [homeDir, setHomeDir] = useState<string | undefined>()
   const currentPath = data?.path || queryPath
   const directoryEntries = data?.entries ?? emptyEntries
 
@@ -67,6 +70,9 @@ export function FilesProvider({ children }: FilesProviderProps) {
     currentPath,
     entries: directoryEntries,
     selectedFile,
+    pinnedFolders,
+    addPinnedFolder,
+    removePinnedFolder,
     clearPreview,
     loadDirectory,
   })
@@ -99,7 +105,6 @@ export function FilesProvider({ children }: FilesProviderProps) {
     handleSidebarUnpin,
     handleRenameEntry,
     isDialogOpen,
-    setPinnedFolders,
   } = operations
 
   const [searchQuery, setSearchQuery] = useState('')
@@ -148,20 +153,6 @@ export function FilesProvider({ children }: FilesProviderProps) {
     clearSelection()
   }, [queryPath, clearSelection])
 
-  useEffect(() => {
-    device
-      .getClient()
-      .files.pinned.list()
-      .then((result) => {
-        const response = unwrap(result)
-        setPinnedFolders(response.folders || [])
-        setHomeDir(response.home_dir)
-      })
-      .catch((err) => {
-        console.error('Failed to load pinned folders:', err)
-      })
-  }, [device, setPinnedFolders])
-
   const navigateTo = useCallback(
     (path: string) => {
       clearPreview()
@@ -206,14 +197,28 @@ export function FilesProvider({ children }: FilesProviderProps) {
       loading,
       error,
       homeDir,
+      pinnedFolders,
+      pinnedError,
     }),
-    [currentPath, queryPath, data, directoryEntries, sortedAndFilteredEntries, loading, error, homeDir]
+    [
+      currentPath,
+      queryPath,
+      data,
+      directoryEntries,
+      sortedAndFilteredEntries,
+      loading,
+      error,
+      homeDir,
+      pinnedFolders,
+      pinnedError,
+    ]
   )
 
   const previewValue = useMemo<FilesPreviewValue>(
     () => ({
       selectedFile,
       fileContent,
+      fileError,
       isEditing,
       editedContent,
       fileLoading,
@@ -229,6 +234,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
     [
       selectedFile,
       fileContent,
+      fileError,
       isEditing,
       editedContent,
       fileLoading,
@@ -302,6 +308,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSelectAll,
       handleRenameEntry,
       handleSidebarUnpin,
+      reloadPinnedFolders: loadPinnedFolders,
     }),
     [
       navigateTo,
@@ -333,6 +340,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSelectAll,
       handleRenameEntry,
       handleSidebarUnpin,
+      loadPinnedFolders,
     ]
   )
 

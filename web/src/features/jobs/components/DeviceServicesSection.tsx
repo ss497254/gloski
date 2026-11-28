@@ -1,11 +1,12 @@
+import { RunScriptDialog } from '@/shared/components'
 import { useDevice } from '@/shared/context'
 import { formatRelativeTime } from '@/shared/lib/utils'
 import {
-  listScripts,
   restartScriptTarget,
   runScript,
   startScriptTarget,
   stopScriptTarget,
+  useScriptLibrary,
   useTower,
   type Script,
 } from '@/shared/tower'
@@ -13,7 +14,7 @@ import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/ui/card'
 import { FileText, Loader2, Pencil, Play, RotateCw, ScrollText, Square } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useJobs } from '../context'
@@ -36,39 +37,13 @@ function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'd
 
 export function DeviceServicesSection() {
   const { deviceId } = useDevice()
-  const { mode, connected, subscribeTopic } = useTower()
+  const { mode } = useTower()
   const { selectJob, loadScriptIntoRunner, refresh: refreshJobs } = useJobs()
-  const [scripts, setScripts] = useState<Script[]>([])
+  const { scripts, refresh } = useScriptLibrary(deviceId, mode === 'tower')
   const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [runModalScript, setRunModalScript] = useState<Script | null>(null)
 
-  const load = useCallback(async () => {
-    if (mode !== 'tower' || !deviceId) return
-    try {
-      const list = await listScripts(deviceId)
-      setScripts(list)
-    } catch {
-      // Silently ignore when tower is unavailable.
-    }
-  }, [deviceId, mode])
-
-  useEffect(() => {
-    void load()
-    return subscribeTopic('scripts', (event) => {
-      if (event.type === 'script.updated' && event.script && deviceId) {
-        const updated = event.script
-        const target = updated.targets.find((t) => t.device_id === deviceId)
-        setScripts((prev) => {
-          if (!target) return prev.filter((s) => s.id !== updated.id)
-          const scoped: Script = { ...updated, targets: [target] }
-          const exists = prev.some((s) => s.id === updated.id)
-          if (!exists) return [...prev, scoped].sort((a, b) => a.name.localeCompare(b.name))
-          return prev.map((s) => (s.id === updated.id ? scoped : s))
-        })
-      } else if (event.type === 'script.deleted' && event.script_id) {
-        setScripts((prev) => prev.filter((s) => s.id !== event.script_id))
-      }
-    })
-  }, [load, connected, deviceId, subscribeTopic])
+  const load = useCallback(() => refresh(), [refresh])
 
   if (mode !== 'tower' || scripts.length === 0) return null
 
@@ -229,18 +204,30 @@ export function DeviceServicesSection() {
                     variant="outline"
                     size="sm"
                     disabled={busy}
-                    onClick={() =>
+                    onClick={() => {
+                      if (script.confirm_before_run || (script.params?.length ?? 0) > 0) {
+                        setRunModalScript(script)
+                        return
+                      }
                       void act(`${script.id}-run`, async () => {
                         const results = await runScript(script.id, [deviceId])
                         const first = results[0]
-                        if (!first || first.status !== 'running') {
-                          toast.error(first?.error || `Failed to run ${script.name}`)
+                        if (!first) {
+                          toast.error(`Failed to run ${script.name}`)
+                          return
+                        }
+                        if (first.status === 'skipped') {
+                          toast.warning(first.error || `Skipped ${script.name}`)
+                          return
+                        }
+                        if (first.status !== 'running') {
+                          toast.error(first.error || `Failed to run ${script.name}`)
                           return
                         }
                         if (first.job_id) selectJob(first.job_id)
                         toast.success(`Triggered ${script.name}`)
                       })
-                    }
+                    }}
                   >
                     {busy ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
@@ -255,6 +242,38 @@ export function DeviceServicesSection() {
           )
         })}
       </CardContent>
+
+      <RunScriptDialog
+        open={runModalScript !== null}
+        onOpenChange={(open) => {
+          if (!open) setRunModalScript(null)
+        }}
+        script={runModalScript}
+        deviceIds={[deviceId]}
+        targetLabel="this device"
+        onConfirm={async (params) => {
+          if (!runModalScript) return
+          const target = runModalScript
+          await act(`${target.id}-run`, async () => {
+            const results = await runScript(target.id, { device_ids: [deviceId], params })
+            const first = results[0]
+            if (!first) {
+              toast.error(`Failed to run ${target.name}`)
+              return
+            }
+            if (first.status === 'skipped') {
+              toast.warning(first.error || `Skipped ${target.name}`)
+              return
+            }
+            if (first.status !== 'running') {
+              toast.error(first.error || `Failed to run ${target.name}`)
+              return
+            }
+            if (first.job_id) selectJob(first.job_id)
+            toast.success(`Triggered ${target.name}`)
+          })
+        }}
+      />
     </Card>
   )
 }

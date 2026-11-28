@@ -2,6 +2,7 @@ import { EmptyState, FilesListSkeleton } from '@/shared/components'
 import { cn } from '@/shared/lib/utils'
 import { Button } from '@/ui/button'
 import { AlertCircle, Folder, Search } from 'lucide-react'
+import { useMemo } from 'react'
 import {
   BulkDeleteDialog,
   DeleteDialog,
@@ -24,7 +25,8 @@ import { useFilesStore } from '../stores/files'
  * Handles the layout and rendering of the files feature.
  */
 function FilesPageContent() {
-  const { currentPath, loading, error, homeDir, sortedAndFilteredEntries } = useFilesDirectory()
+  const { currentPath, loading, error, homeDir, pinnedFolders, pinnedError, sortedAndFilteredEntries } =
+    useFilesDirectory()
   const selectedFile = useSelectedFile()
   const {
     searchQuery,
@@ -49,6 +51,7 @@ function FilesPageContent() {
     handleToggleCheck,
     handleTogglePinEntry,
     handleSidebarUnpin,
+    reloadPinnedFolders,
     handleDropUpload,
     setNewFolderDialog,
     setNewFileDialog,
@@ -67,7 +70,7 @@ function FilesPageContent() {
   const sidebarOpen = useFilesStore((s) => s.sidebarOpen)
   const setSidebarOpen = useFilesStore((s) => s.setSidebarOpen)
   const isSelected = useFilesStore((s) => s.isSelected)
-  const isPinned = useFilesStore((s) => s.isPinned)
+  const pinnedPaths = useMemo(() => new Set(pinnedFolders.map((f) => f.path)), [pinnedFolders])
 
   // Keyboard navigation
   useFilesKeyboard()
@@ -78,6 +81,9 @@ function FilesPageContent() {
       <FilesSidebar
         currentPath={currentPath}
         homeDir={homeDir}
+        pinnedFolders={pinnedFolders}
+        pinnedError={pinnedError}
+        onRetryPinned={() => void reloadPinnedFolders()}
         onNavigate={navigateTo}
         onUnpin={handleSidebarUnpin}
         open={sidebarOpen}
@@ -126,7 +132,7 @@ function FilesPageContent() {
                     isChecked={isSelected(entry.path)}
                     isFocused={index === focusedIndex}
                     showCheckbox={selectedPaths.size > 0}
-                    isPinned={entry.type === 'directory' ? isPinned(entry.path) : undefined}
+                    isPinned={entry.type === 'directory' ? pinnedPaths.has(entry.path) : undefined}
                     onSelect={handleEntrySelect}
                     onNavigate={navigateTo}
                     onDownload={handleDownload}

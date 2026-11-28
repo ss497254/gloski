@@ -1,14 +1,10 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { PinnedFolder } from '@/shared/api'
 
 type ViewMode = 'list' | 'grid'
 type SortBy = 'name' | 'size' | 'modified'
 type SortOrder = 'asc' | 'desc'
 type ClipboardOperation = 'copy' | 'cut'
-
-// Re-export PinnedFolder type for components
-export type { PinnedFolder }
 
 export interface ClipboardItem {
   path: string
@@ -18,14 +14,6 @@ export interface ClipboardItem {
 }
 
 interface FilesState {
-  // Pinned folders (synced with device)
-  pinnedFolders: PinnedFolder[]
-  setPinnedFolders: (folders: PinnedFolder[]) => void
-  addPinnedFolder: (folder: PinnedFolder) => void
-  removePinnedFolder: (id: string) => void
-  isPinned: (path: string) => boolean
-  getPinnedFolderByPath: (path: string) => PinnedFolder | undefined
-
   // Selection state (not persisted)
   selectedPaths: Set<string>
   lastSelectedPath: string | null
@@ -62,33 +50,6 @@ interface FilesState {
 export const useFilesStore = create<FilesState>()(
   persist(
     (set, get) => ({
-      // Pinned folders (synced with device, not persisted locally)
-      pinnedFolders: [],
-
-      setPinnedFolders: (folders) => {
-        set({ pinnedFolders: folders })
-      },
-
-      addPinnedFolder: (folder) => {
-        set((state) => ({
-          pinnedFolders: [...state.pinnedFolders, folder],
-        }))
-      },
-
-      removePinnedFolder: (id) => {
-        set((state) => ({
-          pinnedFolders: state.pinnedFolders.filter((f) => f.id !== id),
-        }))
-      },
-
-      isPinned: (path) => {
-        return get().pinnedFolders.some((f) => f.path === path)
-      },
-
-      getPinnedFolderByPath: (path) => {
-        return get().pinnedFolders.find((f) => f.path === path)
-      },
-
       // Selection state
       selectedPaths: new Set(),
       lastSelectedPath: null,

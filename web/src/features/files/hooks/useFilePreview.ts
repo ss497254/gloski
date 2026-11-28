@@ -1,6 +1,6 @@
 import { unwrap, type FileEntry } from '@/shared/api'
 import type { DeviceClient } from '@/shared/lib/device'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { getFileType } from '../lib/file-types'
 
@@ -8,64 +8,91 @@ import { getFileType } from '../lib/file-types'
 export function useFilePreview(device: DeviceClient, navigateTo: (path: string) => void) {
   const [selectedFile, setSelectedFile] = useState<FileEntry | null>(null)
   const [fileContent, setFileContent] = useState<string | null>(null)
+  const [fileError, setFileError] = useState<string | null>(null)
   const [fileLoading, setFileLoading] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [editedContent, setEditedContent] = useState('')
   const [saving, setSaving] = useState(false)
   const requestRef = useRef(0)
   const selectedPathRef = useRef<string | null>(null)
-  const hasUnsavedChanges = isEditing && editedContent !== fileContent
+  const deviceIdRef = useRef(device.id)
+  const hasUnsavedChanges = isEditing && fileContent !== null && !fileError && editedContent !== fileContent
+
+  useEffect(() => {
+    if (deviceIdRef.current === device.id) return
+    deviceIdRef.current = device.id
+    requestRef.current++
+    selectedPathRef.current = null
+    setSelectedFile(null)
+    setFileContent(null)
+    setFileError(null)
+    setFileLoading(false)
+    setIsEditing(false)
+    setEditedContent('')
+    setSaving(false)
+  }, [device.id])
 
   const clearPreview = useCallback(() => {
     requestRef.current++
     selectedPathRef.current = null
     setSelectedFile(null)
     setFileContent(null)
+    setFileError(null)
     setFileLoading(false)
     setIsEditing(false)
+    setEditedContent('')
   }, [])
 
   const loadFileContent = useCallback(
-    async (entry: FileEntry) => {
+    async (entry: FileEntry): Promise<boolean> => {
       const request = ++requestRef.current
       setFileLoading(true)
+      setFileError(null)
       try {
         const result = unwrap(await device.getClient().files.read(entry.path))
-        if (request !== requestRef.current) return
+        if (request !== requestRef.current || deviceIdRef.current !== device.id) return false
         setFileContent(result.content)
         setEditedContent(result.content)
+        setFileError(null)
+        return true
       } catch (err) {
-        if (request === requestRef.current) {
-          setFileContent(`Error loading file: ${err instanceof Error ? err.message : 'Unknown error'}`)
+        if (request === requestRef.current && deviceIdRef.current === device.id) {
+          setFileContent(null)
+          setEditedContent('')
+          setIsEditing(false)
+          setFileError(err instanceof Error ? err.message : 'Failed to load file')
         }
+        return false
       } finally {
-        if (request === requestRef.current) setFileLoading(false)
+        if (request === requestRef.current && deviceIdRef.current === device.id) setFileLoading(false)
       }
     },
     [device]
   )
 
   const handleEntrySelect = useCallback(
-    async (entry: FileEntry) => {
+    async (entry: FileEntry): Promise<boolean> => {
       if (entry.type === 'directory') {
         clearPreview()
         navigateTo(entry.path)
-        return
+        return false
       }
 
       requestRef.current++
       selectedPathRef.current = entry.path
       setSelectedFile(entry)
       setFileContent(null)
+      setFileError(null)
       setEditedContent('')
       setIsEditing(false)
 
       const fileType = getFileType(entry.name)
       if (fileType === 'code' || fileType === 'text') {
-        await loadFileContent(entry)
+        return await loadFileContent(entry)
       } else {
         requestRef.current++
         setFileLoading(false)
+        return true
       }
     },
     [clearPreview, loadFileContent, navigateTo]
@@ -73,8 +100,9 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
 
   const handleEdit = useCallback(
     async (entry: FileEntry) => {
-      await handleEntrySelect(entry)
+      const loaded = await handleEntrySelect(entry)
       if (
+        loaded &&
         entry.type === 'file' &&
         selectedPathRef.current === entry.path &&
         (getFileType(entry.name) === 'code' || getFileType(entry.name) === 'text')
@@ -86,19 +114,21 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
   )
 
   const handleSave = useCallback(async () => {
-    if (!selectedFile) return
+    if (deviceIdRef.current !== device.id || !selectedFile || fileContent === null || fileError) return
     setSaving(true)
     try {
       unwrap(await device.getClient().files.write(selectedFile.path, editedContent))
+      if (deviceIdRef.current !== device.id) return
       setFileContent(editedContent)
       setIsEditing(false)
       toast.success('File saved successfully')
     } catch (err) {
+      if (deviceIdRef.current !== device.id) return
       toast.error(err instanceof Error ? err.message : 'Failed to save file')
     } finally {
-      setSaving(false)
+      if (deviceIdRef.current === device.id) setSaving(false)
     }
-  }, [device, editedContent, selectedFile])
+  }, [device, editedContent, fileContent, fileError, selectedFile])
 
   const closePreview = useCallback(() => {
     if (hasUnsavedChanges && !window.confirm('You have unsaved changes. Are you sure you want to close?')) return
@@ -107,24 +137,31 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
 
   const cancelEdit = useCallback(() => {
     setIsEditing(false)
-    setEditedContent(fileContent || '')
+    setEditedContent(fileContent ?? '')
   }, [fileContent])
 
-  const startEdit = useCallback(() => setIsEditing(true), [])
+  const startEdit = useCallback(() => {
+    if (deviceIdRef.current !== device.id) return
+    if (fileContent === null || fileError) return
+    setIsEditing(true)
+  }, [device.id, fileContent, fileError])
+
+  const deviceIsCurrent = deviceIdRef.current === device.id
 
   return {
-    selectedFile,
+    selectedFile: deviceIsCurrent ? selectedFile : null,
     setSelectedFile,
-    fileContent,
+    fileContent: deviceIsCurrent ? fileContent : null,
     setFileContent,
-    fileLoading,
+    fileError: deviceIsCurrent ? fileError : null,
+    fileLoading: deviceIsCurrent && fileLoading,
     setFileLoading,
-    isEditing,
+    isEditing: deviceIsCurrent && isEditing,
     setIsEditing,
-    editedContent,
+    editedContent: deviceIsCurrent ? editedContent : '',
     setEditedContent,
-    saving,
-    hasUnsavedChanges,
+    saving: deviceIsCurrent && saving,
+    hasUnsavedChanges: deviceIsCurrent && hasUnsavedChanges,
     clearPreview,
     handleEntrySelect,
     handleEdit,

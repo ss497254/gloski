@@ -69,6 +69,17 @@ function requestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
+/** Error carrying the HTTP status so callers can tell "not a master" from "master down". */
+export class TowerRequestError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'TowerRequestError'
+    this.status = status
+  }
+}
+
 /**
  * Every dashboard API call goes through here. The request id is sent to the
  * master and returned in its response header, so the browser console and the
@@ -95,7 +106,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const elapsed = `${Math.round(performance.now() - started)}ms`
 
   if (!response.ok || !payload?.success) {
-    const error = new Error(payload?.error || `Tower request failed (${response.status})`)
+    const error = new TowerRequestError(payload?.error || `Tower request failed (${response.status})`, response.status)
     console.warn(`[gloski] <- ${id} ${method} ${path} ${response.status} ${elapsed}`, describe(payload))
     throw error
   }
@@ -103,15 +114,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload.data
 }
 
-/** Detect whether this origin is a control tower. Returns null when it is not. */
-export async function detectTower(): Promise<TowerInfo | null> {
+/** What this origin is: a master, a non-master, or a master we could not reach. */
+export type TowerDetection =
+  | { status: 'master'; info: TowerInfo }
+  | { status: 'standalone' }
+  | { status: 'unreachable'; error: string }
+
+/**
+ * Detect whether this origin is a control tower. A 404 means this origin does
+ * not expose the master API; other failures may be temporary, so callers retry.
+ */
+export async function detectTower(): Promise<TowerDetection> {
   try {
     // Go through request() so detection has a request id in both logs too.
-    // A non-master origin fails the request and is treated as "not a tower".
     const info = await request<TowerInfo>('/api/tower/info')
-    return info.mode === 'master' ? info : null
-  } catch {
-    return null
+    if (!info || typeof info !== 'object' || info.mode !== 'master') {
+      return { status: 'unreachable', error: 'Invalid tower info response' }
+    }
+    return { status: 'master', info }
+  } catch (err) {
+    if (err instanceof TowerRequestError && err.status === 404) {
+      return { status: 'standalone' }
+    }
+    return { status: 'unreachable', error: err instanceof Error ? err.message : 'Master unreachable' }
   }
 }
 

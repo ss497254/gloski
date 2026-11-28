@@ -10,18 +10,13 @@ import { useDeviceStats } from '../hooks/useDeviceStats'
 
 export function DevicePage() {
   const { deviceId } = useParams<{ deviceId: string }>()
-  const { mode, devices } = useTower()
+  const { devices } = useTower()
   const device = devices.find((item) => item.id === deviceId)
-  const live = useDeviceStats(device?.id, mode === 'tower' && device?.status === 'online')
-  const history = useDeviceHistory(device?.id, mode === 'tower')
+  const live = useDeviceStats(device?.id, device?.status === 'online')
+  const history = useDeviceHistory(device?.id)
 
-  if (mode === 'standalone' || !device) {
-    return (
-      <div className="p-6 text-sm text-muted-foreground">
-        {mode === 'standalone' ? 'Not connected to a control tower.' : 'Device not found.'}
-      </div>
-    )
-  }
+  // DeviceProvider already renders the not-found and connecting states.
+  if (!device) return null
 
   const managedDevice: FleetDevice = device
   const online = managedDevice.status === 'online'
@@ -49,7 +44,8 @@ export function DevicePage() {
           stats={live.stats ?? managedDevice.stats ?? null}
           liveSamples={live.liveSamples}
           connected={live.connected}
-          history={history}
+          history={history.samples}
+          historyError={history.error}
         />
       </div>
     </div>

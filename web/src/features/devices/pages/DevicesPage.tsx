@@ -1,6 +1,13 @@
 import { devicePath } from '@/app/navigation'
-import { PageLayout } from '@/layouts'
-import { DeployDeviceDialog, EmptyState, SearchInput, StatusBadge, StatusDot, UsageBar } from '@/shared/components'
+import {
+  DeployDeviceDialog,
+  EmptyState,
+  PageLayout,
+  SearchInput,
+  StatusBadge,
+  StatusDot,
+  UsageBar,
+} from '@/shared/components'
 import { cn, formatBytes, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
 import { useTower } from '@/shared/tower'
 import type { FleetDevice } from '@/shared/tower/types'

@@ -43,15 +43,20 @@ export function TowerProvider({ children }: { children: ReactNode }) {
   const [devices, setDevices] = useState<FleetDevice[]>([])
   const [connected, setConnected] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const modeRef = useRef<TowerMode>('loading')
   const socketRef = useRef<FleetSocket | null>(null)
   const topicListenersRef = useRef<Map<string, Set<EventListener>>>(new Map())
   const globalListenersRef = useRef<Set<EventListener>>(new Set())
 
+  useEffect(() => {
+    modeRef.current = mode
+  }, [mode])
+
   const refresh = useCallback(async () => {
     try {
-      const [list, nextInfo] = await Promise.all([listDevices(), detectTower()])
+      const [list, detection] = await Promise.all([listDevices(), detectTower()])
       setDevices(sortDevices(list))
-      if (nextInfo) setInfo(nextInfo)
+      if (detection.status === 'master') setInfo(detection.info)
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load devices')
@@ -91,98 +96,145 @@ export function TowerProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false
+    let booting = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let failures = 0
 
-    const boot = async () => {
-      const detected = await detectTower()
-      if (cancelled) return
-      if (!detected) {
-        setMode('standalone')
-        return
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
       }
-
-      setInfo(detected)
-      setMode('tower')
-      await refresh()
-      if (cancelled) return
-
-      socketRef.current = connectFleetSocket({
-        onStatus: setConnected,
-        getInitialTopics: () => Array.from(topicListenersRef.current.keys()),
-        onEvent: (event) => {
-          if (
-            event.type === 'snapshot' ||
-            event.type === 'devices' ||
-            event.type === 'device.updated' ||
-            event.type === 'device.removed'
-          ) {
-            setDevices((current) => {
-              switch (event.type) {
-                case 'snapshot':
-                case 'devices':
-                  return sortDevices(event.devices ?? current)
-                case 'device.updated': {
-                  if (!event.device) return current
-                  const next = current.filter((d) => d.id !== event.device!.id)
-                  next.push(event.device)
-                  return sortDevices(next)
-                }
-                case 'device.removed':
-                  return current.filter((d) => d.id !== event.device_id)
-                default:
-                  return current
-              }
-            })
-          }
-
-          if (event.type === 'device.stats' && event.device_id && event.stats) {
-            const devId = event.device_id
-            const nextStats = event.stats
-            setDevices((current) => current.map((d) => (d.id === devId ? { ...d, stats: nextStats } : d)))
-          }
-
-          if (event.type === 'notification' && event.notification) {
-            const n = event.notification
-            const fn =
-              n.level === 'error'
-                ? toast.error
-                : n.level === 'warning'
-                  ? toast.warning
-                  : n.level === 'success'
-                    ? toast.success
-                    : toast.info
-            fn(n.title, n.message ? { description: n.message } : undefined)
-          }
-
-          // Fan out to global listeners.
-          for (const listener of globalListenersRef.current) {
-            listener(event)
-          }
-
-          // Fan out to topic subscribers.
-          const topics: string[] = []
-          if (event.type === 'device.stats' && event.device_id) {
-            topics.push(`stats:${event.device_id}`, 'fleet:stats')
-          } else if ((event.type === 'job.updated' || event.type === 'job.deleted') && event.device_id) {
-            topics.push(`jobs:${event.device_id}`)
-          } else if (event.type === 'job.log' && event.job_id) {
-            topics.push(`job_logs:${event.job_id}`)
-          } else if (event.type === 'script.updated' || event.type === 'script.deleted') {
-            topics.push('scripts')
-          }
-          for (const topic of topics) {
-            const listeners = topicListenersRef.current.get(topic)
-            if (!listeners) continue
-            for (const listener of listeners) {
-              listener(event)
-            }
-          }
-        },
-      })
     }
 
-    boot()
+    const boot = async () => {
+      if (booting) return
+      booting = true
+      try {
+        const detected = await detectTower()
+        if (cancelled) return
+
+        if (detected.status === 'standalone') {
+          setMode('standalone')
+          setError(null)
+          return
+        }
+
+        if (detected.status === 'unreachable') {
+          failures += 1
+          setError(detected.error)
+          // Once the dashboard is up, the WebSocket reports its own state; do not
+          // drop back to the loading screen on a single failed probe.
+          if (modeRef.current !== 'tower') setMode('loading')
+          const delay = Math.min(2000 * 2 ** Math.min(failures - 1, 4), 30000)
+          timer = setTimeout(() => void boot(), delay)
+          return
+        }
+
+        failures = 0
+        clearTimer()
+        setInfo(detected.info)
+        setError(null)
+        setMode('tower')
+        await refresh()
+        if (cancelled || socketRef.current) return
+
+        socketRef.current = connectFleetSocket({
+          onStatus: setConnected,
+          getInitialTopics: () => Array.from(topicListenersRef.current.keys()),
+          onEvent: (event) => {
+            if (
+              event.type === 'snapshot' ||
+              event.type === 'devices' ||
+              event.type === 'device.updated' ||
+              event.type === 'device.removed'
+            ) {
+              setDevices((current) => {
+                switch (event.type) {
+                  case 'snapshot':
+                  case 'devices':
+                    return sortDevices(event.devices ?? current)
+                  case 'device.updated': {
+                    if (!event.device) return current
+                    const next = current.filter((d) => d.id !== event.device!.id)
+                    next.push(event.device)
+                    return sortDevices(next)
+                  }
+                  case 'device.removed':
+                    return current.filter((d) => d.id !== event.device_id)
+                  default:
+                    return current
+                }
+              })
+            }
+
+            if (event.type === 'device.stats' && event.device_id && event.stats) {
+              const devId = event.device_id
+              const nextStats = event.stats
+              setDevices((current) => current.map((d) => (d.id === devId ? { ...d, stats: nextStats } : d)))
+            }
+
+            if (event.type === 'notification' && event.notification) {
+              const n = event.notification
+              const fn =
+                n.level === 'error'
+                  ? toast.error
+                  : n.level === 'warning'
+                    ? toast.warning
+                    : n.level === 'success'
+                      ? toast.success
+                      : toast.info
+              fn(n.title, n.message ? { description: n.message } : undefined)
+            }
+
+            // Fan out to global listeners.
+            for (const listener of globalListenersRef.current) {
+              listener(event)
+            }
+
+            // Fan out to topic subscribers.
+            const topics: string[] = []
+            if (event.type === 'device.stats' && event.device_id) {
+              topics.push(`stats:${event.device_id}`, 'fleet:stats')
+            } else if ((event.type === 'job.updated' || event.type === 'job.deleted') && event.device_id) {
+              topics.push(`jobs:${event.device_id}`)
+            } else if (event.type === 'job.log' && event.job_id) {
+              topics.push(`job_logs:${event.job_id}`)
+            } else if (event.type === 'script.updated' || event.type === 'script.deleted') {
+              topics.push('scripts')
+            }
+            for (const topic of topics) {
+              const listeners = topicListenersRef.current.get(topic)
+              if (!listeners) continue
+              for (const listener of listeners) {
+                listener(event)
+              }
+            }
+          },
+        })
+      } finally {
+        booting = false
+      }
+    }
+
+    const retryNow = () => {
+      if (cancelled || modeRef.current === 'tower') return
+      clearTimer()
+      void boot()
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') retryNow()
+    }
+
+    void boot()
+    window.addEventListener('online', retryNow)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
     return () => {
       cancelled = true
+      clearTimer()
+      window.removeEventListener('online', retryNow)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       socketRef.current?.close()
       socketRef.current = null
     }

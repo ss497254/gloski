@@ -2,8 +2,7 @@ import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { TowerProvider } from '@/shared/tower'
-import { useJobLogStream } from '@/features/jobs/hooks/useJobLogStream'
+import { TowerProvider, useJobLogStream } from '@/shared/tower'
 
 GlobalRegistrator.register()
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true

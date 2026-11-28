@@ -1,4 +1,4 @@
-import { devicePath, mainNavItems, settingsNavItem, type DeviceTab } from '@/app/navigation'
+import { devicePath, deviceTabFromPath, mainNavItems, settingsNavItem, type DeviceTab } from '@/app/navigation'
 import { StatusDot } from '@/shared/components'
 import { isDarkTheme, useSettingsStore } from '@/shared/store/settings'
 import { cn } from '@/shared/lib/utils'
@@ -25,14 +25,6 @@ function getStatusColor(status: string) {
     default:
       return 'bg-muted-foreground/40'
   }
-}
-
-function currentDeviceTab(pathname: string): DeviceTab {
-  if (/\/devices\/[^/]+\/terminal(?:\/|$)/.test(pathname)) return 'terminal'
-  if (/\/devices\/[^/]+\/files(?:\/|$)/.test(pathname)) return 'files'
-  if (/\/devices\/[^/]+\/jobs(?:\/|$)/.test(pathname)) return 'jobs'
-  if (/\/devices\/[^/]+\/settings(?:\/|$)/.test(pathname)) return 'settings'
-  return 'overview'
 }
 
 /** Small-caps label with a hairline, the way SMDWin groups its navigation. */
@@ -105,7 +97,7 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
   const location = useLocation()
   const { devices } = useTower()
   const healthBadge = useMasterHealthBadge()
-  const activeTab = currentDeviceTab(location.pathname)
+  const activeTab = deviceTabFromPath(location.pathname)
 
   return (
     <>
@@ -166,15 +158,17 @@ function SidebarContent({ collapsed }: { collapsed: boolean }) {
 }
 
 function Brand({ collapsed }: { collapsed: boolean }) {
-  const { mode, connected, info } = useTower()
+  const { mode, connected, info, error } = useTower()
   const statusLabel =
-    mode === 'loading'
-      ? 'Connecting…'
+    mode === 'tower'
+      ? connected
+        ? info?.name || 'Live'
+        : 'Reconnecting…'
       : mode === 'standalone'
         ? 'Standalone'
-        : connected
-          ? info?.name || 'Live'
-          : 'Reconnecting…'
+        : error
+          ? 'Master unreachable'
+          : 'Connecting…'
 
   return (
     <NavLink to="/" className="flex items-center gap-2.5 min-w-0">

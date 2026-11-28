@@ -1,4 +1,4 @@
-import type { FileEntry, ListResponse } from '@/shared/api'
+import type { FileEntry, ListResponse, PinnedFolder } from '@/shared/api'
 import { createContext, useContext, type ChangeEvent, type RefObject } from 'react'
 
 export interface FilesDirectoryValue {
@@ -10,11 +10,14 @@ export interface FilesDirectoryValue {
   loading: boolean
   error: string
   homeDir: string | undefined
+  pinnedFolders: PinnedFolder[]
+  pinnedError: string | null
 }
 
 export interface FilesPreviewValue {
   selectedFile: FileEntry | null
   fileContent: string | null
+  fileError: string | null
   isEditing: boolean
   editedContent: string
   fileLoading: boolean
@@ -25,7 +28,7 @@ export interface FilesPreviewValue {
   closePreview: () => void
   cancelEdit: () => void
   startEdit: () => void
-  loadFileContent: (entry: FileEntry) => Promise<void>
+  loadFileContent: (entry: FileEntry) => Promise<boolean>
 }
 
 export interface FilesUiValue {
@@ -72,6 +75,7 @@ export interface FilesActionsValue {
   handleSelectAll: () => void
   handleRenameEntry: (entry: FileEntry) => void
   handleSidebarUnpin: (id: string) => Promise<void>
+  reloadPinnedFolders: () => Promise<void>
 }
 
 export const FilesDirectoryContext = createContext<FilesDirectoryValue | null>(null)

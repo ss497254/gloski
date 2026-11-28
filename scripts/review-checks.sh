@@ -111,7 +111,7 @@ else
 	show "$output"
 	failed=$((failed + 1))
 fi
-if output=$(cd web && bun test 2>&1); then
+if output=$(cd web && bun run test 2>&1); then
 	note "tests OK"
 else
 	note "tests FAILED"

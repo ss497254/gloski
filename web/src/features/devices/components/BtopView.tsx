@@ -30,6 +30,7 @@ interface BtopViewProps {
   liveSamples?: LiveStatsSample[]
   connected: boolean
   history?: MetricSample[]
+  historyError?: string | null
 }
 
 const metric = {
@@ -47,7 +48,7 @@ function usageTone(percent: number): StatusTone {
   return 'success'
 }
 
-export function BtopView({ device, stats, liveSamples = [], connected, history = [] }: BtopViewProps) {
+export function BtopView({ device, stats, liveSamples = [], connected, history = [], historyError }: BtopViewProps) {
   const [selectedMount, setSelectedMount] = useState<string>('')
   const [chartRange, setChartRange] = useState<ChartRange>('5m')
 
@@ -148,9 +149,10 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <StatusDot status={isLive ? 'online' : online ? 'connecting' : 'offline'} className="size-1.5" />
           {!online ? 'Cached snapshot (device offline)' : connected ? 'Live stats stream' : 'Reconnecting…'}
+          {historyError && <span className="text-destructive break-words">History unavailable: {historyError}</span>}
         </span>
         <Tabs value={chartRange} onValueChange={(v) => setChartRange(v as ChartRange)}>
           <TabsList>

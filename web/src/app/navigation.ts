@@ -42,6 +42,15 @@ export function devicePath(deviceId: string, tab: DeviceTab = 'overview'): strin
   return tab === 'overview' ? base : `${base}/${tab}`
 }
 
+/** Which device tab the current path belongs to; used by both sidebars and the device header. */
+export function deviceTabFromPath(pathname: string): DeviceTab {
+  if (/\/devices\/[^/]+\/terminal(?:\/|$)/.test(pathname)) return 'terminal'
+  if (/\/devices\/[^/]+\/files(?:\/|$)/.test(pathname)) return 'files'
+  if (/\/devices\/[^/]+\/jobs(?:\/|$)/.test(pathname)) return 'jobs'
+  if (/\/devices\/[^/]+\/settings(?:\/|$)/.test(pathname)) return 'settings'
+  return 'overview'
+}
+
 export const settingsNavItem: NavItem = {
   id: 'settings',
   name: 'Settings',

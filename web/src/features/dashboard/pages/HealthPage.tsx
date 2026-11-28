@@ -1,38 +1,27 @@
-import { PageLayout } from '@/layouts'
-import { EmptyState } from '@/shared/components'
-import { useMasterHealth, useTower } from '@/shared/tower'
-import { getDashboard } from '@/shared/tower/client'
-import type { DashboardSummary } from '@/shared/tower/types'
+import { EmptyState, PageLayout } from '@/shared/components'
+import { useDashboardSummary, useMasterHealth, useTower } from '@/shared/tower'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Skeleton } from '@/ui/skeleton'
 import { Copy, RefreshCw, Server } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { FleetCheckMatrix, FleetHealth, MasterHealthSettings } from '../components'
 
 export function HealthPage() {
   const { mode, info } = useTower()
   const { refresh: refreshMaster } = useMasterHealth()
-  const [summary, setSummary] = useState<DashboardSummary | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { summary, loading, error, refresh } = useDashboardSummary({ enabled: mode === 'tower' })
   const [showAllIssues, setShowAllIssues] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = async () => {
     void refreshMaster()
-    try {
-      setSummary(await getDashboard())
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load fleet diagnostics')
-    } finally {
-      setLoading(false)
-    }
-  }, [refreshMaster])
+    await refresh(true)
+  }
 
   useEffect(() => {
-    if (mode !== 'tower') return
-    void load()
-  }, [mode, load])
+    if (error) toast.error(error)
+  }, [error])
 
   const copyReport = async () => {
     if (!summary) return

@@ -1,4 +1,4 @@
-import { deviceNavItems, devicePath, type DeviceTab } from '@/app/navigation'
+import { deviceNavItems, devicePath, deviceTabFromPath } from '@/app/navigation'
 import { DiagnoseDialog } from '@/features/devices/components/DiagnoseDialog'
 import { useDeviceActions } from '@/features/devices/hooks/useDeviceActions'
 import { StatusBadge, StatusDot } from '@/shared/components'
@@ -12,14 +12,6 @@ import { Check, ChevronsUpDown, Loader2, Play, ShieldAlert, Stethoscope } from '
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom'
 
-function activeTabFromPath(pathname: string): DeviceTab {
-  if (/\/devices\/[^/]+\/terminal(?:\/|$)/.test(pathname)) return 'terminal'
-  if (/\/devices\/[^/]+\/files(?:\/|$)/.test(pathname)) return 'files'
-  if (/\/devices\/[^/]+\/jobs(?:\/|$)/.test(pathname)) return 'jobs'
-  if (/\/devices\/[^/]+\/settings(?:\/|$)/.test(pathname)) return 'settings'
-  return 'overview'
-}
-
 function DeviceWorkspaceHeader() {
   const { deviceId } = useParams<{ deviceId: string }>()
   const location = useLocation()
@@ -31,7 +23,7 @@ function DeviceWorkspaceHeader() {
 
   if (!device) return null
 
-  const currentTab = activeTabFromPath(location.pathname)
+  const currentTab = deviceTabFromPath(location.pathname)
   const online = device.status === 'online'
   const stopped = device.deployment?.status === 'stopped'
   const statusKey = online ? 'online' : stopped ? 'stopped' : 'offline'

@@ -11,7 +11,6 @@ interface DeviceStatsState {
   stats: SystemStats | null
   liveSamples: LiveStatsSample[]
   connected: boolean
-  error: string | null
 }
 
 interface ScopedDeviceStatsState extends DeviceStatsState {
@@ -24,7 +23,6 @@ const EMPTY_STATE: DeviceStatsState = {
   stats: null,
   liveSamples: [],
   connected: false,
-  error: null,
 }
 
 /** Live stats streamed over the global WebSocket topic subscription (`stats:<deviceId>`). */
@@ -55,7 +53,6 @@ export function useDeviceStats(deviceId: string | undefined, enabled = true): De
           stats: nextStats,
           liveSamples: nextSamples,
           connected: true,
-          error: null,
         }
       })
     })
@@ -73,7 +70,6 @@ export function useDeviceStats(deviceId: string | undefined, enabled = true): De
   return {
     stats: active.stats ?? cachedStats,
     liveSamples: active.liveSamples,
-    connected: wsConnected,
-    error: active.error,
+    connected: wsConnected && active.connected,
   }
 }

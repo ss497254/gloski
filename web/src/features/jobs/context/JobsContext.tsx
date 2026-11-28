@@ -43,7 +43,9 @@ export function JobsProvider({ children }: JobsProviderProps) {
 
   const queryJob = searchParams.get('job')
   useEffect(() => {
-    if (queryJob) setSelectedJob(queryJob)
+    // The URL is the source of truth, so Back and device switches cannot leave
+    // a job selected that the current URL no longer refers to.
+    setSelectedJob(queryJob)
   }, [queryJob])
 
   const inFlightControllerRef = useRef<AbortController | null>(null)
@@ -92,6 +94,35 @@ export function JobsProvider({ children }: JobsProviderProps) {
     }
   }, [fetchJobs])
 
+  const selectJob = useCallback(
+    (id: string) => {
+      setSelectedJob(id)
+      setError('')
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set('job', id)
+          return next
+        },
+        { replace: true }
+      )
+    },
+    [setSearchParams]
+  )
+
+  const clearSelectedJob = useCallback(() => {
+    setSelectedJob(null)
+    setSearchParams(
+      (prev) => {
+        if (!prev.has('job')) return prev
+        const next = new URLSearchParams(prev)
+        next.delete('job')
+        return next
+      },
+      { replace: true }
+    )
+  }, [setSearchParams])
+
   const startJob = useCallback(
     async (command: string, cwd?: string, options?: StartJobOptions): Promise<Job | null> => {
       if (!command.trim()) return null
@@ -99,14 +130,14 @@ export function JobsProvider({ children }: JobsProviderProps) {
         const job = unwrap(await device.getClient().jobs.start(command, cwd || undefined, options))
         setError('')
         setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)])
-        setSelectedJob(job.id)
+        selectJob(job.id)
         return job
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Failed to start job')
         return null
       }
     },
-    [device]
+    [device, selectJob]
   )
 
   const stopJob = useCallback(
@@ -126,28 +157,14 @@ export function JobsProvider({ children }: JobsProviderProps) {
       try {
         unwrap(await device.getClient().jobs.delete(toJobId(id)))
         setJobs((prev) => prev.filter((j) => j.id !== id))
-        setSelectedJob((prev) => (prev === id ? null : prev))
+        if (selectedJob === id) clearSelectedJob()
         setError('')
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Failed to delete job')
       }
     },
-    [device]
+    [device, selectedJob, clearSelectedJob]
   )
-
-  const selectJob = useCallback((id: string) => {
-    setSelectedJob(id)
-    setError('')
-  }, [])
-
-  const clearSelectedJob = useCallback(() => {
-    setSelectedJob(null)
-    if (searchParams.has('job')) {
-      const next = new URLSearchParams(searchParams)
-      next.delete('job')
-      setSearchParams(next, { replace: true })
-    }
-  }, [searchParams, setSearchParams])
 
   const loadScriptIntoRunner = useCallback((script: Script | null) => {
     setDraftScript(script)

@@ -3,23 +3,25 @@ import { NavigationProgress, PageLoader, StatusDot } from '@/shared/components'
 import { useTower } from '@/shared/tower'
 import { Button } from '@/ui/button'
 import { TooltipProvider } from '@/ui/tooltip'
-import { Layers, Menu } from 'lucide-react'
+import { AlertTriangle, Layers, Menu } from 'lucide-react'
 import { Suspense } from 'react'
 import { Outlet } from 'react-router-dom'
 import { MobileSidebar, Sidebar } from './Sidebar'
 
 export function AppLayout() {
-  const { toggleMobileSidebar } = useSettingsStore()
-  const { mode, connected, info } = useTower()
+  const toggleMobileSidebar = useSettingsStore((state) => state.toggleMobileSidebar)
+  const { mode, connected, info, error } = useTower()
 
   const statusLabel =
-    mode === 'loading'
-      ? 'Connecting…'
+    mode === 'tower'
+      ? connected
+        ? info?.name || 'Live'
+        : 'Reconnecting…'
       : mode === 'standalone'
         ? 'Standalone'
-        : connected
-          ? info?.name || 'Live'
-          : 'Reconnecting…'
+        : error
+          ? 'Master unreachable'
+          : 'Connecting…'
 
   return (
     <TooltipProvider delayDuration={0}>
@@ -53,10 +55,18 @@ export function AppLayout() {
         <Sidebar className="hidden md:flex" />
         <MobileSidebar />
 
-        <main className="flex-1 overflow-hidden">
-          <Suspense fallback={<PageLoader />}>
-            <Outlet />
-          </Suspense>
+        <main className="flex-1 overflow-hidden flex flex-col">
+          {mode === 'loading' && error && (
+            <div className="flex items-center gap-2 border-b bg-destructive/10 px-4 py-2 text-xs text-destructive">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 truncate">Control tower unreachable: {error}. Retrying…</span>
+            </div>
+          )}
+          <div className="flex-1 overflow-hidden">
+            <Suspense fallback={<PageLoader />}>
+              <Outlet />
+            </Suspense>
+          </div>
         </main>
       </div>
     </TooltipProvider>

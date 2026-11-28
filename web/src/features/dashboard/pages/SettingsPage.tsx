@@ -1,4 +1,4 @@
-import { PageLayout } from '@/layouts'
+import { PageLayout } from '@/shared/components'
 import { formatRelativeTime } from '@/shared/lib/utils'
 import { useSettingsStore } from '@/shared/store/settings'
 import { useTower, type TowerLogLevel } from '@/shared/tower'

@@ -1,12 +1,13 @@
+import { RunScriptDialog } from '@/shared/components'
 import { useDevice } from '@/shared/context'
 import {
   createScript,
-  listScripts,
   restartScriptTarget,
   runScript,
   startScriptTarget,
   updateScript,
   updateScriptTarget,
+  useScriptLibrary,
   useTowerOptional,
   type DisconnectOverride,
   type RestartPolicy,
@@ -32,10 +33,9 @@ export function JobForm() {
   const { deviceId } = useDevice()
   const tower = useTowerOptional()
   const isTower = tower?.mode === 'tower'
-  const subscribeTopic = tower?.subscribeTopic
   const { startJob, selectJob, draftScript, loadScriptIntoRunner } = useJobs()
 
-  const [savedScripts, setSavedScripts] = useState<Script[]>([])
+  const { scripts: savedScripts, upsertScript } = useScriptLibrary()
   const [selectedScriptId, setSelectedScriptId] = useState<string>('')
 
   const [name, setName] = useState('')
@@ -51,33 +51,12 @@ export function JobForm() {
   const [onDisconnect, setOnDisconnect] = useState<DisconnectOverride>('inherit')
   const [stopCommand, setStopCommand] = useState('')
   const [busy, setBusy] = useState(false)
-
-  const loadLibrary = useCallback(async () => {
-    if (!isTower) return
-    try {
-      const all = await listScripts()
-      setSavedScripts(all)
-    } catch {
-      // Ignore transient errors while tower boots.
-    }
-  }, [isTower])
-
-  useEffect(() => {
-    void loadLibrary()
-    if (!subscribeTopic) return
-    return subscribeTopic('scripts', (event) => {
-      if (event.type === 'script.updated' && event.script) {
-        const updated = event.script
-        setSavedScripts((prev) => {
-          const exists = prev.some((s) => s.id === updated.id)
-          if (!exists) return [...prev, updated].sort((a, b) => a.name.localeCompare(b.name))
-          return prev.map((s) => (s.id === updated.id ? updated : s))
-        })
-      } else if (event.type === 'script.deleted' && event.script_id) {
-        setSavedScripts((prev) => prev.filter((s) => s.id !== event.script_id))
-      }
-    })
-  }, [loadLibrary, subscribeTopic])
+  const [pendingRun, setPendingRun] = useState<{
+    script: Script
+    commandOverride?: string
+    cwdOverride?: string
+    successMsg: string
+  } | null>(null)
 
   const applyScriptToForm = useCallback(
     (sc: Script | null) => {
@@ -97,11 +76,7 @@ export function JobForm() {
       }
       const target = sc.targets.find((t) => t.device_id === deviceId)
       const mode: RunMode = sc.kind === 'service' ? 'service' : sc.schedule ? 'schedule' : 'once'
-      setSavedScripts((prev) => {
-        const exists = prev.some((s) => s.id === sc.id)
-        if (!exists) return [...prev, sc].sort((a, b) => a.name.localeCompare(b.name))
-        return prev.map((s) => (s.id === sc.id ? sc : s))
-      })
+      upsertScript(sc)
       setSelectedScriptId(sc.id)
       setName(sc.name)
       setCommand(target?.command_override || sc.command)
@@ -117,7 +92,7 @@ export function JobForm() {
         setShowOptions(true)
       }
     },
-    [deviceId]
+    [deviceId, upsertScript]
   )
 
   useEffect(() => {
@@ -149,6 +124,55 @@ export function JobForm() {
   const scriptEdited = Boolean(
     loadedScript && (command.trim() !== baseOrOverrideCmd.trim() || cwd.trim() !== baseOrOverrideCwd.trim())
   )
+
+  const executeSavedTaskRun = async (
+    sc: Script,
+    options?: {
+      params?: Record<string, string>
+      commandOverride?: string
+      cwdOverride?: string
+      successMsg?: string
+    }
+  ) => {
+    const results = await runScript(sc.id, {
+      device_ids: [deviceId],
+      command: options?.commandOverride,
+      cwd: options?.cwdOverride,
+      params: options?.params,
+    })
+    const first = results[0]
+    if (!first) {
+      toast.error(`Failed to run ${sc.name}`)
+      return false
+    }
+    if (first.status === 'skipped') {
+      toast.warning(first.error || `Skipped ${sc.name}`)
+      return false
+    }
+    if (first.status !== 'running') {
+      toast.error(first.error || `Failed to run ${sc.name}`)
+      return false
+    }
+    if (first.job_id) selectJob(first.job_id)
+    toast.success(options?.successMsg || `Triggered ${sc.name}`)
+    return true
+  }
+
+  const runOrPromptSavedTask = async (
+    sc: Script,
+    options?: { commandOverride?: string; cwdOverride?: string; successMsg?: string }
+  ) => {
+    if (sc.confirm_before_run || (sc.params?.length ?? 0) > 0) {
+      setPendingRun({
+        script: sc,
+        commandOverride: options?.commandOverride,
+        cwdOverride: options?.cwdOverride,
+        successMsg: options?.successMsg || `Triggered ${sc.name}`,
+      })
+      return
+    }
+    await executeSavedTaskRun(sc, options)
+  }
 
   const handleRunAdhocOrOnce = async () => {
     if (!command.trim()) return
@@ -183,9 +207,19 @@ export function JobForm() {
         return
       }
 
+      if (isTower && loadedScript) {
+        const editedCmd = command.trim() !== loadedScript.command.trim() ? command.trim() : undefined
+        const editedCwd = cwd.trim() !== (loadedScript.cwd || '').trim() ? cwd.trim() : undefined
+        await runOrPromptSavedTask(loadedScript, {
+          commandOverride: editedCmd,
+          cwdOverride: editedCwd,
+          successMsg: 'Script started',
+        })
+        return
+      }
+
       const job = await startJob(command, cwd.trim() || undefined, {
-        script_id: loadedScript?.id,
-        run_kind: loadedScript ? 'task' : 'adhoc',
+        run_kind: 'adhoc',
         detach: !killOnAgentExit,
         stop_command: stopCommand.trim() || undefined,
         on_disconnect: onDisconnect,
@@ -217,6 +251,10 @@ export function JobForm() {
           restart_policy: loadedScript.restart_policy,
           kill_on_agent_exit: loadedScript.kill_on_agent_exit,
           on_disconnect: loadedScript.on_disconnect,
+          timeout_sec: loadedScript.timeout_sec,
+          confirm_before_run: loadedScript.confirm_before_run,
+          exclusive: loadedScript.exclusive,
+          params: loadedScript.params,
           device_ids: [...loadedScript.targets.map((t) => t.device_id), deviceId],
         })
       }
@@ -238,14 +276,7 @@ export function JobForm() {
           toast.success('Saved device override & starting service')
         }
       } else {
-        const results = await runScript(current.id, [deviceId])
-        const first = results[0]
-        if (!first || first.status !== 'running') {
-          toast.error(first?.error || 'Saved device override, but failed to run')
-          return
-        }
-        if (first.job_id) selectJob(first.job_id)
-        toast.success('Saved device override & started script')
+        await runOrPromptSavedTask(current, { successMsg: 'Saved device override & started script' })
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save device override')
@@ -287,6 +318,10 @@ export function JobForm() {
           restart_policy: runMode === 'service' ? restartPolicy : 'never',
           kill_on_agent_exit: killOnAgentExit,
           on_disconnect: onDisconnect,
+          timeout_sec: runMode === 'service' ? 0 : loadedScript.timeout_sec,
+          confirm_before_run: runMode === 'service' ? false : loadedScript.confirm_before_run,
+          exclusive: runMode === 'service' ? false : loadedScript.exclusive,
+          params: runMode === 'service' ? [] : loadedScript.params,
           device_ids: deviceIds,
         })
         if (promoteOverrideToBase && hasSavedOverride) {
@@ -324,15 +359,7 @@ export function JobForm() {
           toast.success(`Saved & started service ${saved.name}`)
         }
       } else {
-        const results = await runScript(saved.id, [deviceId])
-        const first = results[0]
-        if (!first || first.status !== 'running') {
-          toast.error(first?.error || `Saved ${saved.name}, but failed to run`)
-          applyScriptToForm(saved)
-          return
-        }
-        if (first.job_id) selectJob(first.job_id)
-        toast.success(`Saved & ran ${saved.name}`)
+        await runOrPromptSavedTask(saved, { successMsg: `Saved & ran ${saved.name}` })
       }
       applyScriptToForm(saved)
     } catch (err) {
@@ -647,6 +674,30 @@ export function JobForm() {
           </div>
         </div>
       </CardContent>
+
+      <RunScriptDialog
+        open={pendingRun !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRun(null)
+        }}
+        script={pendingRun?.script ?? null}
+        deviceIds={[deviceId]}
+        targetLabel="this device"
+        commandOverride={pendingRun?.commandOverride}
+        onConfirm={async (params) => {
+          if (!pendingRun) return
+          try {
+            await executeSavedTaskRun(pendingRun.script, {
+              params,
+              commandOverride: pendingRun.commandOverride,
+              cwdOverride: pendingRun.cwdOverride,
+              successMsg: pendingRun.successMsg,
+            })
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to run script')
+          }
+        }}
+      />
     </Card>
   )
 }

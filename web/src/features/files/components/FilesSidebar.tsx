@@ -1,14 +1,17 @@
 import { cn } from '@/shared/lib/utils'
+import type { PinnedFolder } from '@/shared/api'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/ui/dialog'
 import { ScrollArea } from '@/ui/scroll-area'
 import { FolderDown, FolderOpen, FolderRoot, Home, Pin, PinOff, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { type PinnedFolder, useFilesStore } from '../stores/files'
 
 interface FilesSidebarProps {
   currentPath: string
   homeDir?: string
+  pinnedFolders: PinnedFolder[]
+  pinnedError?: string | null
+  onRetryPinned?: () => void
   onNavigate: (path: string) => void
   onUnpin: (id: string) => void
   open: boolean
@@ -19,13 +22,15 @@ interface FilesSidebarProps {
 export function FilesSidebar({
   currentPath,
   homeDir = '/home',
+  pinnedFolders,
+  pinnedError,
+  onRetryPinned,
   onNavigate,
   onUnpin,
   open,
   onClose,
   className,
 }: FilesSidebarProps) {
-  const pinnedFolders = useFilesStore((state) => state.pinnedFolders)
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches)
   const downloadDir = homeDir + '/Downloads'
 
@@ -44,6 +49,8 @@ export function FilesSidebar({
           homeDir={homeDir}
           downloadDir={downloadDir}
           pinnedFolders={pinnedFolders}
+          pinnedError={pinnedError}
+          onRetryPinned={onRetryPinned}
           onNavigate={onNavigate}
           onUnpin={onUnpin}
           onClose={onClose}
@@ -67,6 +74,8 @@ export function FilesSidebar({
             homeDir={homeDir}
             downloadDir={downloadDir}
             pinnedFolders={pinnedFolders}
+            pinnedError={pinnedError}
+            onRetryPinned={onRetryPinned}
             onNavigate={onNavigate}
             onUnpin={onUnpin}
             onClose={onClose}
@@ -82,6 +91,8 @@ function SidebarItems({
   homeDir,
   downloadDir,
   pinnedFolders,
+  pinnedError,
+  onRetryPinned,
   onNavigate,
   onUnpin,
   onClose,
@@ -90,6 +101,8 @@ function SidebarItems({
   homeDir: string
   downloadDir: string
   pinnedFolders: PinnedFolder[]
+  pinnedError?: string | null
+  onRetryPinned?: () => void
   onNavigate: (path: string) => void
   onUnpin: (id: string) => void
   onClose: () => void
@@ -129,7 +142,16 @@ function SidebarItems({
           />
         </div>
 
-        {pinnedFolders.length > 0 ? (
+        {pinnedError ? (
+          <div className="px-2 py-3 text-center space-y-2">
+            <p className="text-xs text-destructive break-words">{pinnedError}</p>
+            {onRetryPinned && (
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={onRetryPinned}>
+                Retry
+              </Button>
+            )}
+          </div>
+        ) : pinnedFolders.length > 0 ? (
           <div>
             <h3 className="flex items-center gap-1 px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               <Pin className="h-3 w-3" />

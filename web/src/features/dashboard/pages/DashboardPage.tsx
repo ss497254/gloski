@@ -1,10 +1,16 @@
 import { devicePath } from '@/app/navigation'
-import { PageLayout } from '@/layouts'
-import { DeployDeviceDialog, EmptyState, StatusBadge, StatusDot, StatusMark, UsageBar } from '@/shared/components'
+import {
+  DeployDeviceDialog,
+  EmptyState,
+  PageLayout,
+  StatusBadge,
+  StatusDot,
+  StatusMark,
+  UsageBar,
+} from '@/shared/components'
 import { cn, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
-import { useMasterHealth, useTower } from '@/shared/tower'
-import { getDashboard } from '@/shared/tower/client'
-import type { DashboardSummary, FleetDevice } from '@/shared/tower/types'
+import { useDashboardSummary, useMasterHealth, useTower } from '@/shared/tower'
+import type { FleetDevice } from '@/shared/tower/types'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
@@ -20,7 +26,7 @@ import {
   Server,
   Terminal,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
@@ -105,44 +111,23 @@ function DeviceCard({ device }: { device: FleetDevice }) {
 export function DashboardPage() {
   const { mode, devices, info, subscribeTopic } = useTower()
   const { result: health, refresh: refreshHealth } = useMasterHealth()
-  const [summary, setSummary] = useState<DashboardSummary | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
+  const { summary, loading, refreshing, error, refresh } = useDashboardSummary({
+    enabled: mode === 'tower',
+    refreshEvery: 10000,
+  })
   const [deployOpen, setDeployOpen] = useState(false)
-  const loadingRequest = useRef(false)
 
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices])
-
-  const load = useCallback(
-    async (manual = false) => {
-      if (loadingRequest.current) return
-      loadingRequest.current = true
-      if (manual) setRefreshing(true)
-      void refreshHealth()
-      try {
-        setSummary(await getDashboard())
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Failed to load dashboard')
-      } finally {
-        loadingRequest.current = false
-        setLoading(false)
-        setRefreshing(false)
-      }
-    },
-    [refreshHealth]
-  )
 
   useEffect(() => {
     if (mode !== 'tower') return
     const unsubStats = subscribeTopic?.('fleet:stats', () => {})
-    const initialLoad = setTimeout(() => void load(), 0)
-    const timer = setInterval(() => void load(), 10000)
-    return () => {
-      unsubStats?.()
-      clearTimeout(initialLoad)
-      clearInterval(timer)
-    }
-  }, [mode, load, subscribeTopic])
+    return () => unsubStats?.()
+  }, [mode, subscribeTopic])
+
+  useEffect(() => {
+    if (error) toast.error(error)
+  }, [error])
 
   if (mode === 'loading') {
     return (
@@ -181,7 +166,15 @@ export function DashboardPage() {
       description={`${online} of ${devices.length} online${info?.name ? ` · ${info.name}` : ''}`}
       actions={
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={refreshing}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void refresh(true)
+              void refreshHealth()
+            }}
+            disabled={refreshing}
+          >
             <RefreshCw className={cn('mr-2 h-4 w-4', refreshing && 'animate-spin')} />
             Refresh
           </Button>
@@ -333,7 +326,7 @@ export function DashboardPage() {
         </Card>
       )}
 
-      <DeployDeviceDialog open={deployOpen} onOpenChange={setDeployOpen} onDeployed={() => void load()} />
+      <DeployDeviceDialog open={deployOpen} onOpenChange={setDeployOpen} onDeployed={() => void refresh()} />
       {loading && <span className="sr-only">Loading dashboard…</span>}
     </PageLayout>
   )

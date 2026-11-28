@@ -1,4 +1,4 @@
-import { pinnedFolderId as toPinnedFolderId, unwrap, type FileEntry } from '@/shared/api'
+import { pinnedFolderId as toPinnedFolderId, unwrap, type FileEntry, type PinnedFolder } from '@/shared/api'
 import type { DeviceClient } from '@/shared/lib/device'
 import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
@@ -10,6 +10,9 @@ interface UseFileOperationsOptions {
   currentPath: string
   entries: FileEntry[]
   selectedFile: FileEntry | null
+  pinnedFolders: PinnedFolder[]
+  addPinnedFolder: (folder: PinnedFolder) => void
+  removePinnedFolder: (id: string) => void
   clearPreview: () => void
   loadDirectory: (path: string) => Promise<void>
 }
@@ -26,14 +29,12 @@ export function useFileOperations({
   currentPath,
   entries,
   selectedFile,
+  pinnedFolders,
+  addPinnedFolder,
+  removePinnedFolder,
   clearPreview,
   loadDirectory,
 }: UseFileOperationsOptions) {
-  const setPinnedFolders = useFilesStore((s) => s.setPinnedFolders)
-  const addPinnedFolder = useFilesStore((s) => s.addPinnedFolder)
-  const removePinnedFolder = useFilesStore((s) => s.removePinnedFolder)
-  const isPinned = useFilesStore((s) => s.isPinned)
-  const getPinnedFolderByPath = useFilesStore((s) => s.getPinnedFolderByPath)
   const selectedPaths = useFilesStore((s) => s.selectedPaths)
   const clearSelection = useFilesStore((s) => s.clearSelection)
 
@@ -205,12 +206,11 @@ export function useFileOperations({
   const handleTogglePinEntry = useCallback(
     async (entry: FileEntry) => {
       if (entry.type !== 'directory') return
-      if (isPinned(entry.path)) {
-        const folder = getPinnedFolderByPath(entry.path)
-        if (!folder) return
+      const existing = pinnedFolders.find((f) => f.path === entry.path)
+      if (existing) {
         try {
-          unwrap(await device.getClient().files.pinned.unpin(folder.id))
-          removePinnedFolder(folder.id)
+          unwrap(await device.getClient().files.pinned.unpin(existing.id))
+          removePinnedFolder(existing.id)
           toast.success('Folder unpinned')
         } catch (err) {
           toast.error(errorMessage(err, 'Failed to unpin folder'))
@@ -225,7 +225,7 @@ export function useFileOperations({
         }
       }
     },
-    [device, isPinned, getPinnedFolderByPath, removePinnedFolder, addPinnedFolder]
+    [device, pinnedFolders, removePinnedFolder, addPinnedFolder]
   )
 
   const handleSidebarUnpin = useCallback(
@@ -275,6 +275,5 @@ export function useFileOperations({
     handleSidebarUnpin,
     handleRenameEntry,
     isDialogOpen: !!newFolderDialog || !!newFileDialog || !!deleteDialog || !!renameDialog || bulkDeleteDialog,
-    setPinnedFolders,
   }
 }

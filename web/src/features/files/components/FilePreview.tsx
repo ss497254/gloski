@@ -2,7 +2,18 @@ import { useDevice } from '@/shared/context'
 import { cn } from '@/shared/lib/utils'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
-import { AlertTriangle, Download, FileText, Loader2, Maximize2, Minimize2, Pencil, Save, X } from 'lucide-react'
+import {
+  AlertCircle,
+  AlertTriangle,
+  Download,
+  FileText,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Save,
+  X,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useFilesPreview } from '../context'
 import { formatFileSize, getFileType, isTextFile, shouldWarnLargeFile } from '../lib/file-types'
@@ -14,6 +25,7 @@ export function FilePreview() {
   const {
     selectedFile,
     fileContent,
+    fileError,
     editedContent,
     fileLoading,
     isEditing,
@@ -50,12 +62,12 @@ export function FilePreview() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        if (!saving) handleSave()
+        if (!saving && fileContent !== null && !fileError) void handleSave()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isEditing, saving, handleSave])
+  }, [isEditing, saving, fileContent, fileError, handleSave])
 
   // Don't render if no file is selected
   if (!selectedFile) return null
@@ -63,8 +75,12 @@ export function FilePreview() {
   const downloadUrl = device.getClient().files.getDownloadUrl(selectedFile.path)
   const fileType = getFileType(selectedFile.name)
   const showLargeFileWarning =
-    shouldWarnLargeFile(selectedFile.size) && !dismissedWarning && fileContent === null && isTextFile(selectedFile.name)
-  const canEdit = isTextFile(selectedFile.name)
+    shouldWarnLargeFile(selectedFile.size) &&
+    !dismissedWarning &&
+    fileContent === null &&
+    !fileError &&
+    isTextFile(selectedFile.name)
+  const canEdit = isTextFile(selectedFile.name) && fileContent !== null && !fileError
 
   const handleClose = () => {
     closePreview()
@@ -84,6 +100,22 @@ export function FilePreview() {
       return (
         <div className="h-full flex items-center justify-center">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        </div>
+      )
+    }
+
+    // Error state
+    if (fileError) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center gap-4 p-8 text-center">
+          <AlertCircle className="h-10 w-10 text-destructive" />
+          <div className="space-y-1 max-w-md">
+            <h3 className="font-medium">Could not load file</h3>
+            <p className="text-sm text-muted-foreground break-words">{fileError}</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void loadFileContent(selectedFile)}>
+            Retry
+          </Button>
         </div>
       )
     }

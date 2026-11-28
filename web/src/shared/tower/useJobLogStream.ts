@@ -1,6 +1,7 @@
 import { GloskiClient, jobId as toJobId, unwrap, type JobLogDelta, type JobLogPage } from '@/shared/api'
-import { deviceApiPrefix, useTowerOptional } from '@/shared/tower'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { deviceApiPrefix } from './client'
+import { useTowerOptional } from './TowerContext'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 export interface JobLogStreamState {
   text: string
@@ -43,11 +44,16 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
   const wsConnected = tower?.connected ?? false
 
   const currentKey = deviceId && jobId ? `${deviceId}:${jobId}` : ''
+  const client = useMemo(
+    () => (deviceId ? new GloskiClient({ url: '', apiPrefix: deviceApiPrefix(deviceId) }) : null),
+    [deviceId]
+  )
   const [state, setState] = useState<ScopedLogState>({ key: '', ...EMPTY_LOG_STATE })
   const stateRef = useRef<ScopedLogState>({ key: '', ...EMPTY_LOG_STATE })
 
-  const gapFetchingRef = useRef(false)
-  const gapPendingRef = useRef(false)
+  useEffect(() => () => client?.dispose(), [client])
+
+  const gapRequestsRef = useRef(new Map<string, { fetching: boolean; pending: boolean }>())
   const activeKeyRef = useRef('')
   const loadedKeyRef = useRef('')
 
@@ -78,14 +84,17 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
 
   const recoverGap = useCallback(
     async (client: GloskiClient, id: string, key: string) => {
-      if (gapFetchingRef.current) {
-        gapPendingRef.current = true
+      const requestState = gapRequestsRef.current.get(key) ?? { fetching: false, pending: false }
+      if (requestState.fetching) {
+        requestState.pending = true
+        gapRequestsRef.current.set(key, requestState)
         return
       }
-      gapFetchingRef.current = true
+      requestState.fetching = true
+      gapRequestsRef.current.set(key, requestState)
       try {
         do {
-          gapPendingRef.current = false
+          requestState.pending = false
           for (let step = 0; step < 8; step++) {
             if (activeKeyRef.current !== key) return
             const cur = stateRef.current.key === key ? stateRef.current : EMPTY_LOG_STATE
@@ -109,19 +118,26 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
             })
             if (!page.has_more_after) break
           }
-        } while (gapPendingRef.current && activeKeyRef.current === key)
-      } catch {
-        // Ignore transient backfill errors; next delta or manual refresh retries.
+        } while (requestState.pending && activeKeyRef.current === key)
+        if (activeKeyRef.current === key) {
+          setScoped(key, (prev) => (prev.error ? { ...prev, error: '' } : prev))
+        }
+      } catch (err) {
+        if (activeKeyRef.current !== key) return
+        if (err instanceof Error && err.message === 'Request cancelled') return
+        setScoped(key, (prev) => ({
+          ...prev,
+          error: err instanceof Error ? err.message : 'Failed to catch up on new log output',
+        }))
       } finally {
-        gapPendingRef.current = false
-        gapFetchingRef.current = false
+        gapRequestsRef.current.delete(key)
       }
     },
     [setScoped]
   )
 
   useEffect(() => {
-    if (!deviceId || !jobId) {
+    if (!deviceId || !jobId || !client) {
       activeKeyRef.current = ''
       loadedKeyRef.current = ''
       return
@@ -130,7 +146,6 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
     const key = `${deviceId}:${jobId}`
     activeKeyRef.current = key
     const controller = new AbortController()
-    const client = new GloskiClient({ url: '', apiPrefix: deviceApiPrefix(deviceId) })
 
     const alreadyLoaded = loadedKeyRef.current === key
     let initialized = alreadyLoaded
@@ -202,14 +217,13 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
       controller.abort()
       unsubscribe()
     }
-  }, [deviceId, jobId, wsConnected, subscribeTopic, applyPage, recoverGap, setScoped])
+  }, [deviceId, jobId, client, wsConnected, subscribeTopic, applyPage, recoverGap, setScoped])
 
   const loadOlder = useCallback(async () => {
-    if (!deviceId || !jobId) return
+    if (!deviceId || !jobId || !client) return
     const key = `${deviceId}:${jobId}`
     const cur = stateRef.current.key === key ? stateRef.current : EMPTY_LOG_STATE
     if (!cur.hasMoreBefore || cur.loadingOlder) return
-    const client = new GloskiClient({ url: '', apiPrefix: deviceApiPrefix(deviceId) })
     setScoped(key, (prev) => ({ ...prev, loadingOlder: true }))
     try {
       const page = unwrap(await client.jobs.getLogPage(toJobId(jobId), { mode: 'before', offset: cur.startOffset }))
@@ -235,12 +249,11 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
         error: err instanceof Error ? err.message : 'Failed to load earlier logs',
       }))
     }
-  }, [deviceId, jobId, setScoped])
+  }, [deviceId, jobId, client, setScoped])
 
   const jumpToLatest = useCallback(async () => {
-    if (!deviceId || !jobId) return
+    if (!deviceId || !jobId || !client) return
     const key = `${deviceId}:${jobId}`
-    const client = new GloskiClient({ url: '', apiPrefix: deviceApiPrefix(deviceId) })
     setScoped(key, (prev) => ({ ...prev, loading: true }))
     try {
       const page = unwrap(await client.jobs.getLogPage(toJobId(jobId), { mode: 'tail' }))
@@ -255,7 +268,7 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
         error: err instanceof Error ? err.message : 'Failed to load latest logs',
       }))
     }
-  }, [deviceId, jobId, applyPage, setScoped])
+  }, [deviceId, jobId, client, applyPage, setScoped])
 
   const active: JobLogStreamState =
     state.key === currentKey ? state : { ...EMPTY_LOG_STATE, loading: Boolean(currentKey) }

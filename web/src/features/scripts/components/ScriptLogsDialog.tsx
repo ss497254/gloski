@@ -1,4 +1,4 @@
-import { useJobLogStream } from '@/features/jobs/hooks/useJobLogStream'
+import { useJobLogStream } from '@/shared/tower'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/ui/dialog'
 import { ArrowDownToLine, ChevronUp, Loader2 } from 'lucide-react'

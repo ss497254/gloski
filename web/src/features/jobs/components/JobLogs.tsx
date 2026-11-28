@@ -1,5 +1,6 @@
 import { StatusBadge } from '@/shared/components'
 import { useDevice } from '@/shared/context'
+import { useJobLogStream } from '@/shared/tower'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
@@ -7,7 +8,6 @@ import { ArrowDownToLine, ChevronUp, Copy, Loader2, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 import { useJobs } from '../context'
-import { useJobLogStream } from '../hooks/useJobLogStream'
 
 export function JobLogs() {
   const { deviceId } = useDevice()
