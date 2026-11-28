@@ -77,6 +77,8 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("POST /api/devices/{id}/api/files/rename", t.userAuth(http.HandlerFunc(device.handleRename)))
 	mux.Handle("POST /api/devices/{id}/api/files/upload", t.userAuth(http.HandlerFunc(device.handleUploadFile)))
 	mux.Handle("GET /api/devices/{id}/api/terminal", t.userAuth(http.HandlerFunc(device.handleTerminalWS)))
+	mux.Handle("GET /api/devices/{id}/api/terminals", t.userAuth(http.HandlerFunc(device.handleListTerminals)))
+	mux.Handle("POST /api/devices/{id}/api/terminals/{sessionId}/close", t.userAuth(http.HandlerFunc(device.handleCloseTerminal)))
 
 	// SSH deployment and tailnet discovery.
 	mux.Handle("GET /api/deployments", t.userAuth(http.HandlerFunc(deploy.handleListDeployments)))

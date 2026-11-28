@@ -93,6 +93,27 @@ function getTerminalConfig(): ITerminalOptions & ITerminalInitOnlyOptions {
 
 type TabStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
+function terminalTabsKey(deviceId: string): string {
+  return `gloski-terminal-tabs:${deviceId}`
+}
+
+/** Tabs use random ids so a refresh reattaches to its own PTY, never another tab's. */
+function loadTabs(deviceId: string, cwd: string): TerminalTab[] {
+  try {
+    const raw = sessionStorage.getItem(terminalTabsKey(deviceId))
+    if (raw) {
+      const parsed = JSON.parse(raw) as TerminalTab[]
+      const valid = parsed.filter(
+        (tab) => typeof tab?.id === 'string' && tab.id.length > 0 && typeof tab.title === 'string'
+      )
+      if (valid.length > 0) return valid
+    }
+  } catch {
+    // Fall through to a fresh session.
+  }
+  return [{ id: crypto.randomUUID(), title: 'Terminal 1', cwd }]
+}
+
 export function TerminalPage() {
   const { device, deviceId } = useDevice()
   const { mode, devices } = useTower()
@@ -101,9 +122,20 @@ export function TerminalPage() {
   const [searchParams] = useSearchParams()
   const initialCwd = searchParams.get('cwd') || ''
 
-  const [tabs, setTabs] = useState<TerminalTab[]>([{ id: '1', title: 'Terminal 1', cwd: initialCwd }])
-  const [activeTab, setActiveTab] = useState('1')
-  const [statuses, setStatuses] = useState<Record<string, TabStatus>>({ '1': 'connecting' })
+  const [tabs, setTabs] = useState<TerminalTab[]>(() => loadTabs(deviceId, initialCwd))
+  const [activeTab, setActiveTab] = useState(() => tabs[0]?.id ?? '')
+  const [statuses, setStatuses] = useState<Record<string, TabStatus>>(() =>
+    Object.fromEntries(tabs.map((tab) => [tab.id, 'connecting' as TabStatus]))
+  )
+
+  useEffect(() => {
+    if (!deviceId) return
+    try {
+      sessionStorage.setItem(terminalTabsKey(deviceId), JSON.stringify(tabs))
+    } catch {
+      // Storage can be disabled; sessions then live only until refresh.
+    }
+  }, [deviceId, tabs])
 
   const terminalRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const instancesRef = useRef<Map<string, TerminalInstance>>(new Map())
@@ -113,6 +145,7 @@ export function TerminalPage() {
     (tabId: string, term: Terminal, cwd?: string) => {
       const connection = device.getClient().terminal.connect({
         cwd,
+        sessionId: tabId,
         autoReconnect: true,
         maxReconnectAttempts: 5,
         reconnectDelay: 1000,
@@ -285,7 +318,7 @@ export function TerminalPage() {
   }, [])
 
   const addTab = useCallback(() => {
-    const newId = String(Date.now())
+    const newId = crypto.randomUUID()
     setTabs((prev) => [...prev, { id: newId, title: `Terminal ${prev.length + 1}` }])
     setActiveTab(newId)
   }, [])

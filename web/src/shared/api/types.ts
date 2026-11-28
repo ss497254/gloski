@@ -485,6 +485,8 @@ export type WebSocketConnectionState = 'connecting' | 'open' | 'closing' | 'clos
 export interface TerminalOptions {
   /** Initial working directory */
   cwd?: string
+  /** Stable session id; reattaches to a live PTY after a refresh or reconnect */
+  sessionId?: string
   /** Auto-reconnect on disconnect (default: true) */
   autoReconnect?: boolean
   /** Max reconnect attempts (default: 5) */

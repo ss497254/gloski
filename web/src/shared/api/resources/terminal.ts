@@ -82,10 +82,13 @@ export class TerminalResource {
    * Get WebSocket URL for terminal connection
    * @param cwd - Initial working directory (optional)
    */
-  getWebSocketUrl(cwd?: string): string {
+  getWebSocketUrl(cwd?: string, sessionId?: string): string {
     const params: Record<string, string> = {}
     if (cwd) {
       params.cwd = cwd
+    }
+    if (sessionId) {
+      params.session = sessionId
     }
     return this.http.buildWebSocketUrl('/terminal', params)
   }
@@ -95,7 +98,7 @@ export class TerminalResource {
    * @param options - Terminal options
    */
   connect(options: TerminalOptions = {}): TerminalConnection {
-    const url = this.getWebSocketUrl(options.cwd)
+    const url = this.getWebSocketUrl(options.cwd, options.sessionId)
     return new TerminalConnection(url, options)
   }
 }

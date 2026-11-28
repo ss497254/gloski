@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/master/agentstream"
 )
@@ -37,12 +38,15 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 	}
 	defer connection.Close()
 
-	output, id, err := d.agentService.OpenTerminal(deviceID, query.Get("cwd"), cols, rows)
+	sessionID := query.Get("session")
+	output, id, err := d.agentService.OpenTerminal(deviceID, query.Get("cwd"), cols, rows, sessionID)
 	if err != nil {
 		closeTerminalSocket(connection, websocket.CloseTryAgainLater, "agent is not connected")
 		return
 	}
-	defer func() { _ = d.agentService.CloseTerminal(deviceID, id) }()
+	// A closed browser tab detaches the shell; it is killed only on explicit
+	// close or after the agent's idle timeout.
+	defer func() { _ = d.agentService.DetachTerminal(deviceID, id) }()
 
 	stop := make(chan struct{})
 	defer close(stop)
@@ -99,6 +103,23 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+}
+
+func (d *deviceHandlers) handleListTerminals(w http.ResponseWriter, r *http.Request) {
+	info, err := d.agentService.ListTerminals(r.Context(), r.PathValue("id"))
+	if err != nil {
+		d.writeDeviceError(w, r.PathValue("id"), err)
+		return
+	}
+	httpapi.SuccessWithMessage(w, map[string]any{"terminals": info})
+}
+
+func (d *deviceHandlers) handleCloseTerminal(w http.ResponseWriter, r *http.Request) {
+	if err := d.agentService.CloseTerminal(r.PathValue("id"), r.PathValue("sessionId")); err != nil {
+		d.writeDeviceError(w, r.PathValue("id"), err)
+		return
+	}
+	httpapi.SuccessWithMessage(w, nil)
 }
 
 func terminalSize(raw string, fallback uint32) uint32 {

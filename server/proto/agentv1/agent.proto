@@ -24,6 +24,7 @@ message AgentMessage {
     CheckResult check_result = 9;
     JobStarted job_started = 10;
     HostToolResult host_tool_result = 11;
+    TerminalListResult terminal_list_result = 12;
   }
 }
 
@@ -46,6 +47,8 @@ message MasterMessage {
     PolicyUpdate policy_update = 15;
     StatsStreamControl stats_stream = 16;
     HostToolRequest host_tool = 17;
+    TerminalDetach terminal_detach = 18;
+    TerminalListRequest terminal_list = 19;
   }
 }
 
@@ -272,6 +275,19 @@ message TerminalOpen {
   string cwd = 1;
   uint32 cols = 2;
   uint32 rows = 3;
+  // session_id reattaches to an existing detached PTY instead of starting a
+  // new shell. The master keeps it stable across browser refreshes.
+  string session_id = 4;
+}
+
+// TerminalDetach keeps the PTY running in the agent after the browser closes
+// its WebSocket. It is stopped after an idle timeout or an explicit close.
+message TerminalDetach {}
+
+message TerminalListRequest {}
+
+message TerminalListResult {
+  string json = 1;
 }
 
 message TerminalInput {

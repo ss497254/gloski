@@ -1,6 +1,9 @@
 package agentstream
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 
 	"github.com/google/uuid"
@@ -99,12 +102,15 @@ func (o *TerminalOutput) Next(stop <-chan struct{}) ([]byte, bool) {
 }
 
 // OpenTerminal starts a PTY session on an agent and returns its output.
-func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32) (*TerminalOutput, string, error) {
+func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32, sessionID string) (*TerminalOutput, string, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, "", err
 	}
-	id := uuid.NewString()
+	id := sessionID
+	if id == "" {
+		id = uuid.NewString()
+	}
 	output := newTerminalOutput()
 	conn.mu.Lock()
 	conn.terms[id] = output
@@ -113,7 +119,7 @@ func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32) (*Term
 	message := &agentv1.MasterMessage{
 		RequestId: id,
 		Payload: &agentv1.MasterMessage_TerminalOpen{
-			TerminalOpen: &agentv1.TerminalOpen{Cwd: cwd, Cols: cols, Rows: rows},
+			TerminalOpen: &agentv1.TerminalOpen{Cwd: cwd, Cols: cols, Rows: rows, SessionId: sessionID},
 		},
 	}
 	if err := conn.send(message); err != nil {
@@ -151,6 +157,48 @@ func (svc *Service) ResizeTerminal(deviceID, id string, cols, rows uint32) error
 			TerminalResize: &agentv1.TerminalResize{Cols: cols, Rows: rows},
 		},
 	})
+}
+
+// DetachTerminal leaves an agent PTY running while no browser is attached.
+func (svc *Service) DetachTerminal(deviceID, id string) error {
+	conn, err := svc.connection(deviceID)
+	if err != nil {
+		return err
+	}
+	return conn.send(&agentv1.MasterMessage{
+		RequestId: id,
+		Payload:   &agentv1.MasterMessage_TerminalDetach{TerminalDetach: &agentv1.TerminalDetach{}},
+	})
+}
+
+// TerminalInfo describes one live PTY on a device.
+type TerminalInfo struct {
+	ID         string `json:"id"`
+	CWD        string `json:"cwd"`
+	StartedAt  string `json:"started_at"`
+	DetachedAt string `json:"detached_at,omitempty"`
+}
+
+// ListTerminals returns the PTY sessions still alive on an agent.
+func (svc *Service) ListTerminals(ctx context.Context, deviceID string) ([]TerminalInfo, error) {
+	reply, err := svc.request(ctx, deviceID, &agentv1.MasterMessage{
+		Payload: &agentv1.MasterMessage_TerminalList{TerminalList: &agentv1.TerminalListRequest{}},
+	}, processRequestTimeout)
+	if err != nil {
+		return nil, err
+	}
+	result := reply.GetTerminalListResult()
+	if result == nil {
+		return nil, errors.New("agent returned no terminal list")
+	}
+	var info []TerminalInfo
+	if err := json.Unmarshal([]byte(result.GetJson()), &info); err != nil {
+		return nil, err
+	}
+	if info == nil {
+		info = []TerminalInfo{}
+	}
+	return info, nil
 }
 
 // CloseTerminal closes an agent PTY session.

@@ -315,6 +315,8 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 		conn.respond(message.RequestId, message)
 	case *agentv1.AgentMessage_HostToolResult:
 		conn.respond(message.RequestId, message)
+	case *agentv1.AgentMessage_TerminalListResult:
+		conn.respond(message.RequestId, message)
 	case *agentv1.AgentMessage_TerminalOutput:
 		conn.terminalOutput(message.RequestId, payload.TerminalOutput)
 	}

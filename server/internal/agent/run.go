@@ -289,9 +289,11 @@ func (w *Runtime) detach() {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Terminals survive a dropped stream: mark them detached so their PTYs keep
+	// running into the replay buffer until a viewer returns or the idle timer
+	// ends them.
 	for id, session := range w.terms {
-		session.close()
-		delete(w.terms, id)
+		w.detachTerminal(id, session)
 	}
 }
 
@@ -414,6 +416,10 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		w.terminalInput(message.RequestId, payload.TerminalInput.GetData())
 	case *agentv1.MasterMessage_TerminalResize:
 		w.resizeTerminal(message.RequestId, payload.TerminalResize.GetCols(), payload.TerminalResize.GetRows())
+	case *agentv1.MasterMessage_TerminalDetach:
+		w.terminalDetach(message.RequestId)
+	case *agentv1.MasterMessage_TerminalList:
+		go w.handleTerminalList(message.RequestId)
 	case *agentv1.MasterMessage_TerminalClose:
 		w.closeTerminal(message.RequestId)
 	case *agentv1.MasterMessage_PolicyUpdate:
