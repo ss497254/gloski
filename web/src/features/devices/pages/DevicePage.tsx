@@ -47,7 +47,7 @@ export function DevicePage() {
         <BtopView
           device={managedDevice}
           stats={live.stats ?? managedDevice.stats ?? null}
-          processes={live.processes}
+          liveSamples={live.liveSamples}
           connected={live.connected}
           history={history}
         />

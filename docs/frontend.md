@@ -36,7 +36,7 @@ dashboard cards, and device pages.
 | `/devices` | Device list, search/filter, lifecycle controls, and agent deployment |
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
 | `/health` | Master self-test, fleet health verdict, and per-device check matrix |
-| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live stats, metric history charts, searchable processes, disks |
+| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (including per-mount disk & load), disks & filesystems, host & network interfaces |
 | `/devices/:deviceId/files` | File browser and text/media viewer & editor |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status & reconnect |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
@@ -63,9 +63,11 @@ bookmarks.
   with a device switcher dropdown (preserving the current tab across switches),
   live status/platform/uptime, equal-width `Overview | Terminal | Files | Jobs | Settings`
   tabs, and inline recovery controls when offline. Overview streams live stats
-  via `stats:<deviceId>` on `/api/fleet/ws` with 1-minute metric history charts
-  and a searchable, sortable process table; Settings manages disconnect policy,
-  agent lifecycle actions, recent changes, and removal.
+  via `stats:<deviceId>` on `/api/fleet/ws` (with zero HTTP polling) alongside
+  `5m | 30m | 1h` metric history charts (CPU, Memory, per-mount Disk Usage, Load
+  Average, Network In/Out), a Disks & Filesystems breakdown, and Host & Network
+  Interfaces; Settings manages disconnect policy, agent lifecycle actions,
+  recent changes, and removal.
 - **Request correlation:** every master API call sends an `X-Request-ID` header
   and logs request ID, method, path, duration, and redacted JSON summaries to
   the browser console so browser actions match `api id=...` lines in the master

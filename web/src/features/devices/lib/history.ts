@@ -1,4 +1,13 @@
+import type { SystemStats } from '@/shared/api'
 import type { MetricSample } from '@/shared/tower'
+
+export type ChartRange = '5m' | '30m' | '1h'
+
+const RANGE_MS: Record<ChartRange, number> = {
+  '5m': 5 * 60 * 1000,
+  '30m': 30 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+}
 
 export interface HistoryPoint {
   // MetricsChart takes records with a string index signature.
@@ -43,4 +52,28 @@ export function fillGaps(points: HistoryPoint[], intervalMs: number, cap: number
 export function chartCeiling(points: Array<{ value: number | null }>, floor: number): number {
   const peak = points.reduce((highest, point) => Math.max(highest, point.value ?? 0), 0)
   return Math.max(floor, Math.ceil((peak * 1.2) / floor) * floor)
+}
+
+/**
+ * Merge master-recorded DB points with live WebSocket stats samples within the
+ * selected chart window, dropping live points already covered by DB rows.
+ */
+export function mergeLivePoints(
+  dbPoints: HistoryPoint[],
+  liveSamples: Array<{ ts: string; stats: SystemStats }>,
+  pick: (stats: SystemStats) => number | null,
+  range: ChartRange,
+  nowMs: number
+): HistoryPoint[] {
+  const cutoff = nowMs - RANGE_MS[range]
+  const filteredDb = dbPoints.filter((point) => Date.parse(point.ts) >= cutoff)
+  const lastDbMs = filteredDb.length > 0 ? Date.parse(filteredDb[filteredDb.length - 1].ts) : 0
+  const appended = liveSamples
+    .map((sample) => ({ ts: sample.ts, value: pick(sample.stats), ms: Date.parse(sample.ts) }))
+    .filter(
+      (point): point is { ts: string; value: number; ms: number } =>
+        point.value !== null && point.ms >= cutoff && point.ms > lastDbMs
+    )
+    .map(({ ts, value }) => ({ ts, value }))
+  return [...filteredDb, ...appended]
 }

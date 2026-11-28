@@ -115,10 +115,10 @@ both refuse a protected root and anything below it, except under `/tmp`.
 File contents no longer travel on the gRPC stream. A download or upload sends a
 `FileTransfer` with a one-time id, and the agent makes one HTTP request to
 `/agent/transfer/{id}` on the same agent port (unix socket for the local agent).
-`ProtocolVersion` is 5 (detached services, PID/disconnect policy, and live
-policy updates); agents built before this change are refused and reinstalled by
-the lifecycle. Listing, stat, rename, delete and the editor's small text reads
-stay on gRPC.
+`ProtocolVersion` is 6 (detached services, PID/disconnect policy, live policy
+updates, and on-demand stats stream control); agents built before this change
+are refused and reinstalled by the lifecycle. Listing, stat, rename, delete and
+the editor's small text reads stay on gRPC.
 
 Job logs are capped at 10 MB each and a daily maintenance pass runs job/check/metric
 pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`).

@@ -114,7 +114,7 @@ All routes are **auth**.
 | `GET` | `/api/devices/{id}/actions` | — | wrapped `{"actions":[DeviceAction]}`, newest first, at most 20 |
 | `POST` | `/api/devices/{id}/actions/{actionId}/undo` | — | wrapped `{"undone":true}`; `400` when the action is not reversible or was already undone |
 | `PATCH` | `/api/devices/{id}/policy` | `on_disconnect` (`keep_running` \| `stop_after_grace`), `disconnect_grace_sec` | wrapped `Device`; pushes the updated policy to a connected agent immediately |
-| `GET` | `/api/devices/{id}/history` | `metric` (empty = all), `range` (default `24h`), `limit` | wrapped `{"samples":[MetricSample],"metric":"...","range":"24h0m0s"}`; `400` for a bad range or limit, `404` for an unknown device |
+| `GET` | `/api/devices/{id}/history` | `metric` (empty = all), `range` (default `1h`, capped at `1h`), `limit` | wrapped `{"samples":[MetricSample],"metric":"...","range":"1h0m0s"}`; `400` for a bad range or limit, `404` for an unknown device |
 | `GET` | `/api/deployments` | — | wrapped `{"deployments":[Deployment]}` |
 | `GET` | `/api/deployments/{id}` | — | wrapped `Deployment` |
 | `GET` | `/api/tailnet/peers` | — | wrapped `available`, `backend_state`, `self`, `peers`; `available:false` plus `error` when tailscaled is unreachable |
@@ -157,10 +157,11 @@ undoable, because the master knows the previous wanted state; a trust-host
 change is logged but cannot be reversed.
 
 A `MetricSample` has `device_id`, `metric`, `ts` and `value`. Samples are
-recorded by the master from heartbeats, at most once every five minutes per
-device and metric; the chart metrics are `cpu`, `memory`, `swap`, `load1`, `network_rx`,
-`network_tx` and `disk:<mount_point>` (percent used). Results are ordered
-oldest first, so they can be passed straight to a chart.
+recorded by the master from heartbeats, at most once every ten seconds per
+device and metric within a rolling 1-hour window; the chart metrics are `cpu`,
+`memory`, `swap`, `load1`, `network_rx`, `network_tx` and `disk:<mount_point>`
+(percent used). Results are ordered oldest first, so they can be passed
+straight to a chart.
 
 Device and Deployment objects exclude internal credentials (`token`, `machine_id`)
 from JSON responses.
@@ -238,15 +239,16 @@ WebSocket.
 All WebSocket handshakes go through the same origin check as writes.
 
 **Fleet** (`/api/fleet/ws`) is the global dashboard WebSocket. It accepts text
-JSON subscription frames (`{"action":"subscribe"|"unsubscribe","topics":["stats:<deviceId>","jobs:<deviceId>","job_logs:<jobId>"]}`)
+JSON subscription frames (`{"action":"subscribe"|"unsubscribe","topics":["fleet:stats","stats:<deviceId>","jobs:<deviceId>","job_logs:<jobId>","scripts"]}`)
 and sends text JSON events:
 
 1. `{"type":"snapshot","devices":[Device]}` immediately on connect.
-2. `{"type":"devices","devices":[Device]}` whenever the fleet changes.
-3. `{"type":"script.updated"|"script.deleted", ...}` and `{"type":"notification", ...}` globally.
-4. `{"type":"device.stats","device_id":"...","stats":Stats}` to `stats:<deviceId>` subscribers on each heartbeat.
-5. `{"type":"job.updated"|"job.deleted", ...}` to `jobs:<deviceId>` subscribers.
-6. `{"type":"job.log","job_id":"...","delta":{"start_offset":...,"end_offset":...,"data":...}}` to `job_logs:<jobId>` subscribers.
+2. `{"type":"devices","devices":[Device]}` only when fleet membership, status, deployment, or policy changes (never on routine heartbeats).
+3. `{"type":"notification", ...}` globally.
+4. `{"type":"script.updated"|"script.deleted", ...}` only to `scripts` subscribers.
+5. `{"type":"device.stats","device_id":"...","stats":Stats}` only to `stats:<deviceId>` or `fleet:stats` subscribers (immediately on subscribe, and every 2 seconds from connected agents while subscribed; reverts to default 10-second idle heartbeats when unsubscribed).
+6. `{"type":"job.updated"|"job.deleted", ...}` only to `jobs:<deviceId>` subscribers.
+7. `{"type":"job.log","job_id":"...","delta":{"start_offset":...,"end_offset":...,"data":...}}` only to `job_logs:<jobId>` subscribers.
 
 A slow client is dropped rather than stalling heartbeats. The server pings
 every 25 seconds and expects a pong within 60 seconds.

@@ -109,19 +109,19 @@ history to the newest 20 rows per `(check_id, device_id)` pair.
 ### `metric_samples`
 
 One row per metric value recorded from a device heartbeat. The master writes at
-most one sample per (device, metric) every five minutes.
+most one sample per (device, metric) every ten seconds, keeping a rolling
+1-hour window.
 
 | Column | Meaning |
 |---|---|
 | `device_id`, `metric` | The series this value belongs to |
 | `ts` | When the master sampled it (UTC) |
-| `day` | `ts` formatted as `YYYY-MM-DD` (stored explicitly for SQLite daily rollups) |
+| `day` | `ts` formatted as `YYYY-MM-DD` |
 | `value` | Metric value (% for CPU, memory, swap, disks; load1; bytes/sec for network rates) |
 
 Metric names are `cpu`, `memory`, `swap`, `load1`, `network_rx`, `network_tx`,
-and `disk:<mount_point>`. The daily maintenance pass keeps full resolution for
-7 days, then one sample per `(device, metric, day)` up to 365 days, and deletes
-older rows.
+and `disk:<mount_point>`. Samples older than one hour are pruned on write and
+during the daily maintenance pass.
 
 ### `device_actions`
 

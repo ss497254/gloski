@@ -32,7 +32,7 @@ export function JobForm() {
   const { deviceId } = useDevice()
   const tower = useTowerOptional()
   const isTower = tower?.mode === 'tower'
-  const subscribeEvent = tower?.subscribeEvent
+  const subscribeTopic = tower?.subscribeTopic
   const { startJob, selectJob, draftScript, loadScriptIntoRunner } = useJobs()
 
   const [savedScripts, setSavedScripts] = useState<Script[]>([])
@@ -64,8 +64,8 @@ export function JobForm() {
 
   useEffect(() => {
     void loadLibrary()
-    if (!subscribeEvent) return
-    return subscribeEvent((event) => {
+    if (!subscribeTopic) return
+    return subscribeTopic('scripts', (event) => {
       if (event.type === 'script.updated' && event.script) {
         const updated = event.script
         setSavedScripts((prev) => {
@@ -77,7 +77,7 @@ export function JobForm() {
         setSavedScripts((prev) => prev.filter((s) => s.id !== event.script_id))
       }
     })
-  }, [loadLibrary, subscribeEvent])
+  }, [loadLibrary, subscribeTopic])
 
   const applyScriptToForm = useCallback(
     (sc: Script | null) => {

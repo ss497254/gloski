@@ -134,6 +134,12 @@ export function TowerProvider({ children }: { children: ReactNode }) {
             })
           }
 
+          if (event.type === 'device.stats' && event.device_id && event.stats) {
+            const devId = event.device_id
+            const nextStats = event.stats
+            setDevices((current) => current.map((d) => (d.id === devId ? { ...d, stats: nextStats } : d)))
+          }
+
           if (event.type === 'notification' && event.notification) {
             const n = event.notification
             const fn =
@@ -147,7 +153,7 @@ export function TowerProvider({ children }: { children: ReactNode }) {
             fn(n.title, n.message ? { description: n.message } : undefined)
           }
 
-          // Fan out to global listeners (e.g. script updates).
+          // Fan out to global listeners.
           for (const listener of globalListenersRef.current) {
             listener(event)
           }
@@ -155,11 +161,13 @@ export function TowerProvider({ children }: { children: ReactNode }) {
           // Fan out to topic subscribers.
           const topics: string[] = []
           if (event.type === 'device.stats' && event.device_id) {
-            topics.push(`stats:${event.device_id}`)
+            topics.push(`stats:${event.device_id}`, 'fleet:stats')
           } else if ((event.type === 'job.updated' || event.type === 'job.deleted') && event.device_id) {
             topics.push(`jobs:${event.device_id}`)
           } else if (event.type === 'job.log' && event.job_id) {
             topics.push(`job_logs:${event.job_id}`)
+          } else if (event.type === 'script.updated' || event.type === 'script.deleted') {
+            topics.push('scripts')
           }
           for (const topic of topics) {
             const listeners = topicListenersRef.current.get(topic)

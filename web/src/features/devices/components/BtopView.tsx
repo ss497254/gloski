@@ -1,11 +1,19 @@
-import type { ProcessInfo, SystemStats } from '@/shared/api'
-import { MetricsChart, ProgressBar, SearchInput, StatusDot, type StatusTone } from '@/shared/components'
-import { chartCeiling, fillGaps, pointsForMetric } from '@/features/devices/lib/history'
-import { cn, formatBytes, formatUptime } from '@/shared/lib/utils'
+import type { SystemStats } from '@/shared/api'
+import type { LiveStatsSample } from '../hooks/useDeviceStats'
+import { MetricsChart, ProgressBar, StatusDot, type StatusTone } from '@/shared/components'
+import {
+  chartCeiling,
+  fillGaps,
+  mergeLivePoints,
+  pointsForMetric,
+  type ChartRange,
+} from '@/features/devices/lib/history'
+import { cn, formatBytes, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
 import type { FleetDevice, MetricSample } from '@/shared/tower'
 import { Card, CardContent, CardHeader, CardTitle } from '@/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/ui/table'
-import { ArrowDown, ArrowUp, Cpu, HardDrive, MemoryStick, Server } from 'lucide-react'
+import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
+import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs'
+import { Activity, Cpu, HardDrive, MemoryStick, Network, Server } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 const toneText: Record<StatusTone, string> = {
@@ -19,7 +27,7 @@ const toneText: Record<StatusTone, string> = {
 interface BtopViewProps {
   device: FleetDevice
   stats: SystemStats | null
-  processes: ProcessInfo[]
+  liveSamples?: LiveStatsSample[]
   connected: boolean
   history?: MetricSample[]
 }
@@ -27,8 +35,10 @@ interface BtopViewProps {
 const metric = {
   cpu: 'cpu',
   memory: 'memory',
+  load: 'load1',
   rx: 'network_rx',
   tx: 'network_tx',
+  disk: (mount: string) => `disk:${mount}`,
 }
 
 function usageTone(percent: number): StatusTone {
@@ -37,40 +47,23 @@ function usageTone(percent: number): StatusTone {
   return 'success'
 }
 
-type ProcessSortKey = 'cpu' | 'memory' | 'rss'
+export function BtopView({ device, stats, liveSamples = [], connected, history = [] }: BtopViewProps) {
+  const [selectedMount, setSelectedMount] = useState<string>('')
+  const [chartRange, setChartRange] = useState<ChartRange>('5m')
 
-export function BtopView({ device, stats, processes, connected, history = [] }: BtopViewProps) {
-  const [procQuery, setProcQuery] = useState('')
-  const [procSort, setProcSort] = useState<ProcessSortKey>('cpu')
-  const [procDesc, setProcDesc] = useState(true)
+  const usableDisks = useMemo(() => {
+    const list = (stats?.disks ?? []).filter((d) => d.total > 0)
+    return [...list].sort((a, b) => {
+      if (a.mount_point === '/') return -1
+      if (b.mount_point === '/') return 1
+      return b.total - a.total
+    })
+  }, [stats?.disks])
 
-  const filteredProcesses = useMemo(() => {
-    const q = procQuery.trim().toLowerCase()
-    const list = q
-      ? processes.filter(
-          (p) =>
-            p.command?.toLowerCase().includes(q) ||
-            p.name?.toLowerCase().includes(q) ||
-            p.user?.toLowerCase().includes(q) ||
-            String(p.pid).includes(q)
-        )
-      : processes
-    return [...list]
-      .sort((a, b) => {
-        const diff = a[procSort] - b[procSort]
-        return procDesc ? -diff : diff
-      })
-      .slice(0, 25)
-  }, [processes, procQuery, procSort, procDesc])
-
-  const toggleSort = (key: ProcessSortKey) => {
-    if (procSort === key) {
-      setProcDesc((prev) => !prev)
-    } else {
-      setProcSort(key)
-      setProcDesc(true)
-    }
-  }
+  const activeDisk = useMemo(() => {
+    if (usableDisks.length === 0) return null
+    return usableDisks.find((d) => d.mount_point === selectedMount) ?? usableDisks[0]
+  }, [usableDisks, selectedMount])
 
   if (!stats) {
     return (
@@ -82,30 +75,116 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
 
   const cpu = stats.cpu.usage_percent
   const memory = stats.memory.used_percent
-  const sampleInterval = 5 * 60 * 1000
-  const cpuHistory = fillGaps(pointsForMetric(history, metric.cpu), sampleInterval, 500)
-  const memoryHistory = fillGaps(pointsForMetric(history, metric.memory), sampleInterval, 500)
-  const rxHistory = fillGaps(pointsForMetric(history, metric.rx), sampleInterval, 500)
-  const txHistory = fillGaps(pointsForMetric(history, metric.tx), sampleInterval, 500)
-  const activeIfaces = (stats.network.interfaces ?? []).filter((iface) => iface.up && iface.name !== 'lo')
+  const sampleInterval = 30 * 1000
+  const latestMs =
+    liveSamples.length > 0
+      ? Date.parse(liveSamples[liveSamples.length - 1].ts)
+      : history.length > 0
+        ? Date.parse(history[history.length - 1].ts)
+        : 0
+
+  const cpuHistory = fillGaps(
+    mergeLivePoints(
+      pointsForMetric(history, metric.cpu),
+      liveSamples,
+      (s) => s.cpu.usage_percent,
+      chartRange,
+      latestMs
+    ),
+    sampleInterval,
+    500
+  )
+  const memoryHistory = fillGaps(
+    mergeLivePoints(
+      pointsForMetric(history, metric.memory),
+      liveSamples,
+      (s) => s.memory.used_percent,
+      chartRange,
+      latestMs
+    ),
+    sampleInterval,
+    500
+  )
+  const loadHistory = fillGaps(
+    mergeLivePoints(pointsForMetric(history, metric.load), liveSamples, (s) => s.load_avg.load1, chartRange, latestMs),
+    sampleInterval,
+    500
+  )
+  const rxHistory = fillGaps(
+    mergeLivePoints(pointsForMetric(history, metric.rx), liveSamples, (s) => s.network.rx_rate, chartRange, latestMs),
+    sampleInterval,
+    500
+  )
+  const txHistory = fillGaps(
+    mergeLivePoints(pointsForMetric(history, metric.tx), liveSamples, (s) => s.network.tx_rate, chartRange, latestMs),
+    sampleInterval,
+    500
+  )
+  const diskHistory = activeDisk
+    ? fillGaps(
+        mergeLivePoints(
+          pointsForMetric(history, metric.disk(activeDisk.mount_point)),
+          liveSamples,
+          (s) => {
+            const found = s.disks?.find((d) => d.mount_point === activeDisk.mount_point)
+            return found ? found.used_percent : null
+          },
+          chartRange,
+          latestMs
+        ),
+        sampleInterval,
+        500
+      )
+    : []
+
+  const interfaces = (stats.network.interfaces ?? []).filter((iface) => iface.name !== 'lo')
   const perCore = stats.cpu.per_core ?? []
+  const loadCeiling = Math.max(1, stats.cpu.cores || 1, chartCeiling(loadHistory, 1))
+  const bootIso = stats.boot_time > 0 ? new Date(stats.boot_time * 1000).toISOString() : ''
+
+  const online = device.status === 'online'
+  const isLive = online && connected
 
   return (
     <div className="space-y-4">
-      {/* 2x2 live vitals + metric history grid */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+          <StatusDot status={isLive ? 'online' : online ? 'connecting' : 'offline'} className="size-1.5" />
+          {!online ? 'Cached snapshot (device offline)' : connected ? 'Live stats stream' : 'Reconnecting…'}
+        </span>
+        <Tabs value={chartRange} onValueChange={(v) => setChartRange(v as ChartRange)}>
+          <TabsList>
+            <TabsTrigger value="5m" className="px-2.5 text-xs">
+              5m
+            </TabsTrigger>
+            <TabsTrigger value="30m" className="px-2.5 text-xs">
+              30m
+            </TabsTrigger>
+            <TabsTrigger value="1h" className="px-2.5 text-xs">
+              1h
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+
+      {/* Single unified view per metric: live value + details + history chart */}
       <div className="grid gap-3 sm:grid-cols-2">
         <MetricsChart
-          title="CPU"
-          icon={<Cpu className="size-4 text-primary" />}
+          title="CPU Usage"
+          icon={<Cpu className="size-3.5" />}
+          data={cpuHistory}
+          dataKey="value"
+          color="hsl(221, 83%, 53%)"
+          unit="%"
           currentValue={cpu}
-          subtitle={`${stats.cpu.cores} cores · usr ${stats.cpu.user.toFixed(0)}% · sys ${stats.cpu.system.toFixed(0)}%`}
+          subtitle={`${stats.cpu.cores} cores · usr ${stats.cpu.user.toFixed(0)}% · sys ${stats.cpu.system.toFixed(0)}%${stats.cpu.iowait > 0.5 ? ` · io ${stats.cpu.iowait.toFixed(0)}%` : ''}`}
           headerExtra={
             perCore.length > 0 ? (
-              <div className="flex h-3 items-end gap-0.5" title="Per-core utilization">
+              <div className="flex items-end gap-0.5 h-3.5" title="Per-core utilization">
                 {perCore.slice(0, 32).map((corePct, idx) => (
                   <div
                     key={idx}
-                    className="flex h-full flex-1 items-end overflow-hidden rounded-xs bg-muted"
+                    className="flex-1 bg-muted rounded-xs overflow-hidden h-full flex items-end"
                     title={`Core ${idx}: ${corePct.toFixed(0)}%`}
                   >
                     <div
@@ -120,61 +199,161 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
               </div>
             ) : undefined
           }
-          data={cpuHistory}
-          dataKey="value"
-          color="hsl(221, 83%, 53%)"
-          unit="%"
         />
+
         <MetricsChart
-          title="Memory"
-          icon={<MemoryStick className="size-4 text-success" />}
-          currentValue={memory}
-          subtitle={`${formatBytes(stats.memory.used)} / ${formatBytes(stats.memory.total)} · ${formatBytes(stats.memory.available)} free${stats.swap.total > 0 ? ` · swap ${stats.swap.used_percent.toFixed(0)}%` : ''}`}
+          title="Memory Usage"
+          icon={<MemoryStick className="size-3.5" />}
           data={memoryHistory}
           dataKey="value"
           color="hsl(142, 71%, 45%)"
           unit="%"
+          currentValue={memory}
+          subtitle={`${formatBytes(stats.memory.used)} / ${formatBytes(stats.memory.total)} · ${formatBytes(stats.memory.available)} avail`}
+          headerExtra={
+            stats.swap.total > 0 ? (
+              <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
+                <span>swap</span>
+                <ProgressBar value={stats.swap.used_percent} size="sm" variant="auto" className="flex-1" />
+                <span>
+                  {formatBytes(stats.swap.used)} / {formatBytes(stats.swap.total)} ({stats.swap.used_percent.toFixed(0)}
+                  %)
+                </span>
+              </div>
+            ) : undefined
+          }
         />
+
         <MetricsChart
-          title="Network in"
-          icon={<ArrowDown className="size-4 text-info" />}
-          currentValue={stats.network.rx_rate}
-          subtitle={`total ${formatBytes(stats.network.total_rx)}`}
+          title="Disk Usage"
+          icon={<HardDrive className="size-3.5" />}
+          data={diskHistory}
+          dataKey="value"
+          color="hsl(38, 92%, 50%)"
+          unit="%"
+          currentValue={activeDisk ? activeDisk.used_percent : null}
+          subtitle={
+            activeDisk
+              ? `${activeDisk.mount_point} · ${formatBytes(activeDisk.free)} free of ${formatBytes(activeDisk.total)}`
+              : 'No mounted filesystems'
+          }
+          headerExtra={
+            usableDisks.length > 1 ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">Mount</span>
+                <div className="w-44">
+                  <NativeSelect
+                    size="sm"
+                    aria-label="Disk mount history"
+                    value={activeDisk?.mount_point ?? ''}
+                    onChange={(e) => setSelectedMount(e.target.value)}
+                    className="h-7 text-xs font-mono"
+                  >
+                    {usableDisks.map((d) => (
+                      <NativeSelectOption key={d.mount_point} value={d.mount_point}>
+                        {d.mount_point} ({d.used_percent.toFixed(0)}%)
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+            ) : undefined
+          }
+        />
+
+        <MetricsChart
+          title="Load Average (1m)"
+          icon={<Activity className="size-3.5" />}
+          data={loadHistory}
+          dataKey="value"
+          color="hsl(24, 95%, 53%)"
+          unit=""
+          max={loadCeiling}
+          currentValue={stats.load_avg.load1}
+          formatValue={(v) => v.toFixed(2)}
           neutralTone
+          subtitle={`5m ${stats.load_avg.load5.toFixed(2)} · 15m ${stats.load_avg.load15.toFixed(2)} · ${stats.processes} procs`}
+        />
+
+        <MetricsChart
+          title="Network In"
+          icon={<Network className="size-3.5" />}
           data={rxHistory}
           dataKey="value"
           color="hsl(199, 89%, 48%)"
           unit="B/s"
+          currentValue={stats.network.rx_rate}
           formatValue={(value) => `${formatBytes(value)}/s`}
           max={chartCeiling(rxHistory, 1024)}
-        />
-        <MetricsChart
-          title="Network out"
-          icon={<ArrowUp className="size-4 text-primary" />}
-          currentValue={stats.network.tx_rate}
-          subtitle={`total ${formatBytes(stats.network.total_tx)}`}
           neutralTone
+          subtitle={`total ${formatBytes(stats.network.total_rx)}`}
+        />
+
+        <MetricsChart
+          title="Network Out"
+          icon={<Network className="size-3.5" />}
           data={txHistory}
           dataKey="value"
           color="hsl(262, 83%, 58%)"
           unit="B/s"
+          currentValue={stats.network.tx_rate}
           formatValue={(value) => `${formatBytes(value)}/s`}
           max={chartCeiling(txHistory, 1024)}
+          neutralTone
+          subtitle={`total ${formatBytes(stats.network.total_tx)}`}
         />
       </div>
 
-      {/* Host details + Disks & Interfaces side-by-side */}
+      {/* Dedicated Disks & Filesystems breakdown */}
+      <Card className="gap-0 overflow-hidden py-0">
+        <CardHeader className="flex flex-row items-center justify-between border-b border-border px-4 py-3">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <HardDrive className="size-4 text-muted-foreground" />
+            Disks & Filesystems
+          </CardTitle>
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {usableDisks.length} mount{usableDisks.length === 1 ? '' : 's'}
+          </span>
+        </CardHeader>
+        <div className="divide-y divide-border/60">
+          {usableDisks.map((disk) => (
+            <div key={disk.mount_point} className="grid grid-cols-12 items-center gap-3 px-4 py-2.5 text-xs">
+              <div className="col-span-5 sm:col-span-4 min-w-0">
+                <p className="truncate font-mono font-medium text-foreground">{disk.mount_point}</p>
+                <p className="truncate font-mono text-[10px] text-muted-foreground">
+                  {[disk.device, disk.fs_type].filter(Boolean).join(' · ') || 'filesystem'}
+                </p>
+              </div>
+              <div className="col-span-4 sm:col-span-4">
+                <ProgressBar value={disk.used_percent} size="sm" variant="auto" />
+              </div>
+              <div className="col-span-3 sm:col-span-4 flex items-baseline justify-end gap-3 font-mono">
+                <span className="hidden sm:inline text-muted-foreground">
+                  {formatBytes(disk.used)} / {formatBytes(disk.total)}
+                </span>
+                <span className="hidden md:inline text-muted-foreground">{formatBytes(disk.free)} free</span>
+                <span
+                  className={cn('w-10 text-right tabular-nums font-medium', toneText[usageTone(disk.used_percent)])}
+                >
+                  {disk.used_percent.toFixed(0)}%
+                </span>
+              </div>
+            </div>
+          ))}
+          {usableDisks.length === 0 && (
+            <p className="px-4 py-4 text-xs text-muted-foreground">No mounted filesystems reported</p>
+          )}
+        </div>
+      </Card>
+
+      {/* Host details + Network interfaces split */}
       <div className="grid gap-3 lg:grid-cols-12">
-        <Card className="lg:col-span-5 gap-0 py-0">
-          <CardHeader className="flex flex-row items-center justify-between border-b border-border px-4 py-3">
+        <Card className="lg:col-span-6 gap-0 py-0">
+          <CardHeader className="border-b border-border px-4 py-3">
             <CardTitle className="flex items-center gap-2 text-sm">
               <Server className="size-4 text-muted-foreground" />
-              Host & Agent
+              Host & Runtime
             </CardTitle>
-            <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <StatusDot status={connected ? 'online' : 'connecting'} className="size-1.5" />
-              {connected ? 'Live' : 'Syncing'}
-            </span>
           </CardHeader>
           <CardContent className="divide-y divide-border/60 px-4 py-1 text-xs">
             <div className="flex items-center justify-between gap-4 py-2">
@@ -194,19 +373,24 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
               </div>
             )}
             <div className="flex items-center justify-between gap-4 py-2">
-              <span className="text-muted-foreground">Load average</span>
-              <span className="font-mono text-foreground">
-                {stats.load_avg.load1.toFixed(2)} · {stats.load_avg.load5.toFixed(2)} ·{' '}
-                {stats.load_avg.load15.toFixed(2)}
+              <span className="text-muted-foreground">Memory breakdown</span>
+              <span className="font-mono text-foreground truncate">
+                avail {formatBytes(stats.memory.available)} · cache {formatBytes(stats.memory.cached)} · buf{' '}
+                {formatBytes(stats.memory.buffers)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-4 py-2">
-              <span className="text-muted-foreground">Uptime</span>
-              <span className="font-mono text-foreground">{formatUptime(stats.uptime)}</span>
+              <span className="text-muted-foreground">Uptime / Booted</span>
+              <span className="font-mono text-foreground">
+                {formatUptime(stats.uptime)}
+                {bootIso ? ` (${formatRelativeTime(bootIso)})` : ''}
+              </span>
             </div>
             <div className="flex items-center justify-between gap-4 py-2">
-              <span className="text-muted-foreground">Agent version</span>
-              <span className="font-mono text-foreground">{device.version || 'dev'}</span>
+              <span className="text-muted-foreground">Agent</span>
+              <span className="font-mono text-foreground">
+                {device.version || 'dev'} · {stats.goroutines} goroutines
+              </span>
             </div>
             <div className="flex items-center justify-between gap-4 py-2">
               <span className="text-muted-foreground">Disconnect policy</span>
@@ -219,155 +403,38 @@ export function BtopView({ device, stats, processes, connected, history = [] }: 
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-7 gap-0 overflow-hidden py-0">
+        <Card className="lg:col-span-6 gap-0 overflow-hidden py-0">
           <CardHeader className="flex flex-row items-center justify-between border-b border-border px-4 py-3">
             <CardTitle className="flex items-center gap-2 text-sm">
-              <HardDrive className="size-4 text-muted-foreground" />
-              Mounts & Interfaces
+              <Network className="size-4 text-muted-foreground" />
+              Network Interfaces
             </CardTitle>
             <span className="font-mono text-[11px] text-muted-foreground">
-              {stats.disks.length} mount{stats.disks.length === 1 ? '' : 's'}
+              {interfaces.filter((i) => i.up).length} up
             </span>
           </CardHeader>
           <div className="divide-y divide-border/60">
-            {stats.disks.slice(0, 6).map((disk) => (
-              <div key={disk.mount_point} className="flex items-center gap-3 px-4 py-2.5 text-xs">
-                <div className="w-32 shrink-0 min-w-0">
-                  <p className="truncate font-mono text-foreground">{disk.mount_point}</p>
-                  {disk.fs_type && <p className="text-[10px] text-muted-foreground">{disk.fs_type}</p>}
+            {interfaces.map((iface) => (
+              <div key={iface.name} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <StatusDot status={iface.up ? 'online' : 'offline'} className="size-1.5" />
+                  <span className="font-mono font-medium text-foreground truncate">{iface.name}</span>
                 </div>
-                <ProgressBar value={disk.used_percent} size="sm" variant="auto" className="flex-1" />
-                <span className="w-10 shrink-0 text-right font-mono tabular-nums text-muted-foreground">
-                  {disk.used_percent.toFixed(0)}%
-                </span>
-                <span className="w-28 shrink-0 text-right font-mono text-muted-foreground hidden sm:inline">
-                  {formatBytes(disk.free)} free
-                </span>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                  <span className="text-success">↓ {formatBytes(iface.rx_rate ?? 0)}/s</span>
+                  <span className="text-info">↑ {formatBytes(iface.tx_rate ?? 0)}/s</span>
+                  <span className="hidden sm:inline">
+                    total {formatBytes(iface.rx_bytes)} / {formatBytes(iface.tx_bytes)}
+                  </span>
+                </div>
               </div>
             ))}
-            {stats.disks.length === 0 && <p className="px-4 py-3 text-xs text-muted-foreground">No disks reported</p>}
-
-            {activeIfaces.length > 0 && (
-              <div className="bg-muted/20 px-4 py-2.5">
-                <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Active interfaces
-                </p>
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {activeIfaces.slice(0, 6).map((iface) => (
-                    <div key={iface.name} className="flex items-center justify-between gap-2 text-xs font-mono">
-                      <span className="truncate text-foreground">{iface.name}</span>
-                      <span className="text-muted-foreground shrink-0">
-                        ↓ {formatBytes(iface.rx_rate ?? 0)}/s · ↑ {formatBytes(iface.tx_rate ?? 0)}/s
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {interfaces.length === 0 && (
+              <p className="px-4 py-4 text-xs text-muted-foreground">No network interfaces reported</p>
             )}
           </div>
         </Card>
       </div>
-
-      {/* Processes */}
-      <Card className="gap-0 overflow-hidden py-0">
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-foreground">Processes</h2>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {processes.length} / {stats.processes} total
-            </span>
-          </div>
-          <SearchInput
-            value={procQuery}
-            onChange={setProcQuery}
-            placeholder="Filter by command, user, PID…"
-            className="w-full sm:w-64"
-          />
-        </header>
-        <Table className="text-xs">
-          <TableHeader className="bg-muted/40 hover:bg-muted/40">
-            <TableRow>
-              <TableHead className="px-3 sm:px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-                pid
-              </TableHead>
-              <TableHead className="hidden sm:table-cell px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-                user
-              </TableHead>
-              <TableHead className="px-3 sm:px-4 py-2 text-right text-[10px] uppercase tracking-wider text-muted-foreground">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('cpu')}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  cpu%
-                  {procSort === 'cpu' && (procDesc ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />)}
-                </button>
-              </TableHead>
-              <TableHead className="px-3 sm:px-4 py-2 text-right text-[10px] uppercase tracking-wider text-muted-foreground">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('memory')}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  mem%
-                  {procSort === 'memory' &&
-                    (procDesc ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />)}
-                </button>
-              </TableHead>
-              <TableHead className="hidden sm:table-cell px-4 py-2 text-right text-[10px] uppercase tracking-wider text-muted-foreground">
-                <button
-                  type="button"
-                  onClick={() => toggleSort('rss')}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  rss
-                  {procSort === 'rss' && (procDesc ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />)}
-                </button>
-              </TableHead>
-              <TableHead className="px-3 sm:px-4 py-2 text-[10px] uppercase tracking-wider text-muted-foreground">
-                command
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody className="divide-y divide-border/60">
-            {filteredProcesses.map((process) => (
-              <TableRow key={process.pid} className="hover:bg-muted/50">
-                <TableCell className="px-3 sm:px-4 py-2 font-mono text-muted-foreground">{process.pid}</TableCell>
-                <TableCell className="hidden sm:table-cell px-4 py-2 text-foreground/80">
-                  {process.user || '?'}
-                </TableCell>
-                <TableCell
-                  className={cn(
-                    'px-3 sm:px-4 py-2 text-right font-mono tabular-nums',
-                    toneText[usageTone(process.cpu)]
-                  )}
-                >
-                  {process.cpu.toFixed(1)}
-                </TableCell>
-                <TableCell className="px-3 sm:px-4 py-2 text-right font-mono tabular-nums text-info">
-                  {process.memory.toFixed(1)}
-                </TableCell>
-                <TableCell className="hidden sm:table-cell px-4 py-2 text-right font-mono text-muted-foreground">
-                  {formatBytes(process.rss)}
-                </TableCell>
-                <TableCell
-                  className="max-w-0 min-w-36 truncate px-3 sm:px-4 py-2 text-foreground/90"
-                  title={process.command || process.name}
-                >
-                  {process.command || process.name}
-                </TableCell>
-              </TableRow>
-            ))}
-            {filteredProcesses.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={6} className="px-4 py-4 text-center text-muted-foreground">
-                  {procQuery ? 'No matching processes' : 'No process data yet'}
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </Card>
     </div>
   )
 }

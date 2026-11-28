@@ -103,7 +103,7 @@ function DeviceCard({ device }: { device: FleetDevice }) {
 }
 
 export function DashboardPage() {
-  const { mode, devices, info } = useTower()
+  const { mode, devices, info, subscribeTopic } = useTower()
   const { result: health, refresh: refreshHealth } = useMasterHealth()
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [loading, setLoading] = useState(true)
@@ -134,13 +134,15 @@ export function DashboardPage() {
 
   useEffect(() => {
     if (mode !== 'tower') return
+    const unsubStats = subscribeTopic?.('fleet:stats', () => {})
     const initialLoad = setTimeout(() => void load(), 0)
     const timer = setInterval(() => void load(), 10000)
     return () => {
+      unsubStats?.()
       clearTimeout(initialLoad)
       clearInterval(timer)
     }
-  }, [mode, load])
+  }, [mode, load, subscribeTopic])
 
   if (mode === 'loading') {
     return (

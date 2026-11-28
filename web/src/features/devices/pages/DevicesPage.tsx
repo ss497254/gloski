@@ -36,7 +36,7 @@ import {
   Trash2,
   Wifi,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { DiagnoseDialog } from '../components/DiagnoseDialog'
 import { useDeviceActions } from '../hooks/useDeviceActions'
@@ -327,8 +327,13 @@ function DeviceMobileCard({ device }: { device: FleetDevice }) {
 }
 
 export function DevicesPage() {
-  const { mode, info, devices, error, refresh } = useTower()
+  const { mode, info, devices, error, refresh, subscribeTopic } = useTower()
   const [deployOpen, setDeployOpen] = useState(false)
+
+  useEffect(() => {
+    if (mode !== 'tower' || !subscribeTopic) return
+    return subscribeTopic('fleet:stats', () => {})
+  }, [mode, subscribeTopic])
   const [refreshing, setRefreshing] = useState(false)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all')

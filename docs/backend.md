@@ -29,9 +29,9 @@ Terms are defined in [glossary.md](glossary.md). Routes and payloads are in
 | Master | Fleet & deployments | Device registry, heartbeats, SSH deployment records, live fleet event fan-out |
 | Master | Lifecycle & provisioning | Local child-process supervision, 15s remote health/reinstall loop, SSH installer |
 | Master | Tailnet discovery | Reads tailnet peers directly from `tailscaled` LocalAPI |
-| Master | Jobs, checks, metrics, actions | Persists job logs, probe/check results, 5-minute metric samples, scripts/services, and device action undo log |
+| Master | Jobs, checks, metrics, actions | Persists job logs, probe/check results, 10-second metric samples (1-hour rolling window), scripts/services, and device action undo log |
 | Master | Reconciler & scheduler | Reconciles managed service desired states (with backoff/crash-loop guard) and triggers scheduled tasks (skipping offline devices) |
-| Master | Maintenance | Daily pass pruning finished jobs (>30d), thinning check history (>20/pair) and metric samples (7d full / 365d daily), and creating SQLite + join-token backups (keeping 7) |
+| Master | Maintenance | Daily pass pruning finished jobs (>30d), thinning check history (>20/pair), deleting metric samples (>1h), and creating SQLite + join-token backups (keeping 7) |
 | Agent | Agent runtime | Connects to master, runs jobs with output replay, handles small file ops, streams HTTP transfers, manages PTYs, runs native probes, collects stats |
 
 ## Connection lifecycle
@@ -47,9 +47,11 @@ Terms are defined in [glossary.md](glossary.md). Routes and payloads are in
    token, machine identity, architecture, build hash, and protocol version.
 5. Master registers the device, issues a fresh device token, and binds the
    stream to that device ID.
-6. Agent sends periodic heartbeats with system stats; master updates the device
-   record, samples metrics (at most once per 5 minutes), triggers due native
-   probes if the dashboard was recently active, and broadcasts fleet updates.
+6. Agent sends periodic heartbeats with system stats (every 10 seconds when idle,
+   or every 2 seconds while a client subscribes to stats); master updates the
+   device record, samples metrics (at most once every 10 seconds, keeping a 1-hour
+   window), triggers due native probes if the dashboard was recently active, and
+   pushes `device.stats` to stats subscribers.
 7. If the stream drops, the agent reconnects with backoff, reports jobs it
    still holds, and replays any missing output chunks. If the local agent has no
    session for 20 seconds, master kills and restarts it.
@@ -60,8 +62,9 @@ Terms are defined in [glossary.md](glossary.md). Routes and payloads are in
 Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent runtime
 ```
 
-- **Stats** — agent collector → heartbeat → master DB → dashboard and fleet
-  WebSocket (live stats WebSocket pushes cached stats every 2 seconds).
+- **Stats** — agent collector → heartbeat (10s idle, 2s when subscribed) → master
+  DB (10s sampling, 1h retention) → dashboard and `/api/fleet/ws`
+  (`stats:<deviceId>` and `fleet:stats` subscribers).
 - **Native probes** — configured via `GLOSKI_PROBES`; triggered on heartbeat →
   agent runs TCP/HTTP/DNS/TLS probe → bounded aggregation → stored as check
   results → fleet check matrix. Probes pause after 3 minutes without a
@@ -88,7 +91,7 @@ on, immediate transactions):
 | `deployments` | SSH deployment records and status |
 | `check_results` | Latest and historical check/probe verdicts |
 | `device_actions` | Master-owned device actions and undo state |
-| `metric_samples` | 5-minute metric history and daily rollups |
+| `metric_samples` | 1-hour rolling window of 10-second metric history |
 | `agent_jobs` / `agent_job_logs` | Master-owned jobs and streamed output |
 | `schema_migrations` | Applied migrations |
 

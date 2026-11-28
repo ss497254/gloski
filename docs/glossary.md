@@ -23,7 +23,7 @@ copy.
 | **session** | One live bidirectional gRPC stream for a device. |
 | **diagnosis** | An ordered chain of connection checks from the master outwards, with the first broken link as the headline. |
 | **self-test** | A read-only checklist of the master's own health, shown on the Health page. |
-| **topic subscription** | A client-selected filter on `/api/fleet/ws` (`stats:<deviceId>`, `jobs:<deviceId>`, `job_logs:<jobId>`) that scopes live WebSocket updates to active views. |
+| **topic subscription** | A client-selected filter on `/api/fleet/ws` (`fleet:stats`, `stats:<deviceId>`, `jobs:<deviceId>`, `job_logs:<jobId>`, `scripts`) that scopes live WebSocket updates to active views. |
 | **log delta** | A contiguous byte-addressed job output slice (`[start_offset, end_offset)`) pushed over `/api/fleet/ws` (`job.log`) and paired with tail-first HTTP pagination. |
 | **device action** | A master-owned change to a device, recorded so it can be explained and, when the previous wanted state is known, undone. |
 | **undo** | Restoring the wanted state recorded in a reversible device action. |
@@ -31,7 +31,7 @@ copy.
 | **native probe** | A TCP, HTTP, DNS or TLS check run by the agent itself, requested over the existing gRPC stream. |
 | **stable check ID** | A deterministic hash of a probe's kind and target (plus accepted statuses), so schedule changes do not split history. |
 | **idle suppression** | Native probes pause after three minutes with no dashboard or device-stats request; heartbeats and metric sampling continue. |
-| **metric sample** | One metric value recorded by the master from a heartbeat, at most once every five minutes per device and metric. |
+| **metric sample** | One metric value recorded by the master from a heartbeat, at most once every ten seconds per device and metric (1-hour retention). |
 | **check group** | A fixed column of the fleet matrix (`Connectivity`, `Storage`, `Services`, `Updates`, `Backups`, plus `Other`), derived from check ID prefixes. |
 | **fleet check matrix** | Devices as rows and check groups as columns, one coloured block per check, ordered red first. Grey means skipped, stale or never run. |
 | **stale** | A check result older than twice its schedule interval. Recomputed when read. |

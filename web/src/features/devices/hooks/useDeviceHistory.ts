@@ -14,10 +14,8 @@ export function useDeviceHistory(deviceId: string | undefined, enabled = true) {
 
     const load = async () => {
       try {
-        // One batch per five minutes across roughly eight series is about
-        // 2300 rows a day, so 5000 keeps the full 24-hour window even after
-        // the master switches to returning the newest rows.
-        const data = await getDeviceHistory(deviceId, { range: '24h', limit: 5000 })
+        // Up to 1 hour at 10-second sampling across ~8–15 series is ~2880–5400 rows.
+        const data = await getDeviceHistory(deviceId, { range: '1h', limit: 10000 })
         if (!stopped) setSamples(data)
       } catch {
         // History is a chart; the live WebSocket already shows connectivity.

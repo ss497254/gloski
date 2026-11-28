@@ -54,7 +54,7 @@ function statusVariant(status: string): 'success' | 'warning' | 'info' | 'destru
 }
 
 export function ScriptsPage() {
-  const { mode, devices, connected, subscribeEvent } = useTower()
+  const { mode, devices, connected, subscribeTopic } = useTower()
   const [scripts, setScripts] = useState<Script[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -92,7 +92,7 @@ export function ScriptsPage() {
 
   useEffect(() => {
     void load(true)
-    return subscribeEvent((event) => {
+    return subscribeTopic('scripts', (event) => {
       if (event.type === 'script.updated' && event.script) {
         const updated = event.script
         setScripts((prev) => {
@@ -104,7 +104,7 @@ export function ScriptsPage() {
         setScripts((prev) => prev.filter((s) => s.id !== event.script_id))
       }
     })
-  }, [load, connected, subscribeEvent])
+  }, [load, connected, subscribeTopic])
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()

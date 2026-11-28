@@ -36,7 +36,7 @@ function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'd
 
 export function DeviceServicesSection() {
   const { deviceId } = useDevice()
-  const { mode, connected, subscribeEvent } = useTower()
+  const { mode, connected, subscribeTopic } = useTower()
   const { selectJob, loadScriptIntoRunner, refresh: refreshJobs } = useJobs()
   const [scripts, setScripts] = useState<Script[]>([])
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -53,7 +53,7 @@ export function DeviceServicesSection() {
 
   useEffect(() => {
     void load()
-    return subscribeEvent((event) => {
+    return subscribeTopic('scripts', (event) => {
       if (event.type === 'script.updated' && event.script && deviceId) {
         const updated = event.script
         const target = updated.targets.find((t) => t.device_id === deviceId)
@@ -68,7 +68,7 @@ export function DeviceServicesSection() {
         setScripts((prev) => prev.filter((s) => s.id !== event.script_id))
       }
     })
-  }, [load, connected, deviceId, subscribeEvent])
+  }, [load, connected, deviceId, subscribeTopic])
 
   if (mode !== 'tower' || scripts.length === 0) return null
 
