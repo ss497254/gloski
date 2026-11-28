@@ -1589,6 +1589,8 @@ type RunJob struct {
 	StopCommand        string                 `protobuf:"bytes,4,opt,name=stop_command,json=stopCommand,proto3" json:"stop_command,omitempty"`
 	OnDisconnect       string                 `protobuf:"bytes,5,opt,name=on_disconnect,json=onDisconnect,proto3" json:"on_disconnect,omitempty"`
 	DisconnectGraceSec int32                  `protobuf:"varint,6,opt,name=disconnect_grace_sec,json=disconnectGraceSec,proto3" json:"disconnect_grace_sec,omitempty"`
+	TimeoutSec         int32                  `protobuf:"varint,7,opt,name=timeout_sec,json=timeoutSec,proto3" json:"timeout_sec,omitempty"`
+	Env                map[string]string      `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1663,6 +1665,20 @@ func (x *RunJob) GetDisconnectGraceSec() int32 {
 		return x.DisconnectGraceSec
 	}
 	return 0
+}
+
+func (x *RunJob) GetTimeoutSec() int32 {
+	if x != nil {
+		return x.TimeoutSec
+	}
+	return 0
+}
+
+func (x *RunJob) GetEnv() map[string]string {
+	if x != nil {
+		return x.Env
+	}
+	return nil
 }
 
 type JobStarted struct {
@@ -2492,14 +2508,20 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\asummary\x18\x03 \x01(\tR\asummary\x12\x1f\n" +
 	"\vduration_ms\x18\x04 \x01(\x03R\n" +
 	"durationMs\x126\n" +
-	"\adetails\x18\x05 \x03(\v2\x1c.gloski.agent.v1.CheckDetailR\adetails\"\xc6\x01\n" +
+	"\adetails\x18\x05 \x03(\v2\x1c.gloski.agent.v1.CheckDetailR\adetails\"\xd3\x02\n" +
 	"\x06RunJob\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x10\n" +
 	"\x03cwd\x18\x02 \x01(\tR\x03cwd\x12\x16\n" +
 	"\x06detach\x18\x03 \x01(\bR\x06detach\x12!\n" +
 	"\fstop_command\x18\x04 \x01(\tR\vstopCommand\x12#\n" +
 	"\ron_disconnect\x18\x05 \x01(\tR\fonDisconnect\x120\n" +
-	"\x14disconnect_grace_sec\x18\x06 \x01(\x05R\x12disconnectGraceSec\":\n" +
+	"\x14disconnect_grace_sec\x18\x06 \x01(\x05R\x12disconnectGraceSec\x12\x1f\n" +
+	"\vtimeout_sec\x18\a \x01(\x05R\n" +
+	"timeoutSec\x122\n" +
+	"\x03env\x18\b \x03(\v2 .gloski.agent.v1.RunJob.EnvEntryR\x03env\x1a6\n" +
+	"\bEnvEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\":\n" +
 	"\n" +
 	"JobStarted\x12\x10\n" +
 	"\x03pid\x18\x01 \x01(\x05R\x03pid\x12\x1a\n" +
@@ -2573,7 +2595,7 @@ func file_proto_agentv1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_agentv1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_proto_agentv1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_proto_agentv1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_proto_agentv1_agent_proto_goTypes = []any{
 	(FileTransferDirection)(0), // 0: gloski.agent.v1.FileTransferDirection
 	(FileOp)(0),                // 1: gloski.agent.v1.FileOp
@@ -2606,6 +2628,7 @@ var file_proto_agentv1_agent_proto_goTypes = []any{
 	(*TerminalResize)(nil),     // 28: gloski.agent.v1.TerminalResize
 	(*TerminalOutput)(nil),     // 29: gloski.agent.v1.TerminalOutput
 	(*Shutdown)(nil),           // 30: gloski.agent.v1.Shutdown
+	nil,                        // 31: gloski.agent.v1.RunJob.EnvEntry
 }
 var file_proto_agentv1_agent_proto_depIdxs = []int32{
 	9,  // 0: gloski.agent.v1.AgentMessage.register:type_name -> gloski.agent.v1.RegisterRequest
@@ -2636,14 +2659,15 @@ var file_proto_agentv1_agent_proto_depIdxs = []int32{
 	11, // 25: gloski.agent.v1.RegisterRequest.jobs:type_name -> gloski.agent.v1.JobState
 	12, // 26: gloski.agent.v1.RegisterResponse.jobs:type_name -> gloski.agent.v1.JobResume
 	15, // 27: gloski.agent.v1.CheckResult.details:type_name -> gloski.agent.v1.CheckDetail
-	1,  // 28: gloski.agent.v1.FileRequest.op:type_name -> gloski.agent.v1.FileOp
-	2,  // 29: gloski.agent.v1.Agent.Connect:input_type -> gloski.agent.v1.AgentMessage
-	3,  // 30: gloski.agent.v1.Agent.Connect:output_type -> gloski.agent.v1.MasterMessage
-	30, // [30:31] is the sub-list for method output_type
-	29, // [29:30] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	31, // 28: gloski.agent.v1.RunJob.env:type_name -> gloski.agent.v1.RunJob.EnvEntry
+	1,  // 29: gloski.agent.v1.FileRequest.op:type_name -> gloski.agent.v1.FileOp
+	2,  // 30: gloski.agent.v1.Agent.Connect:input_type -> gloski.agent.v1.AgentMessage
+	3,  // 31: gloski.agent.v1.Agent.Connect:output_type -> gloski.agent.v1.MasterMessage
+	31, // [31:32] is the sub-list for method output_type
+	30, // [30:31] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_proto_agentv1_agent_proto_init() }
@@ -2685,7 +2709,7 @@ func file_proto_agentv1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_agentv1_agent_proto_rawDesc), len(file_proto_agentv1_agent_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   29,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

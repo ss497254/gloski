@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/system"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
@@ -79,5 +80,62 @@ func TestHeartbeatLoopDynamicStatsStream(t *testing.T) {
 	case msg := <-stream.sent:
 		t.Fatalf("unexpected heartbeat after returning to 60s idle cadence: %+v", msg)
 	case <-time.After(1200 * time.Millisecond):
+	}
+}
+
+func TestRunJobTimeoutAndEnv(t *testing.T) {
+	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 32)}
+	w := &Runtime{
+		cfg:    &config.Config{Shell: "/bin/sh"},
+		stream: stream,
+		jobs:   make(map[string]*job),
+	}
+
+	// Env variables are passed cleanly without shell interpolation.
+	w.startJob("job-env", &agentv1.RunJob{
+		Command: `printf '%s' "$GLOSKI_PARAM_MSG"`,
+		Env:     map[string]string{"GLOSKI_PARAM_MSG": "hello;world"},
+	})
+	var gotOut string
+	var gotRes *agentv1.JobResult
+	deadline := time.After(3 * time.Second)
+	for gotRes == nil {
+		select {
+		case msg := <-stream.sent:
+			if out := msg.GetJobOutput(); out != nil {
+				gotOut += string(out.GetChunk())
+			}
+			if res := msg.GetJobResult(); res != nil {
+				gotRes = res
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for env job")
+		}
+	}
+	if gotOut != "hello;world" || gotRes.GetExitCode() != 0 {
+		t.Fatalf("env job output=%q result=%+v", gotOut, gotRes)
+	}
+
+	// Timeout kills long-running task and reports timeout error.
+	w.startJob("job-timeout", &agentv1.RunJob{
+		Command:    "sleep 10",
+		TimeoutSec: 1,
+	})
+	var timeoutRes *agentv1.JobResult
+	deadline = time.After(4 * time.Second)
+	for timeoutRes == nil {
+		select {
+		case msg := <-stream.sent:
+			if msg.GetRequestId() == "job-timeout" {
+				if res := msg.GetJobResult(); res != nil {
+					timeoutRes = res
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for job timeout")
+		}
+	}
+	if timeoutRes.GetExitCode() != -1 || timeoutRes.GetError() != "timed out after 1s" {
+		t.Fatalf("unexpected timeout result: %+v", timeoutRes)
 	}
 }

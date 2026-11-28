@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -104,6 +106,9 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
+	if env := buildJobEnv(request.GetEnv()); len(env) > 0 {
+		cmd.Env = env
+	}
 	// Setsid creates a new session and process group (pgid == pid), detaching
 	// the service from the agent process tree so agent restarts leave it alive.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -166,12 +171,46 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 	}()
 
 	go func() {
+		var timedOut atomic.Bool
+		var timerMu sync.Mutex
+		var exited bool
+		var timeoutTimer, killTimer *time.Timer
+		if timeoutSec := request.GetTimeoutSec(); timeoutSec > 0 {
+			timeoutTimer = time.AfterFunc(time.Duration(timeoutSec)*time.Second, func() {
+				timerMu.Lock()
+				if exited {
+					timerMu.Unlock()
+					return
+				}
+				timedOut.Store(true)
+				_ = syscall.Kill(-pid, syscall.SIGTERM)
+				killTimer = time.AfterFunc(jobStopGrace, func() {
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+				})
+				timerMu.Unlock()
+			})
+		}
 		err := cmd.Wait()
+		timerMu.Lock()
+		exited = true
+		if timeoutTimer != nil {
+			timeoutTimer.Stop()
+		}
+		// Keep killTimer armed if the job timed out and descendants in -pid
+		// survived the shell exiting; otherwise stop it now.
+		if killTimer != nil && (!timedOut.Load() || syscall.Kill(-pid, 0) != nil) {
+			killTimer.Stop()
+		}
+		timerMu.Unlock()
 		j.stopTailing()
 		<-tailDone
 		close(j.done)
 
 		code, msg := exitStatusFromWait(err, cmd.ProcessState)
+		if timedOut.Load() {
+			code = -1
+			msg = fmt.Sprintf("timed out after %ds", request.GetTimeoutSec())
+		}
 		w.finishJob(j, code, msg)
 	}()
 }

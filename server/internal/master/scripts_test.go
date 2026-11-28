@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -774,5 +775,191 @@ func TestFleetWSSendsStatsAndScriptsOnlyWhenSubscribed(t *testing.T) {
 	stopCtrl, err := stream.Recv()
 	if err != nil || stopCtrl.GetStatsStream() == nil || stopCtrl.GetStatsStream().GetIntervalSec() != 0 {
 		t.Fatalf("expected StatsStreamControl(0) on unsubscribe, got %+v (%v)", stopCtrl, err)
+	}
+}
+
+func TestSchedulerOverlapAndExclusiveGuards(t *testing.T) {
+	tower := newRoutesTower(t)
+
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-excl",
+		Payload: &agentv1.AgentMessage_Register{
+			Register: &agentv1.RegisterRequest{
+				JoinToken: tower.JoinToken(),
+				Name:      "excl-node",
+				Hostname:  "excl-node",
+				Platform:  "linux/amd64",
+				Version:   "test",
+				Protocol:  agentv1.ProtocolVersion,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	regResp, err := stream.Recv()
+	if err != nil || regResp.GetRegisterResponse() == nil {
+		t.Fatalf("expected RegisterResponse, got %+v (%v)", regResp, err)
+	}
+	deviceID := regResp.GetRegisterResponse().GetDeviceId()
+
+	schedScript, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:       "excl-cron",
+		Kind:       scripts.KindTask,
+		Command:    "echo $GLOSKI_PARAM_ITEM",
+		Schedule:   "1m",
+		Enabled:    true,
+		TimeoutSec: 30,
+		Exclusive:  true,
+		Params: []scripts.ScriptParam{
+			{Name: "ITEM", Default: "ok", Required: true},
+		},
+		DeviceIDs: []string{deviceID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First tick launches the job.
+	now := time.Now().UTC()
+	tower.scheduler.tick(now)
+	msg, err := stream.Recv()
+	if err != nil || msg.GetRunJob() == nil {
+		t.Fatalf("expected RunJob on first tick, got %+v (%v)", msg, err)
+	}
+	if msg.GetRunJob().GetTimeoutSec() != 30 || msg.GetRunJob().GetEnv()["GLOSKI_PARAM_ITEM"] != "ok" {
+		t.Fatalf("unexpected RunJob payload: %+v", msg.GetRunJob())
+	}
+	firstJobID := msg.GetRequestId()
+
+	// Second tick while first job is still running must not launch an overlapping job.
+	tower.scheduler.tick(now.Add(2 * time.Minute))
+	targetAfterOverlap, _ := tower.scriptStore.GetTarget(schedScript.ID, deviceID)
+	if targetAfterOverlap.CurrentJobID != firstJobID || targetAfterOverlap.Status != scripts.TargetRunning {
+		t.Fatalf("overlap guard failed: %+v", targetAfterOverlap)
+	}
+
+	// Another script run on the same device must be skipped while exclusive script is active.
+	otherScript, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:      "normal-task",
+		Kind:      scripts.KindTask,
+		Command:   "echo $GLOSKI_PARAM_TARGET",
+		Enabled:   true,
+		Params:    []scripts.ScriptParam{{Name: "TARGET", Required: true}},
+		DeviceIDs: []string{deviceID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing required param returns 400.
+	badReq := httptest.NewRequest("POST", "/api/scripts/"+otherScript.ID+"/run", strings.NewReader(`{}`))
+	badReq.Host = "127.0.0.1:8080"
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing required param, got %d (%s)", badRec.Code, badRec.Body.String())
+	}
+
+	// With param while exclusive job is still running -> skipped result.
+	skipReq := httptest.NewRequest("POST", "/api/scripts/"+otherScript.ID+"/run", strings.NewReader(`{"params":{"TARGET":"disk"}}`))
+	skipReq.Host = "127.0.0.1:8080"
+	skipReq.Header.Set("Content-Type", "application/json")
+	skipRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(skipRec, skipReq)
+	if skipRec.Code != http.StatusOK || !strings.Contains(skipRec.Body.String(), `"status":"skipped"`) {
+		t.Fatalf("expected skipped due to exclusive script, got %d (%s)", skipRec.Code, skipRec.Body.String())
+	}
+}
+
+func TestConcurrentExclusiveScriptRunsAreSerialized(t *testing.T) {
+	tower := newRoutesTower(t)
+
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-conc",
+		Payload: &agentv1.AgentMessage_Register{
+			Register: &agentv1.RegisterRequest{
+				JoinToken: tower.JoinToken(),
+				Name:      "conc-node",
+				Hostname:  "conc-node",
+				Platform:  "linux/amd64",
+				Version:   "test",
+				Protocol:  agentv1.ProtocolVersion,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	regResp, err := stream.Recv()
+	if err != nil || regResp.GetRegisterResponse() == nil {
+		t.Fatalf("expected RegisterResponse, got %+v (%v)", regResp, err)
+	}
+	deviceID := regResp.GetRegisterResponse().GetDeviceId()
+
+	excl, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:      "conc-excl",
+		Kind:      scripts.KindTask,
+		Command:   "sleep 5",
+		Enabled:   true,
+		Exclusive: true,
+		DeviceIDs: []string{deviceID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 4
+	bodies := make([]string, n)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest("POST", "/api/scripts/"+excl.ID+"/run", nil)
+			req.Host = "127.0.0.1:8080"
+			rec := httptest.NewRecorder()
+			tower.Router().ServeHTTP(rec, req)
+			bodies[idx] = rec.Body.String()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	runningCount, skippedCount := 0, 0
+	for _, b := range bodies {
+		if strings.Contains(b, `"status":"running"`) {
+			runningCount++
+		} else if strings.Contains(b, `"status":"skipped"`) {
+			skippedCount++
+		}
+	}
+	if runningCount != 1 || skippedCount != n-1 {
+		t.Fatalf("expected 1 running and %d skipped, got running=%d skipped=%d bodies=%v", n-1, runningCount, skippedCount, bodies)
 	}
 }

@@ -3,6 +3,7 @@ package master
 import (
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/ss497254/gloski/internal/fleet"
@@ -12,12 +13,36 @@ import (
 	"github.com/ss497254/gloski/internal/scripts"
 )
 
+// deviceDispatchLocker serializes per-device task conflict checks with job
+// creation so concurrent /run requests and scheduled ticks cannot race past an
+// exclusive script guard.
+type deviceDispatchLocker struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func (l *deviceDispatchLocker) lock(deviceID string) func() {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = make(map[string]*sync.Mutex)
+	}
+	m := l.locks[deviceID]
+	if m == nil {
+		m = &sync.Mutex{}
+		l.locks[deviceID] = m
+	}
+	l.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
 type scriptHandlers struct {
-	scripts      *scripts.Store
-	fleetSvc     *fleet.Registry
-	agentService *agentstream.Service
-	reconciler   *serviceReconciler
-	onChange     func(scriptID string, deleted bool)
+	scripts       *scripts.Store
+	fleetSvc      *fleet.Registry
+	agentService  *agentstream.Service
+	reconciler    *serviceReconciler
+	dispatchLocks *deviceDispatchLocker
+	onChange      func(scriptID string, deleted bool)
 }
 
 func (h *scriptHandlers) emitChange(scriptID string, deleted bool) {
@@ -27,23 +52,28 @@ func (h *scriptHandlers) emitChange(scriptID string, deleted bool) {
 }
 
 type saveScriptRequest struct {
-	Name            string   `json:"name"`
-	Kind            string   `json:"kind"`
-	Command         string   `json:"command"`
-	CWD             string   `json:"cwd"`
-	StopCommand     string   `json:"stop_command"`
-	Schedule        string   `json:"schedule"`
-	Enabled         *bool    `json:"enabled"`
-	RestartPolicy   string   `json:"restart_policy"`
-	KillOnAgentExit bool     `json:"kill_on_agent_exit"`
-	OnDisconnect    string   `json:"on_disconnect"`
-	DeviceIDs       []string `json:"device_ids"`
+	Name             string                `json:"name"`
+	Kind             string                `json:"kind"`
+	Command          string                `json:"command"`
+	CWD              string                `json:"cwd"`
+	StopCommand      string                `json:"stop_command"`
+	Schedule         string                `json:"schedule"`
+	Enabled          *bool                 `json:"enabled"`
+	RestartPolicy    string                `json:"restart_policy"`
+	KillOnAgentExit  bool                  `json:"kill_on_agent_exit"`
+	OnDisconnect     string                `json:"on_disconnect"`
+	TimeoutSec       int                   `json:"timeout_sec"`
+	ConfirmBeforeRun bool                  `json:"confirm_before_run"`
+	Exclusive        bool                  `json:"exclusive"`
+	Params           []scripts.ScriptParam `json:"params"`
+	DeviceIDs        []string              `json:"device_ids"`
 }
 
 type runScriptRequest struct {
-	DeviceIDs []string `json:"device_ids"`
-	Command   string   `json:"command"`
-	CWD       string   `json:"cwd"`
+	DeviceIDs []string          `json:"device_ids"`
+	Command   string            `json:"command"`
+	CWD       string            `json:"cwd"`
+	Params    map[string]string `json:"params"`
 }
 
 type updateTargetRequest struct {
@@ -88,17 +118,21 @@ func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Reque
 		enabled = *req.Enabled
 	}
 	sc, err := h.scripts.Create(scripts.SaveInput{
-		Name:            req.Name,
-		Kind:            req.Kind,
-		Command:         req.Command,
-		CWD:             req.CWD,
-		StopCommand:     req.StopCommand,
-		Schedule:        req.Schedule,
-		Enabled:         enabled,
-		RestartPolicy:   req.RestartPolicy,
-		KillOnAgentExit: req.KillOnAgentExit,
-		OnDisconnect:    req.OnDisconnect,
-		DeviceIDs:       req.DeviceIDs,
+		Name:             req.Name,
+		Kind:             req.Kind,
+		Command:          req.Command,
+		CWD:              req.CWD,
+		StopCommand:      req.StopCommand,
+		Schedule:         req.Schedule,
+		Enabled:          enabled,
+		RestartPolicy:    req.RestartPolicy,
+		KillOnAgentExit:  req.KillOnAgentExit,
+		OnDisconnect:     req.OnDisconnect,
+		TimeoutSec:       req.TimeoutSec,
+		ConfirmBeforeRun: req.ConfirmBeforeRun,
+		Exclusive:        req.Exclusive,
+		Params:           req.Params,
+		DeviceIDs:        req.DeviceIDs,
 	})
 	if err != nil {
 		writeScriptError(w, err)
@@ -124,17 +158,21 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 		enabled = *req.Enabled
 	}
 	sc, err := h.scripts.Update(id, scripts.SaveInput{
-		Name:            req.Name,
-		Kind:            req.Kind,
-		Command:         req.Command,
-		CWD:             req.CWD,
-		StopCommand:     req.StopCommand,
-		Schedule:        req.Schedule,
-		Enabled:         enabled,
-		RestartPolicy:   req.RestartPolicy,
-		KillOnAgentExit: req.KillOnAgentExit,
-		OnDisconnect:    req.OnDisconnect,
-		DeviceIDs:       req.DeviceIDs,
+		Name:             req.Name,
+		Kind:             req.Kind,
+		Command:          req.Command,
+		CWD:              req.CWD,
+		StopCommand:      req.StopCommand,
+		Schedule:         req.Schedule,
+		Enabled:          enabled,
+		RestartPolicy:    req.RestartPolicy,
+		KillOnAgentExit:  req.KillOnAgentExit,
+		OnDisconnect:     req.OnDisconnect,
+		TimeoutSec:       req.TimeoutSec,
+		ConfirmBeforeRun: req.ConfirmBeforeRun,
+		Exclusive:        req.Exclusive,
+		Params:           req.Params,
+		DeviceIDs:        req.DeviceIDs,
 	})
 	if err != nil {
 		writeScriptError(w, err)
@@ -193,6 +231,20 @@ func (h *scriptHandlers) handleDeleteScript(w http.ResponseWriter, r *http.Reque
 	httpapi.SuccessWithMessage(w, nil)
 }
 
+func checkTaskConflict(scriptStore *scripts.Store, agentSvc *agentstream.Service, sc scripts.Script, deviceID string) string {
+	total, activeScriptIDs, err := agentSvc.ActiveTaskStatus(deviceID)
+	if err != nil || total == 0 {
+		return ""
+	}
+	if sc.Exclusive {
+		return "skipped: exclusive script cannot run while another task is active on this device"
+	}
+	if exclusiveRunning, err := scriptStore.AnyExclusive(activeScriptIDs); err == nil && exclusiveRunning {
+		return "skipped: an exclusive script is currently running on this device"
+	}
+	return ""
+}
+
 func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request) {
 	sc, err := h.scripts.Get(r.PathValue("id"))
 	if err != nil {
@@ -206,6 +258,12 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		req = decoded
+	}
+
+	env, err := scripts.ResolveParamEnv(sc.Params, req.Params)
+	if err != nil {
+		writeScriptError(w, err)
+		return
 	}
 
 	deviceIDs := req.DeviceIDs
@@ -227,62 +285,75 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 	now := time.Now().UTC()
 	results := make([]scripts.RunResult, 0, len(deviceIDs))
 	for _, deviceID := range deviceIDs {
-		if !h.agentService.Connected(deviceID) {
-			msg := "agent is offline"
-			if dev, err := h.fleetSvc.Get(deviceID); err == nil {
-				msg = offlineErrorMessage(dev)
-			}
-			lastStatus := "failed"
-			_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-				LastRunAt:  &now,
-				LastStatus: &lastStatus,
-				LastError:  &msg,
-			})
-			results = append(results, scripts.RunResult{DeviceID: deviceID, Status: "offline", Error: msg})
-			continue
-		}
-
-		cmd, cwd := scripts.EffectiveCommand(*sc, targetByDevice[deviceID])
-		if req.Command != "" {
-			cmd = req.Command
-		}
-		if req.CWD != "" {
-			cwd = req.CWD
-		}
-
-		job, err := h.agentService.RunJobWithOptions(deviceID, cmd, cwd, agentstream.JobRunOptions{
-			ScriptID:     sc.ID,
-			RunKind:      "task",
-			Detach:       !sc.KillOnAgentExit,
-			StopCommand:  sc.StopCommand,
-			OnDisconnect: sc.OnDisconnect,
-		})
-		if err != nil {
-			errMsg := err.Error()
-			lastStatus := "failed"
-			_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-				LastRunAt:  &now,
-				LastStatus: &lastStatus,
-				LastError:  &errMsg,
-			})
-			results = append(results, scripts.RunResult{DeviceID: deviceID, Status: "failed", Error: errMsg})
-			continue
-		}
-
-		jobID := job.ID
-		lastStatus := jobs.JobRunning
-		empty := ""
-		_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-			Status:       scripts.TargetRunning,
-			CurrentJobID: &jobID,
-			LastRunAt:    &now,
-			LastStatus:   &lastStatus,
-			LastError:    &empty,
-		})
-		results = append(results, scripts.RunResult{DeviceID: deviceID, JobID: job.ID, Status: jobs.JobRunning})
+		results = append(results, h.runTarget(now, *sc, targetByDevice[deviceID], deviceID, req.Command, req.CWD, env))
 	}
 	h.emitChange(sc.ID, false)
 	httpapi.SuccessWithMessage(w, map[string]interface{}{"results": results})
+}
+
+func (h *scriptHandlers) runTarget(now time.Time, sc scripts.Script, target *scripts.Target, deviceID, cmdOverride, cwdOverride string, env map[string]string) scripts.RunResult {
+	if h.dispatchLocks != nil {
+		unlock := h.dispatchLocks.lock(deviceID)
+		defer unlock()
+	}
+
+	if !h.agentService.Connected(deviceID) {
+		msg := "agent is offline"
+		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
+			msg = offlineErrorMessage(dev)
+		}
+		lastStatus := "failed"
+		_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+			LastRunAt:  &now,
+			LastStatus: &lastStatus,
+			LastError:  &msg,
+		})
+		return scripts.RunResult{DeviceID: deviceID, Status: "offline", Error: msg}
+	}
+
+	if reason := checkTaskConflict(h.scripts, h.agentService, sc, deviceID); reason != "" {
+		return scripts.RunResult{DeviceID: deviceID, Status: scripts.TargetSkipped, Error: reason}
+	}
+
+	cmd, cwd := scripts.EffectiveCommand(sc, target)
+	if cmdOverride != "" {
+		cmd = cmdOverride
+	}
+	if cwdOverride != "" {
+		cwd = cwdOverride
+	}
+
+	job, err := h.agentService.RunJobWithOptions(deviceID, cmd, cwd, agentstream.JobRunOptions{
+		ScriptID:     sc.ID,
+		RunKind:      "task",
+		Detach:       !sc.KillOnAgentExit,
+		StopCommand:  sc.StopCommand,
+		OnDisconnect: sc.OnDisconnect,
+		TimeoutSec:   sc.TimeoutSec,
+		Env:          env,
+	})
+	if err != nil {
+		errMsg := err.Error()
+		lastStatus := "failed"
+		_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+			LastRunAt:  &now,
+			LastStatus: &lastStatus,
+			LastError:  &errMsg,
+		})
+		return scripts.RunResult{DeviceID: deviceID, Status: "failed", Error: errMsg}
+	}
+
+	jobID := job.ID
+	lastStatus := jobs.JobRunning
+	empty := ""
+	_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &jobID,
+		LastRunAt:    &now,
+		LastStatus:   &lastStatus,
+		LastError:    &empty,
+	})
+	return scripts.RunResult{DeviceID: deviceID, JobID: job.ID, Status: jobs.JobRunning}
 }
 
 func (h *scriptHandlers) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {

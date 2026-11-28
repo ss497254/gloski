@@ -184,6 +184,8 @@ message RunJob {
   string stop_command = 4;
   string on_disconnect = 5;
   int32 disconnect_grace_sec = 6;
+  int32 timeout_sec = 7;
+  map<string, string> env = 8;
 }
 
 message JobStarted {

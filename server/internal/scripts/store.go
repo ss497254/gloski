@@ -2,8 +2,10 @@ package scripts
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -23,17 +25,49 @@ func NewStore(db *database.Database) *Store {
 
 // SaveInput defines fields used to create or update a script.
 type SaveInput struct {
-	Name            string
-	Kind            string
-	Command         string
-	CWD             string
-	StopCommand     string
-	Schedule        string
-	Enabled         bool
-	RestartPolicy   string
-	KillOnAgentExit bool
-	OnDisconnect    string
-	DeviceIDs       []string
+	Name             string
+	Kind             string
+	Command          string
+	CWD              string
+	StopCommand      string
+	Schedule         string
+	Enabled          bool
+	RestartPolicy    string
+	KillOnAgentExit  bool
+	OnDisconnect     string
+	TimeoutSec       int
+	ConfirmBeforeRun bool
+	Exclusive        bool
+	Params           []ScriptParam
+	DeviceIDs        []string
+}
+
+func normalizeParams(params []ScriptParam, scheduled bool) ([]ScriptParam, error) {
+	if len(params) == 0 {
+		return []ScriptParam{}, nil
+	}
+	seen := make(map[string]bool, len(params))
+	out := make([]ScriptParam, 0, len(params))
+	for _, p := range params {
+		name := strings.TrimSpace(p.Name)
+		if !paramNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("%w: invalid parameter name %q (use uppercase letters, digits, underscores)", ErrInvalidScript, p.Name)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("%w: duplicate parameter name %q", ErrInvalidScript, name)
+		}
+		seen[name] = true
+		if scheduled && p.Required && strings.TrimSpace(p.Default) == "" {
+			return nil, fmt.Errorf("%w: scheduled script parameter %q must have a default value", ErrInvalidScript, name)
+		}
+		out = append(out, ScriptParam{
+			Name:     name,
+			Label:    strings.TrimSpace(p.Label),
+			Default:  p.Default,
+			Required: p.Required,
+		})
+	}
+	return out, nil
 }
 
 func normalizeInput(in SaveInput) (SaveInput, error) {
@@ -56,10 +90,22 @@ func normalizeInput(in SaveInput) (SaveInput, error) {
 	}
 	if in.Kind == KindService {
 		in.Schedule = ""
+		in.TimeoutSec = 0
+		in.ConfirmBeforeRun = false
+		in.Exclusive = false
+		in.Params = nil
+	}
+	if in.TimeoutSec < 0 || in.TimeoutSec > math.MaxInt32 {
+		return in, fmt.Errorf("%w: timeout_sec must be between 0 and %d", ErrInvalidScript, math.MaxInt32)
 	}
 	if err := ValidateSchedule(in.Schedule); err != nil {
 		return in, fmt.Errorf("%w: %v", ErrInvalidScript, err)
 	}
+	normParams, err := normalizeParams(in.Params, in.Kind == KindTask && in.Schedule != "")
+	if err != nil {
+		return in, err
+	}
+	in.Params = normParams
 	if in.RestartPolicy == "" {
 		if in.Kind == KindService {
 			in.RestartPolicy = RestartOnFailure
@@ -107,6 +153,11 @@ func (s *Store) Create(in SaveInput) (*Script, error) {
 	now := time.Now().UTC()
 	id := uuid.NewString()
 
+	paramsJSON, err := json.Marshal(norm.Params)
+	if err != nil {
+		return nil, err
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -116,11 +167,14 @@ func (s *Store) Create(in SaveInput) (*Script, error) {
 	_, err = tx.Exec(`
 		INSERT INTO scripts
 			(id, name, kind, command, cwd, stop_command, schedule, enabled,
-			 restart_policy, kill_on_agent_exit, on_disconnect, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 restart_policy, kill_on_agent_exit, on_disconnect,
+			 timeout_sec, confirm_before_run, exclusive, params_json,
+			 created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, norm.Name, norm.Kind, norm.Command, norm.CWD, norm.StopCommand,
 		norm.Schedule, norm.Enabled, norm.RestartPolicy, norm.KillOnAgentExit,
-		norm.OnDisconnect, now, now,
+		norm.OnDisconnect, norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
+		string(paramsJSON), now, now,
 	)
 	if err != nil {
 		return nil, err
@@ -148,6 +202,11 @@ func (s *Store) Update(id string, in SaveInput) (*Script, error) {
 	}
 	now := time.Now().UTC()
 
+	paramsJSON, err := json.Marshal(norm.Params)
+	if err != nil {
+		return nil, err
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -158,11 +217,14 @@ func (s *Store) Update(id string, in SaveInput) (*Script, error) {
 		UPDATE scripts
 		SET name = ?, kind = ?, command = ?, cwd = ?, stop_command = ?,
 		    schedule = ?, enabled = ?, restart_policy = ?,
-		    kill_on_agent_exit = ?, on_disconnect = ?, updated_at = ?
+		    kill_on_agent_exit = ?, on_disconnect = ?,
+		    timeout_sec = ?, confirm_before_run = ?, exclusive = ?, params_json = ?,
+		    updated_at = ?
 		WHERE id = ?`,
 		norm.Name, norm.Kind, norm.Command, norm.CWD, norm.StopCommand,
 		norm.Schedule, norm.Enabled, norm.RestartPolicy, norm.KillOnAgentExit,
-		norm.OnDisconnect, now, id,
+		norm.OnDisconnect, norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
+		string(paramsJSON), now, id,
 	)
 	if err != nil {
 		return nil, err
@@ -234,6 +296,7 @@ func (s *Store) Delete(id string) error {
 
 const scriptColumns = `id, name, kind, command, cwd, stop_command, schedule,
 	enabled, restart_policy, kill_on_agent_exit, on_disconnect,
+	timeout_sec, confirm_before_run, exclusive, params_json,
 	last_scheduled_at, created_at, updated_at`
 
 type rowScanner interface {
@@ -242,13 +305,21 @@ type rowScanner interface {
 
 func scanScript(row rowScanner) (*Script, error) {
 	var sc Script
+	var paramsJSON string
 	var lastScheduled sql.NullTime
 	if err := row.Scan(
 		&sc.ID, &sc.Name, &sc.Kind, &sc.Command, &sc.CWD, &sc.StopCommand,
 		&sc.Schedule, &sc.Enabled, &sc.RestartPolicy, &sc.KillOnAgentExit,
-		&sc.OnDisconnect, &lastScheduled, &sc.CreatedAt, &sc.UpdatedAt,
+		&sc.OnDisconnect, &sc.TimeoutSec, &sc.ConfirmBeforeRun, &sc.Exclusive,
+		&paramsJSON, &lastScheduled, &sc.CreatedAt, &sc.UpdatedAt,
 	); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(paramsJSON) != "" {
+		_ = json.Unmarshal([]byte(paramsJSON), &sc.Params)
+	}
+	if sc.Params == nil {
+		sc.Params = []ScriptParam{}
 	}
 	if lastScheduled.Valid {
 		t := lastScheduled.Time
@@ -533,4 +604,21 @@ func (s *Store) ListDueScheduled(now time.Time) ([]Script, error) {
 func (s *Store) MarkScheduled(scriptID string, at time.Time) error {
 	_, err := s.db.Exec(`UPDATE scripts SET last_scheduled_at = ? WHERE id = ?`, at.UTC(), scriptID)
 	return err
+}
+
+// AnyExclusive reports whether any script in scriptIDs is marked exclusive.
+func (s *Store) AnyExclusive(scriptIDs []string) (bool, error) {
+	ids := uniqueNonEmpty(scriptIDs)
+	if len(ids) == 0 {
+		return false, nil
+	}
+	placeholders := strings.Repeat("?,", len(ids))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM scripts WHERE exclusive = 1 AND id IN (`+placeholders+`)`, args...).Scan(&count)
+	return count > 0, err
 }

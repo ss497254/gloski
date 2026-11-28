@@ -12,8 +12,8 @@ import (
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
-// JobRunOptions configures script linkage, detachment, and disconnect policy
-// when launching a job on an agent.
+// JobRunOptions configures script linkage, detachment, disconnect policy,
+// execution timeout, and environment parameters when launching a job.
 type JobRunOptions struct {
 	ScriptID           string
 	RunKind            string
@@ -21,6 +21,8 @@ type JobRunOptions struct {
 	StopCommand        string
 	OnDisconnect       string
 	DisconnectGraceSec int
+	TimeoutSec         int
+	Env                map[string]string
 }
 
 // RunJob stores a pending job, marks it running and sends it to the device. A
@@ -52,6 +54,8 @@ func (svc *Service) RunJobWithOptions(deviceID, command, cwd string, opts JobRun
 				StopCommand:        opts.StopCommand,
 				OnDisconnect:       opts.OnDisconnect,
 				DisconnectGraceSec: int32(opts.DisconnectGraceSec),
+				TimeoutSec:         int32(opts.TimeoutSec),
+				Env:                opts.Env,
 			},
 		},
 	}
@@ -117,6 +121,12 @@ func (svc *Service) ActiveBlockingJobs(deviceID string) int {
 		return 0
 	}
 	return count
+}
+
+// ActiveTaskStatus returns the count of active non-service jobs on a device
+// and their distinct script IDs.
+func (svc *Service) ActiveTaskStatus(deviceID string) (int, []string, error) {
+	return svc.jobs.ActiveTaskStatus(deviceID)
 }
 
 // CancelJob asks the agent to stop a running job. If the device is offline

@@ -306,6 +306,11 @@ var migrations = []migration{
 			);
 		`,
 	},
+	{
+		version: 17,
+		name:    "add_script_guards_and_params",
+		apply:   migrateScriptGuardsAndParams,
+	},
 }
 
 // migrateAgentJobs creates job storage and upgrades databases where the tables
@@ -501,6 +506,20 @@ func migrateOverridesAndLogOffsets(tx *sql.Tx) error {
 	}
 	for _, u := range updates {
 		if _, err := tx.Exec(`UPDATE agent_job_logs SET start_offset = ?, end_offset = ? WHERE id = ?`, u.start, u.end, u.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateScriptGuardsAndParams(tx *sql.Tx) error {
+	for _, col := range []struct{ name, def string }{
+		{"timeout_sec", "INTEGER NOT NULL DEFAULT 0"},
+		{"confirm_before_run", "INTEGER NOT NULL DEFAULT 0"},
+		{"exclusive", "INTEGER NOT NULL DEFAULT 0"},
+		{"params_json", "TEXT NOT NULL DEFAULT '[]'"},
+	} {
+		if err := addColumnIfMissing(tx, "scripts", col.name, col.def); err != nil {
 			return err
 		}
 	}

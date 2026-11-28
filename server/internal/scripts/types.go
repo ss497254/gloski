@@ -4,8 +4,51 @@ package scripts
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 )
+
+// ParamEnvPrefix prefixes script parameters passed to the shell environment.
+const ParamEnvPrefix = "GLOSKI_PARAM_"
+
+var paramNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// ScriptParam describes an optional runtime parameter exposed as GLOSKI_PARAM_<NAME>.
+type ScriptParam struct {
+	Name     string `json:"name"`
+	Label    string `json:"label,omitempty"`
+	Default  string `json:"default,omitempty"`
+	Required bool   `json:"required,omitempty"`
+}
+
+// ResolveParamEnv validates supplied parameter values against defined params
+// and returns GLOSKI_PARAM_<NAME> environment variables ready for RunJob.
+func ResolveParamEnv(params []ScriptParam, supplied map[string]string) (map[string]string, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	env := make(map[string]string, len(params))
+	for _, p := range params {
+		val := p.Default
+		if supplied != nil {
+			if raw, ok := supplied[p.Name]; ok {
+				val = raw
+			}
+		}
+		if p.Required && strings.TrimSpace(val) == "" {
+			return nil, fmt.Errorf("%w: missing required parameter %q", ErrInvalidScript, p.Name)
+		}
+		if val != "" {
+			env[ParamEnvPrefix+p.Name] = val
+		}
+	}
+	if len(env) == 0 {
+		return nil, nil
+	}
+	return env, nil
+}
 
 // Script kinds.
 const (
@@ -54,21 +97,25 @@ var (
 // Script is a master-owned shell script that runs as a task, schedule, or
 // managed service on one or more devices.
 type Script struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Kind            string     `json:"kind"`
-	Command         string     `json:"command"`
-	CWD             string     `json:"cwd,omitempty"`
-	StopCommand     string     `json:"stop_command,omitempty"`
-	Schedule        string     `json:"schedule,omitempty"`
-	Enabled         bool       `json:"enabled"`
-	RestartPolicy   string     `json:"restart_policy"`
-	KillOnAgentExit bool       `json:"kill_on_agent_exit"`
-	OnDisconnect    string     `json:"on_disconnect"`
-	LastScheduledAt *time.Time `json:"last_scheduled_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
-	Targets         []Target   `json:"targets"`
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	Kind             string        `json:"kind"`
+	Command          string        `json:"command"`
+	CWD              string        `json:"cwd,omitempty"`
+	StopCommand      string        `json:"stop_command,omitempty"`
+	Schedule         string        `json:"schedule,omitempty"`
+	Enabled          bool          `json:"enabled"`
+	RestartPolicy    string        `json:"restart_policy"`
+	KillOnAgentExit  bool          `json:"kill_on_agent_exit"`
+	OnDisconnect     string        `json:"on_disconnect"`
+	TimeoutSec       int           `json:"timeout_sec"`
+	ConfirmBeforeRun bool          `json:"confirm_before_run"`
+	Exclusive        bool          `json:"exclusive"`
+	Params           []ScriptParam `json:"params"`
+	LastScheduledAt  *time.Time    `json:"last_scheduled_at,omitempty"`
+	CreatedAt        time.Time     `json:"created_at"`
+	UpdatedAt        time.Time     `json:"updated_at"`
+	Targets          []Target      `json:"targets"`
 }
 
 // Target tracks one device's independent state for a Script.

@@ -135,3 +135,80 @@ func TestTargetOverridesAndEffectiveCommand(t *testing.T) {
 		t.Fatalf("dev-2 effective command = (%q, %q)", c2, d2)
 	}
 }
+
+func TestScriptGuardsAndParams(t *testing.T) {
+	db := openTestDB(t)
+	store := NewStore(db)
+
+	// Invalid param name or scheduled required param without default must fail.
+	if _, err := store.Create(SaveInput{
+		Name:    "bad-param",
+		Kind:    KindTask,
+		Command: "echo ok",
+		Params:  []ScriptParam{{Name: "lower"}},
+	}); err == nil {
+		t.Fatal("expected error for lowercase param name")
+	}
+	if _, err := store.Create(SaveInput{
+		Name:     "sched-req",
+		Kind:     KindTask,
+		Command:  "echo ok",
+		Schedule: "5m",
+		Params:   []ScriptParam{{Name: "PKG", Required: true}},
+	}); err == nil {
+		t.Fatal("expected error for scheduled script with required param lacking default")
+	}
+	if _, err := store.Create(SaveInput{
+		Name:       "bad-timeout",
+		Kind:       KindTask,
+		Command:    "echo ok",
+		TimeoutSec: 1 << 32,
+	}); err == nil {
+		t.Fatal("expected error for timeout_sec exceeding MaxInt32")
+	}
+
+	sc, err := store.Create(SaveInput{
+		Name:             "apt-upgrade",
+		Kind:             KindTask,
+		Command:          "echo $GLOSKI_PARAM_PKG",
+		TimeoutSec:       120,
+		ConfirmBeforeRun: true,
+		Exclusive:        true,
+		Params: []ScriptParam{
+			{Name: "PKG", Label: "Package", Default: "curl", Required: true},
+			{Name: "FLAGS", Label: "Flags"},
+		},
+		DeviceIDs: []string{"dev-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.TimeoutSec != 120 || !sc.ConfirmBeforeRun || !sc.Exclusive || len(sc.Params) != 2 {
+		t.Fatalf("unexpected persisted guards/params: %+v", sc)
+	}
+
+	env, err := ResolveParamEnv(sc.Params, map[string]string{"PKG": "htop", "IGNORED": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env["GLOSKI_PARAM_PKG"] != "htop" {
+		t.Fatalf("env = %+v, want GLOSKI_PARAM_PKG=htop", env)
+	}
+	if _, exists := env["GLOSKI_PARAM_IGNORED"]; exists {
+		t.Fatalf("unexpected undeclared param in env: %+v", env)
+	}
+
+	envDefault, err := ResolveParamEnv(sc.Params, nil)
+	if err != nil || envDefault["GLOSKI_PARAM_PKG"] != "curl" {
+		t.Fatalf("expected default param curl, got %+v (%v)", envDefault, err)
+	}
+
+	if _, err := ResolveParamEnv(sc.Params, map[string]string{"PKG": ""}); err == nil {
+		t.Fatal("expected error when required parameter is explicitly empty")
+	}
+
+	excl, err := store.AnyExclusive([]string{sc.ID})
+	if err != nil || !excl {
+		t.Fatalf("AnyExclusive = %v (%v), want true", excl, err)
+	}
+}

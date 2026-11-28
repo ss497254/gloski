@@ -131,6 +131,35 @@ func (t *Store) ActiveBlockingCount(deviceID string) (int, error) {
 	return count, err
 }
 
+// ActiveTaskStatus returns how many non-service jobs are pending or running on
+// a device, along with their distinct non-empty script IDs.
+func (t *Store) ActiveTaskStatus(deviceID string) (int, []string, error) {
+	rows, err := t.db.Query(`
+		SELECT script_id FROM agent_jobs
+		WHERE device_id = ? AND status IN (?, ?) AND run_kind != 'service'`,
+		deviceID, JobPending, JobRunning)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+
+	var total int
+	var scriptIDs []string
+	seen := make(map[string]bool)
+	for rows.Next() {
+		var scriptID string
+		if err := rows.Scan(&scriptID); err != nil {
+			return 0, nil, err
+		}
+		total++
+		if scriptID != "" && !seen[scriptID] {
+			seen[scriptID] = true
+			scriptIDs = append(scriptIDs, scriptID)
+		}
+	}
+	return total, scriptIDs, rows.Err()
+}
+
 // MarkRunning transitions a job to running.
 func (t *Store) MarkRunning(id string) error {
 	_, err := t.db.Exec(`UPDATE agent_jobs SET status = ?, started_at = ? WHERE id = ?`, JobRunning, time.Now().UTC(), id)

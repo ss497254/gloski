@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -74,6 +77,29 @@ func (j *job) stopTailing() {
 	}
 }
 
+func buildJobEnv(extra map[string]string) []string {
+	if len(extra) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(extra))
+	for k := range extra {
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Strings(keys)
+	env := os.Environ()
+	for _, k := range keys {
+		v := strings.ReplaceAll(extra[k], "\x00", "")
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
 // startJob runs a command. The job is registered before this returns so a
 // Cancel that follows immediately on the stream always finds it.
 func (w *Runtime) startJob(id string, request *agentv1.RunJob) {
@@ -81,7 +107,15 @@ func (w *Runtime) startJob(id string, request *agentv1.RunJob) {
 		w.startDetachedJob(id, request)
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	var (
+		ctx    context.Context
+		cancel context.CancelFunc
+	)
+	if timeoutSec := request.GetTimeoutSec(); timeoutSec > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 	j := &job{
 		id:                 id,
 		cancel:             cancel,
@@ -116,6 +150,9 @@ func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 	if cwd := strings.TrimSpace(request.GetCwd()); cwd != "" {
 		command.Dir = cwd
 	}
+	if env := buildJobEnv(request.GetEnv()); len(env) > 0 {
+		command.Env = env
+	}
 	// The shell gets its own process group so cancelling reaches everything it
 	// started, not just the shell.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -146,13 +183,16 @@ func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 
 	err := command.Wait()
 	if ctx.Err() != nil {
-		// Cancelled: make sure nothing that ignored SIGTERM is left behind.
+		// Cancelled or timed out: make sure nothing that ignored SIGTERM is left behind.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}
 
 	code := 0
 	message := ""
 	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		code = -1
+		message = fmt.Sprintf("timed out after %ds", request.GetTimeoutSec())
 	case err == nil, errors.Is(err, exec.ErrWaitDelay):
 		// ErrWaitDelay means the shell exited but a child still held the
 		// output pipe; the shell's own exit status is what counts.

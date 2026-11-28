@@ -171,6 +171,8 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	}
 	t.reconciler = newServiceReconciler(t.scriptStore, fleetSvc, agentService, t.stop)
 	t.scheduler = newTaskScheduler(t.scriptStore, fleetSvc, agentService, t.stop)
+	dispatchLocks := &deviceDispatchLocker{}
+	t.scheduler.dispatchLocks = dispatchLocks
 	broadcastScript := func(scriptID string, deleted bool) {
 		if deleted {
 			t.fleetEvents.BroadcastTopic("scripts", fleet.Event{Type: "script.deleted", ScriptID: scriptID})
@@ -280,11 +282,12 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		}
 	})
 	t.scriptAPI = &scriptHandlers{
-		scripts:      t.scriptStore,
-		fleetSvc:     fleetSvc,
-		agentService: agentService,
-		reconciler:   t.reconciler,
-		onChange:     broadcastScript,
+		scripts:       t.scriptStore,
+		fleetSvc:      fleetSvc,
+		agentService:  agentService,
+		reconciler:    t.reconciler,
+		dispatchLocks: dispatchLocks,
+		onChange:      broadcastScript,
 	}
 	t.deviceAPI = &deviceHandlers{
 		agentService: agentService,
