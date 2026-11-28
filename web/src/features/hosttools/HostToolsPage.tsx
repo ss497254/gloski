@@ -1,0 +1,232 @@
+import { PageLayout } from '@/shared/components'
+import { useDevice } from '@/shared/context'
+import {
+  listDeviceContainers,
+  listDeviceServices,
+  runDeviceContainer,
+  runDeviceService,
+  useTower,
+  type ContainerInfo,
+  type HostToolOp,
+  type SystemdUnit,
+} from '@/shared/tower'
+import { Badge } from '@/ui/badge'
+import { Button } from '@/ui/button'
+import { Card } from '@/ui/card'
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { toast } from 'sonner'
+
+function statusVariant(active: string): 'success' | 'warning' | 'destructive' | 'secondary' {
+  switch (active) {
+    case 'active':
+      return 'success'
+    case 'failed':
+      return 'destructive'
+    case 'activating':
+    case 'deactivating':
+      return 'warning'
+    default:
+      return 'secondary'
+  }
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+}
+
+function ActionButtons({ busy, onAction }: { busy: boolean; onAction: (op: HostToolOp) => void }) {
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      {(['restart', 'stop', 'start'] as HostToolOp[]).map((op) => (
+        <Button
+          key={op}
+          size="sm"
+          variant={op === 'restart' ? 'outline' : 'ghost'}
+          disabled={busy}
+          onClick={() => onAction(op)}
+          className="capitalize"
+        >
+          {busy && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
+          {op}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
+function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
+  const [items, setItems] = useState<T[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [busyKey, setBusyKey] = useState('')
+
+  const refresh = useCallback(
+    async (showSpinner = false) => {
+      if (!enabled) return
+      if (showSpinner) setLoading(true)
+      try {
+        setItems(await load())
+        setError('')
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [enabled, load]
+  )
+
+  useEffect(() => {
+    void refresh(true)
+  }, [refresh])
+
+  const run = async (key: string, action: () => Promise<unknown>) => {
+    setBusyKey(key)
+    try {
+      await action()
+      await refresh()
+      toast.success('Done')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Action failed')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  return { items, loading, error, busyKey, refresh, run }
+}
+
+export function ServicesPage() {
+  const { deviceId } = useDevice()
+  const { mode, devices } = useTower()
+  const device = devices.find((d) => d.id === deviceId)
+  const enabled = mode === 'tower' && device?.status === 'online'
+  const load = useCallback(() => listDeviceServices(deviceId ?? ''), [deviceId])
+  const { items, loading, error, busyKey, refresh, run } = useHostTools<SystemdUnit>(load, enabled)
+
+  return (
+    <PageLayout
+      title="Services"
+      description="Systemd units on this device — failed and inactive first"
+      actions={
+        <Button variant="outline" size="sm" onClick={() => void refresh(true)} disabled={!enabled}>
+          <RefreshCw className="mr-2 h-4 w-4" />
+          Refresh
+        </Button>
+      }
+    >
+      {error && (
+        <Card className="mb-4 border-destructive/40 p-3 text-sm text-destructive">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="h-4 w-4" /> {error}
+          </span>
+        </Card>
+      )}
+      {loading && items.length === 0 ? (
+        <Card className="p-6 text-sm text-muted-foreground">Loading systemd units…</Card>
+      ) : items.length === 0 ? (
+        <Card className="p-6 text-sm text-muted-foreground">No systemd units reported.</Card>
+      ) : (
+        <Card className="divide-y divide-border">
+          {items.map((unit) => (
+            <div key={unit.unit} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="truncate font-medium">{unit.unit}</span>
+                  <Badge variant={statusVariant(unit.active)} className="text-[10px]">
+                    {unit.active}/{unit.sub}
+                  </Badge>
+                </div>
+                <p className="truncate text-xs text-muted-foreground">{unit.description || unit.load}</p>
+              </div>
+              <ActionButtons
+                busy={busyKey === unit.unit}
+                onAction={(op) => void run(unit.unit, () => runDeviceService(deviceId ?? '', unit.unit, op))}
+              />
+            </div>
+          ))}
+        </Card>
+      )}
+    </PageLayout>
+  )
+}
+
+function containerName(container: ContainerInfo): string {
+  const names = container.Names
+  if (Array.isArray(names)) {
+    for (const name of names) {
+      if (text(name)) return text(name)
+    }
+  }
+  return text(names) || text(container.ID).slice(0, 12) || 'container'
+}
+
+export function ContainersPage() {
+  const { deviceId } = useDevice()
+  const { mode, devices } = useTower()
+  const device = devices.find((d) => d.id === deviceId)
+  const enabled = mode === 'tower' && device?.status === 'online'
+  const load = useCallback(() => listDeviceContainers(deviceId ?? ''), [deviceId])
+  const { items, loading, error, busyKey, refresh, run } = useHostTools<ContainerInfo>(load, enabled)
+
+  return (
+    <PageLayout
+      title="Containers"
+      description="Docker or Podman containers on this device — stopped first"
+      actions={
+        <Button variant="outline" size="sm" onClick={() => void refresh(true)} disabled={!enabled}>
+          <RefreshCw className="mr-2 h-4 w-4" />
+          Refresh
+        </Button>
+      }
+    >
+      {error && (
+        <Card className="mb-4 border-destructive/40 p-3 text-sm text-destructive">
+          <span className="inline-flex items-center gap-2">
+            <AlertCircle className="h-4 w-4" /> {error}
+          </span>
+        </Card>
+      )}
+      {loading && items.length === 0 ? (
+        <Card className="p-6 text-sm text-muted-foreground">Loading containers…</Card>
+      ) : items.length === 0 ? (
+        <Card className="p-6 text-sm text-muted-foreground">
+          No containers found (or neither docker nor podman is installed).
+        </Card>
+      ) : (
+        <Card className="divide-y divide-border">
+          {items.map((container, index) => {
+            const name = containerName(container)
+            const state = text(container.State)
+            return (
+              <div
+                key={`${text(container.ID)}-${index}`}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium">{name}</span>
+                    <Badge
+                      variant={state === 'running' ? 'success' : state === 'exited' ? 'warning' : 'secondary'}
+                      className="text-[10px]"
+                    >
+                      {text(container.Status) || state || 'unknown'}
+                    </Badge>
+                  </div>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {text(container.Image)} {text(container.Ports)}
+                  </p>
+                </div>
+                <ActionButtons
+                  busy={busyKey === name}
+                  onAction={(op) => void run(name, () => runDeviceContainer(deviceId ?? '', name, op))}
+                />
+              </div>
+            )
+          })}
+        </Card>
+      )}
+    </PageLayout>
+  )
+}

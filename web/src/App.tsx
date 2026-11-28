@@ -66,6 +66,18 @@ const router = createBrowserRouter([
             },
           },
           {
+            path: 'services',
+            lazy: {
+              Component: async () => (await import('@/features/hosttools')).ServicesPage,
+            },
+          },
+          {
+            path: 'containers',
+            lazy: {
+              Component: async () => (await import('@/features/hosttools')).ContainersPage,
+            },
+          },
+          {
             path: 'settings',
             lazy: {
               Component: async () => (await import('@/features/devices')).DeviceSettingsPage,

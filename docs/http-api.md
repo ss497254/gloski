@@ -188,6 +188,22 @@ works.
 | `GET` | `/api/devices/{id}/api/system/stats/ws` | — | WebSocket: one `Stats` JSON object every 2 seconds |
 | `GET` | `/api/devices/{id}/api/system/processes` | `limit` (default 20), `sort` = `cpu` (default), `memory`, `pid` | raw `[Process]` from the agent |
 
+### Services and containers
+
+The agent uses the device's own `systemctl` and `docker`/`podman` CLI. Names
+are validated on the agent before any command runs; `start`, `stop` and
+`restart` use a 20-second deadline. No shell interpolation is involved.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/api/devices/{id}/api/services` | — | wrapped `[SystemdUnit]` (`unit`, `load`, `active`, `sub`, `description`), failed and inactive first |
+| `POST` | `/api/devices/{id}/api/services/{unit}/{op}` | — | wrapped `{"unit":...,"op":...}`; `op` is `start`, `stop` or `restart` |
+| `GET` | `/api/devices/{id}/api/containers` | — | wrapped `[ContainerInfo]` from `docker ps -a --format json` or `podman`, stopped first |
+| `POST` | `/api/devices/{id}/api/containers/{name}/{op}` | — | wrapped `{"name":...,"op":...,"runtime":...}`; `op` is `start`, `stop` or `restart` |
+
+An invalid operation returns `400`. A CLI failure returns `502` with the
+device's own error text (for example a Docker permission error).
+
 ### Jobs
 
 | Method | Path | Body | Response |

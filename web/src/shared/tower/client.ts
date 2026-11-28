@@ -11,6 +11,9 @@ import type {
   ScriptRunResult,
   ScriptTarget,
   SelfTestResult,
+  SystemdUnit,
+  ContainerInfo,
+  HostToolOp,
   FleetEvent,
   TailnetResponse,
   TowerInfo,
@@ -280,6 +283,34 @@ export async function runScript(
     body: body ? JSON.stringify(body) : undefined,
   })
   return data.results ?? []
+}
+
+/** Systemd units on a device, failed and inactive first. */
+export async function listDeviceServices(deviceId: string): Promise<SystemdUnit[]> {
+  const data = await request<SystemdUnit[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/services`)
+  return data ?? []
+}
+
+/** Start, stop or restart a systemd unit on a device. */
+export async function runDeviceService(deviceId: string, unit: string, op: HostToolOp): Promise<unknown> {
+  return request<unknown>(
+    `/api/devices/${encodeURIComponent(deviceId)}/api/services/${encodeURIComponent(unit)}/${op}`,
+    { method: 'POST' }
+  )
+}
+
+/** Containers on a device, stopped first. Works with docker or podman. */
+export async function listDeviceContainers(deviceId: string): Promise<ContainerInfo[]> {
+  const data = await request<ContainerInfo[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/containers`)
+  return data ?? []
+}
+
+/** Start, stop or restart a container on a device. */
+export async function runDeviceContainer(deviceId: string, name: string, op: HostToolOp): Promise<unknown> {
+  return request<unknown>(
+    `/api/devices/${encodeURIComponent(deviceId)}/api/containers/${encodeURIComponent(name)}/${op}`,
+    { method: 'POST' }
+  )
 }
 
 export async function updateScriptTarget(

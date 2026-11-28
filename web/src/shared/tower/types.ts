@@ -128,6 +128,25 @@ export interface ScriptParam {
   required?: boolean
 }
 
+export interface SystemdUnit {
+  unit: string
+  load: string
+  active: string
+  sub: string
+  description: string
+}
+
+export type ContainerInfo = Record<string, unknown> & {
+  ID?: string
+  Names?: string
+  Image?: string
+  State?: string
+  Status?: string
+  Ports?: string
+}
+
+export type HostToolOp = 'start' | 'stop' | 'restart'
+
 export interface ScriptTarget {
   script_id: string
   device_id: string

@@ -1,5 +1,15 @@
 import type { LucideIcon } from 'lucide-react'
-import { Activity, FolderOpen, LayoutDashboard, ListTodo, Radar, ScrollText, Settings, Terminal } from 'lucide-react'
+import {
+  Activity,
+  Boxes,
+  FolderOpen,
+  LayoutDashboard,
+  ListTodo,
+  Radar,
+  ScrollText,
+  Settings,
+  Terminal,
+} from 'lucide-react'
 
 export interface NavItem {
   id: string
@@ -35,7 +45,7 @@ export const mainNavItems: NavItem[] = [
   },
 ]
 
-export type DeviceTab = 'overview' | 'terminal' | 'files' | 'jobs' | 'settings'
+export type DeviceTab = 'overview' | 'terminal' | 'files' | 'jobs' | 'services' | 'containers' | 'settings'
 
 export function devicePath(deviceId: string, tab: DeviceTab = 'overview'): string {
   const base = `/devices/${deviceId}`
@@ -47,6 +57,8 @@ export function deviceTabFromPath(pathname: string): DeviceTab {
   if (/\/devices\/[^/]+\/terminal(?:\/|$)/.test(pathname)) return 'terminal'
   if (/\/devices\/[^/]+\/files(?:\/|$)/.test(pathname)) return 'files'
   if (/\/devices\/[^/]+\/jobs(?:\/|$)/.test(pathname)) return 'jobs'
+  if (/\/devices\/[^/]+\/services(?:\/|$)/.test(pathname)) return 'services'
+  if (/\/devices\/[^/]+\/containers(?:\/|$)/.test(pathname)) return 'containers'
   if (/\/devices\/[^/]+\/settings(?:\/|$)/.test(pathname)) return 'settings'
   return 'overview'
 }
@@ -63,5 +75,7 @@ export const deviceNavItems: Array<{ id: DeviceTab; name: string; icon: LucideIc
   { id: 'terminal', name: 'Terminal', icon: Terminal },
   { id: 'files', name: 'Files', icon: FolderOpen },
   { id: 'jobs', name: 'Jobs', icon: ListTodo },
+  { id: 'services', name: 'Services', icon: Activity },
+  { id: 'containers', name: 'Containers', icon: Boxes },
   { id: 'settings', name: 'Settings', icon: Settings },
 ]
