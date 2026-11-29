@@ -12,6 +12,9 @@ interface MasterHealthState {
   reset: () => void
 }
 
+const REFRESH_MS = 60_000
+const RETRY_MS = 10_000
+
 let inFlight: Promise<SelfTestResult | null> | null = null
 
 /** Shared master self-test state so sidebar, dashboard and settings stay in sync. */
@@ -49,7 +52,7 @@ export const useMasterHealthStore = create<MasterHealthState>((set, get) => ({
   },
 }))
 
-/** Subscribes to the shared master self-test result and loads once if needed. */
+/** Subscribes to the shared master self-test result, refreshing while mounted. */
 export function useMasterHealth(autoLoad = false) {
   const result = useMasterHealthStore((state) => state.result)
   const loading = useMasterHealthStore((state) => state.loading)
@@ -58,8 +61,20 @@ export function useMasterHealth(autoLoad = false) {
   const ensureLoaded = useMasterHealthStore((state) => state.ensureLoaded)
 
   useEffect(() => {
-    if (autoLoad) ensureLoaded()
-  }, [autoLoad, ensureLoaded])
+    if (!autoLoad) return
+    ensureLoaded()
+    // refresh() deduplicates concurrent calls, so several mounted badges
+    // cannot stack requests.
+    const timer = setInterval(() => void refresh(), REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [autoLoad, ensureLoaded, refresh])
+
+  useEffect(() => {
+    if (!autoLoad || !error) return
+    // ensureLoaded never retried after a failure; a later refresh can succeed.
+    const timer = setTimeout(() => void refresh(), RETRY_MS)
+    return () => clearTimeout(timer)
+  }, [autoLoad, error, refresh])
 
   return { result, loading, error, refresh }
 }

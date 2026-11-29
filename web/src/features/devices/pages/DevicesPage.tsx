@@ -48,6 +48,24 @@ import { DiagnoseDialog } from '../components/DiagnoseDialog'
 import { useDeviceActions } from '../hooks/useDeviceActions'
 import { sortDevices, type DeviceSort } from '../lib/table'
 
+/** Render one layout at a time; both variants mount a DiagnoseDialog per device. */
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(min-width: 768px)')
+    const onChange = () => setIsDesktop(query.matches)
+    onChange()
+    query.addEventListener?.('change', onChange)
+    return () => query.removeEventListener?.('change', onChange)
+  }, [])
+  return isDesktop
+}
+
 function DeviceActionBar({
   device,
   busy,
@@ -334,6 +352,7 @@ function DeviceMobileCard({ device }: { device: FleetDevice }) {
 
 export function DevicesPage() {
   const { mode, info, devices, error, refresh, subscribeTopic } = useTower()
+  const isDesktop = useIsDesktop()
   const [deployOpen, setDeployOpen] = useState(false)
 
   useEffect(() => {
@@ -463,53 +482,57 @@ export function DevicesPage() {
             </div>
           </div>
 
-          <div className="space-y-3 md:hidden">
-            {filtered.length === 0 ? (
-              <Card className="p-6 text-center text-sm text-muted-foreground">No devices match your filter.</Card>
-            ) : (
-              filtered.map((device) => <DeviceMobileCard key={device.id} device={device} />)
-            )}
-          </div>
-
-          <Card className="hidden md:block gap-0 overflow-hidden py-0">
-            <div className="overflow-auto">
-              <Table className="min-w-[820px]">
-                <TableHeader className="bg-muted/50 hover:bg-muted/50">
-                  <TableRow>
-                    <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                      Device
-                    </TableHead>
-                    <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                      Status
-                    </TableHead>
-                    <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                      Usage
-                    </TableHead>
-                    <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                      Network
-                    </TableHead>
-                    <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                      Uptime / Seen
-                    </TableHead>
-                    <TableHead className="px-4 py-2.5 text-right text-[11px] uppercase tracking-wider text-muted-foreground">
-                      Actions
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filtered.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={6} className="px-4 py-8 text-center text-sm text-muted-foreground">
-                        No devices match your filter.
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    filtered.map((device) => <DeviceRow key={device.id} device={device} />)
-                  )}
-                </TableBody>
-              </Table>
+          {!isDesktop && (
+            <div className="space-y-3 md:hidden">
+              {filtered.length === 0 ? (
+                <Card className="p-6 text-center text-sm text-muted-foreground">No devices match your filter.</Card>
+              ) : (
+                filtered.map((device) => <DeviceMobileCard key={device.id} device={device} />)
+              )}
             </div>
-          </Card>
+          )}
+
+          {isDesktop && (
+            <Card className="hidden md:block gap-0 overflow-hidden py-0">
+              <div className="overflow-auto">
+                <Table className="min-w-[820px]">
+                  <TableHeader className="bg-muted/50 hover:bg-muted/50">
+                    <TableRow>
+                      <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Device
+                      </TableHead>
+                      <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Status
+                      </TableHead>
+                      <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Usage
+                      </TableHead>
+                      <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Network
+                      </TableHead>
+                      <TableHead className="px-4 py-2.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Uptime / Seen
+                      </TableHead>
+                      <TableHead className="px-4 py-2.5 text-right text-[11px] uppercase tracking-wider text-muted-foreground">
+                        Actions
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                          No devices match your filter.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filtered.map((device) => <DeviceRow key={device.id} device={device} />)
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </Card>
+          )}
         </div>
       )}
 

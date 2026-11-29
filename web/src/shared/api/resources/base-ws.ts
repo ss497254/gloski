@@ -29,6 +29,7 @@ export abstract class WebSocketConnection<
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private manualClose = false
   private isReconnectAttempt = false
+  private _endedByServer = false
   protected readonly url: string
 
   protected readonly wsOptions: {
@@ -65,13 +66,25 @@ export abstract class WebSocketConnection<
     return this._state === 'connecting' || this._state === 'reconnecting'
   }
 
+  /** True when the server closed the session on purpose (e.g. a shell exited). */
+  get endedByServer(): boolean {
+    return this._endedByServer
+  }
+
   /** Close the connection (disables auto-reconnect) */
   close(): void {
     this.manualClose = true
     this.clearReconnectTimer()
     if (this.ws) {
-      this.ws.close()
+      const ws = this.ws
+      // Drop the socket first so any close event from it cannot change the
+      // state of a socket created by a later reconnect().
       this.ws = null
+      ws.onopen = null
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      ws.close()
     }
     this._state = 'closed'
   }
@@ -80,6 +93,7 @@ export abstract class WebSocketConnection<
   reconnect(): void {
     if (this._state === 'closed' || this._state === 'closing') {
       this.manualClose = false
+      this._endedByServer = false
       this.reconnectAttempts = 0
       this.isReconnectAttempt = true
       this.setupWebSocket()
@@ -110,10 +124,14 @@ export abstract class WebSocketConnection<
     this._state = this.isReconnectAttempt ? 'reconnecting' : 'connecting'
 
     try {
-      this.ws = new WebSocket(this.url)
-      this.configureWebSocket(this.ws)
+      const ws = new WebSocket(this.url)
+      this.ws = ws
+      this.configureWebSocket(ws)
+      // A socket we have already replaced (or closed) must not emit events.
+      const isCurrent = () => this.ws === ws
 
-      this.ws.onopen = () => {
+      ws.onopen = () => {
+        if (!isCurrent()) return
         this._state = 'open'
         this.reconnectAttempts = 0
 
@@ -127,21 +145,37 @@ export abstract class WebSocketConnection<
         this.onOpen()
       }
 
-      this.ws.onclose = (event) => {
-        this.emitBase('close', event)
+      ws.onclose = (event) => {
+        if (!isCurrent()) return
 
+        // A clean 1000 is the server ending the session (for a terminal, the
+        // shell exited). Reconnecting would open a brand-new session under the
+        // same id, so leave it closed. Set the flag before listeners run: a
+        // terminal handler removes its tab on a server-ended session.
+        if (event.code === 1000 && !this.manualClose) {
+          this._endedByServer = true
+          this.manualClose = true
+          this._state = 'closed'
+          this.emitBase('close', event)
+          return
+        }
         if (this.wsOptions.autoReconnect && !this.manualClose) {
           this.scheduleReconnect()
         } else {
           this._state = 'closed'
         }
+        this.emitBase('close', event)
       }
 
-      this.ws.onerror = (error) => {
+      ws.onerror = (error) => {
+        if (!isCurrent()) return
         this.emitBase('error', error)
       }
 
-      this.ws.onmessage = (event) => this.handleMessage(event)
+      ws.onmessage = (event) => {
+        if (!isCurrent()) return
+        this.handleMessage(event)
+      }
     } catch (error) {
       this._state = 'closed'
       this.emitBase('error', error as Event)
@@ -149,6 +183,7 @@ export abstract class WebSocketConnection<
   }
 
   private scheduleReconnect(): void {
+    if (this.manualClose || this._endedByServer) return
     if (this.reconnectAttempts >= this.wsOptions.maxReconnectAttempts) {
       this._state = 'closed'
       return

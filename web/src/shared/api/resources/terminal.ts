@@ -8,7 +8,9 @@ import { WebSocketConnection } from './base-ws'
  */
 export class TerminalConnection extends WebSocketConnection<TerminalEvents> {
   private lastSize: { cols: number; rows: number } | null = null
-  private readonly decoder = new TextDecoder()
+  private decoder = new TextDecoder()
+  // Keys typed while a reconnect is in flight must reach the new shell.
+  private pendingInput = ''
 
   constructor(url: string, options: TerminalOptions = {}) {
     super(url, {
@@ -22,7 +24,10 @@ export class TerminalConnection extends WebSocketConnection<TerminalEvents> {
   write(data: string): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(data)
+      return
     }
+    // Buffer keystrokes until the socket opens instead of dropping them.
+    this.pendingInput = (this.pendingInput + data).slice(-32768)
   }
 
   /** Send a resize event to the terminal */
@@ -46,6 +51,13 @@ export class TerminalConnection extends WebSocketConnection<TerminalEvents> {
   }
 
   protected onOpen(): void {
+    if (this.pendingInput) {
+      this.ws?.send(this.pendingInput)
+      this.pendingInput = ''
+    }
+    // A new stream starts a new UTF-8 sequence; do not carry a partial
+    // character over from the previous socket.
+    this.decoder = new TextDecoder()
     if (this.lastSize) {
       this.resize(this.lastSize.cols, this.lastSize.rows)
     }
@@ -54,7 +66,8 @@ export class TerminalConnection extends WebSocketConnection<TerminalEvents> {
   protected handleMessage(event: MessageEvent): void {
     let data: string
     if (event.data instanceof ArrayBuffer) {
-      data = this.decoder.decode(event.data)
+      // Keep a trailing partial UTF-8 sequence for the next frame.
+      data = this.decoder.decode(event.data, { stream: true })
     } else {
       data = event.data as string
     }

@@ -1,10 +1,11 @@
 import { EmptyState, PageLayout, SearchInput } from '@/shared/components'
 import { useTower, type LogEntry } from '@/shared/tower'
+import { Alert, AlertDescription } from '@/ui/alert'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Skeleton } from '@/ui/skeleton'
-import { Pause, Play, RefreshCw, ScrollText, X } from 'lucide-react'
+import { CircleAlert, Pause, Play, RefreshCw, ScrollText, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { LogDetail } from '../components/LogDetail'
@@ -69,6 +70,9 @@ export function LogsPage() {
   const shown = useMemo(() => sortByTime(entries), [entries])
   const deviceNames = useMemo(() => new Map(devices.map((device) => [device.id, device.name])), [devices])
   const filtered = filterKeys.some((key) => params.has(key))
+  // LogList's infinite-scroll effect depends on this callback's identity;
+  // a fresh closure on every render re-triggers loadOlder constantly.
+  const handleLoadOlder = useCallback(() => void loadOlder(), [loadOlder])
 
   return (
     <PageLayout
@@ -152,6 +156,13 @@ export function LogsPage() {
         )}
       </div>
 
+      {error && entries.length > 0 && (
+        <Alert variant="destructive" className="mx-4 mt-2 md:mx-6">
+          <CircleAlert />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
       <div className="min-h-0 flex-1">
         {loading ? (
           <div className="space-y-2 p-4 md:p-6">
@@ -177,7 +188,7 @@ export function LogsPage() {
             deviceNames={deviceNames}
             hasOlder={hasOlder}
             loadingOlder={loadingOlder}
-            onLoadOlder={() => void loadOlder()}
+            onLoadOlder={handleLoadOlder}
             onSelect={setSelected}
           />
         )}

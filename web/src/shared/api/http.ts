@@ -454,7 +454,8 @@ export class HttpClient {
         }
         const response = await this.executeWithMiddleware(middlewareRequest)
 
-        clearTimeout(timeoutId)
+        // Keep the deadline until the body has been read too: a server can
+        // answer headers quickly and then stall mid-response.
         if (lifecycleController.signal.aborted) {
           throw new GloskiError(0, 'Request cancelled')
         }
@@ -508,8 +509,6 @@ export class HttpClient {
         // Unwrap the standard { success, data } envelope if present
         return json !== null && json.data !== undefined ? json.data : json
       } catch (error) {
-        clearTimeout(timeoutId)
-
         if (error instanceof GloskiError) throw error
         trace.fail(error)
 
@@ -528,6 +527,7 @@ export class HttpClient {
         const message = getErrorMessage(error)
         throw new GloskiError(0, message)
       } finally {
+        clearTimeout(timeoutId)
         this.activeControllers.delete(lifecycleController)
         combined.cleanup()
         if (shouldDedupe) {

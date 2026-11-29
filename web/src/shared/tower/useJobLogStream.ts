@@ -58,12 +58,13 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
   const loadedKeyRef = useRef('')
 
   const setScoped = useCallback((key: string, updater: (prev: JobLogStreamState) => JobLogStreamState) => {
-    setState((prev) => {
-      const base: JobLogStreamState = prev.key === key ? prev : EMPTY_LOG_STATE
-      const next: ScopedLogState = { key, ...updater(base) }
-      stateRef.current = next
-      return next
-    })
+    // Keep the ref authoritative and current. React batches state updates, so
+    // relying on a lazy updater to refresh the ref loses offsets between two
+    // deltas arriving in the same tick.
+    const base: JobLogStreamState = stateRef.current.key === key ? stateRef.current : EMPTY_LOG_STATE
+    const next: ScopedLogState = { key, ...updater(base) }
+    stateRef.current = next
+    setState(next)
   }, [])
 
   const applyPage = useCallback(
@@ -105,17 +106,16 @@ export function useJobLogStream(deviceId: string | undefined, jobId: string | nu
               setScoped(key, (prev) => ({ ...prev, totalBytes: Math.max(prev.totalBytes, page.total_bytes) }))
               break
             }
-            setScoped(key, (prev) => {
-              if (page.start_offset !== prev.endOffset) {
-                return prev
-              }
-              return {
-                ...prev,
-                text: prev.text + page.text,
-                endOffset: page.end_offset,
-                totalBytes: Math.max(prev.totalBytes, page.total_bytes),
-              }
-            })
+            // A delta may have advanced the store while this page was in
+            // flight. Retry from the new end instead of discarding the page.
+            const current = stateRef.current.key === key ? stateRef.current : EMPTY_LOG_STATE
+            if (page.start_offset !== current.endOffset) continue
+            setScoped(key, (prev) => ({
+              ...prev,
+              text: prev.text + page.text,
+              endOffset: page.end_offset,
+              totalBytes: Math.max(prev.totalBytes, page.total_bytes),
+            }))
             if (!page.has_more_after) break
           }
         } while (requestState.pending && activeKeyRef.current === key)

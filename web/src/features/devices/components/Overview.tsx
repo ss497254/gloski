@@ -6,8 +6,8 @@ import {
   chartTimeRange,
   fillGaps,
   mergeLivePoints,
-  pointsForMetric,
   type ChartRange,
+  type HistoryPoint,
 } from '@/features/devices/lib/history'
 import { cn, formatBytes, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
 import type { FleetDevice, MetricSample } from '@/shared/tower'
@@ -67,6 +67,21 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
     return usableDisks.find((d) => d.mount_point === selectedMount) ?? usableDisks[0]
   }, [usableDisks, selectedMount])
 
+  // History can hold 10k samples; group it once per fetch rather than scanning
+  // it six times on every live stats tick.
+  const seriesByMetric = useMemo(() => {
+    const byMetric = new Map<string, HistoryPoint[]>()
+    for (const sample of history) {
+      let list = byMetric.get(sample.metric)
+      if (!list) {
+        list = []
+        byMetric.set(sample.metric, list)
+      }
+      list.push({ ts: sample.ts, value: sample.value })
+    }
+    return byMetric
+  }, [history])
+
   if (!stats) {
     return (
       <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
@@ -92,7 +107,7 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
 
   const cpuHistory = fillGaps(
     mergeLivePoints(
-      pointsForMetric(history, metric.cpu),
+      seriesByMetric.get(metric.cpu) ?? [],
       liveSamples,
       (s) => s.cpu.usage_percent,
       chartRange,
@@ -103,7 +118,7 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
   )
   const memoryHistory = fillGaps(
     mergeLivePoints(
-      pointsForMetric(history, metric.memory),
+      seriesByMetric.get(metric.memory) ?? [],
       liveSamples,
       (s) => s.memory.used_percent,
       chartRange,
@@ -113,24 +128,24 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
     500
   )
   const loadHistory = fillGaps(
-    mergeLivePoints(pointsForMetric(history, metric.load), liveSamples, (s) => s.load_avg.load1, chartRange, anchorMs),
+    mergeLivePoints(seriesByMetric.get(metric.load) ?? [], liveSamples, (s) => s.load_avg.load1, chartRange, anchorMs),
     sampleInterval,
     500
   )
   const rxHistory = fillGaps(
-    mergeLivePoints(pointsForMetric(history, metric.rx), liveSamples, (s) => s.network.rx_rate, chartRange, anchorMs),
+    mergeLivePoints(seriesByMetric.get(metric.rx) ?? [], liveSamples, (s) => s.network.rx_rate, chartRange, anchorMs),
     sampleInterval,
     500
   )
   const txHistory = fillGaps(
-    mergeLivePoints(pointsForMetric(history, metric.tx), liveSamples, (s) => s.network.tx_rate, chartRange, anchorMs),
+    mergeLivePoints(seriesByMetric.get(metric.tx) ?? [], liveSamples, (s) => s.network.tx_rate, chartRange, anchorMs),
     sampleInterval,
     500
   )
   const diskHistory = activeDisk
     ? fillGaps(
         mergeLivePoints(
-          pointsForMetric(history, metric.disk(activeDisk.mount_point)),
+          seriesByMetric.get(metric.disk(activeDisk.mount_point)) ?? [],
           liveSamples,
           (s) => {
             const found = s.disks?.find((d) => d.mount_point === activeDisk.mount_point)

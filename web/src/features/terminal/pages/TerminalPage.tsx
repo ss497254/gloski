@@ -1,4 +1,4 @@
-import type { TerminalConnection } from '@/shared/api'
+import type { TerminalConnection, TerminalInfo } from '@/shared/api'
 import { EmptyState, StatusDot, TouchKeys } from '@/shared/components'
 import { useDevice } from '@/shared/context'
 import { ctrlByte } from '@/shared/lib/ctrl-key'
@@ -59,41 +59,87 @@ export function TerminalPage() {
   const refreshRef = useRef<() => void>(() => {})
   const seenRemote = useRef<Set<string>>(new Set())
   const tabsRef = useRef<TerminalTab[]>([])
+  const sessionsInitializedRef = useRef(false)
+  // A shell can still appear in the agent's list for a moment after its socket
+  // closes; do not resurrect a tab for it during that window.
+  const endedSessionIdsRef = useRef<Set<string>>(new Set())
+  const listErrorRef = useRef('')
+  const refreshBusyRef = useRef(false)
 
   useEffect(() => {
     tabsRef.current = tabs
   }, [tabs])
 
-  const refreshSessions = useCallback(async () => {
-    if (!deviceId) return
-    const result = await device.getClient().terminal.list()
-    if (result.error) return
-    const sessions = result.data
-    const remote = new Map(sessions.map((session) => [session.id, session]))
-    sessions.forEach((session) => seenRemote.current.add(session.id))
+  useEffect(() => {
+    sessionsInitializedRef.current = false
+    listErrorRef.current = ''
+    seenRemote.current.clear()
+    endedSessionIdsRef.current.clear()
+  }, [deviceId])
 
-    // Keep locally created tabs until the agent reports them; drop only
-    // sessions that were once remote and have since been closed.
-    let next = tabsRef.current
-      .filter((tab) => !seenRemote.current.has(tab.id) || remote.has(tab.id))
-      .map((tab) => {
-        const session = remote.get(tab.id)
-        return session ? { ...tab, title: session.title || tab.title, cwd: session.cwd || tab.cwd } : tab
-      })
-    for (const session of sessions) {
-      if (!next.some((tab) => tab.id === session.id)) {
-        next = [...next, { id: session.id, title: session.title || 'Terminal', cwd: session.cwd }]
+  const destroyTerminalInstance = useCallback((tabId: string) => {
+    const instance = instancesRef.current.get(tabId)
+    if (instance) {
+      instance.connection?.close()
+      instance.terminal.dispose()
+      instancesRef.current.delete(tabId)
+    }
+  }, [])
+
+  const applySessions = useCallback(
+    (sessions: TerminalInfo[]) => {
+      const live = sessions.filter((session) => !endedSessionIdsRef.current.has(session.id))
+      for (const id of [...endedSessionIdsRef.current]) {
+        if (!live.some((session) => session.id === id)) endedSessionIdsRef.current.delete(id)
       }
+      const remote = new Map(live.map((session) => [session.id, session]))
+      live.forEach((session) => seenRemote.current.add(session.id))
+
+      // Keep locally created tabs until the agent reports them; drop only
+      // sessions that were once remote and have since been closed.
+      let next = tabsRef.current
+        .filter((tab) => !seenRemote.current.has(tab.id) || remote.has(tab.id))
+        .map((tab) => {
+          const session = remote.get(tab.id)
+          return session ? { ...tab, title: session.title || tab.title, cwd: session.cwd || tab.cwd } : tab
+        })
+      for (const session of live) {
+        if (!next.some((tab) => tab.id === session.id)) {
+          next = [...next, { id: session.id, title: session.title || 'Terminal', cwd: session.cwd }]
+        }
+      }
+      // Only a brand-new device gets a default terminal. After the user closes
+      // the last session, an empty list must stay empty.
+      if (next.length === 0 && !sessionsInitializedRef.current) {
+        next = [{ id: crypto.randomUUID(), title: 'Terminal 1', cwd: initialCwd }]
+      }
+      sessionsInitializedRef.current = true
+      tabsRef.current = next
+      setTabs(next)
+      setActiveTab((current) => (next.some((tab) => tab.id === current) ? current : (next[0]?.id ?? '')))
+    },
+    [initialCwd]
+  )
+
+  const refreshSessions = useCallback(async () => {
+    if (!deviceId || refreshBusyRef.current) return
+    refreshBusyRef.current = true
+    try {
+      const result = await device.getClient().terminal.list()
+      if (result.error) {
+        // The poll runs often; only surface a new failure, not every retry.
+        if (listErrorRef.current !== result.error.message) {
+          listErrorRef.current = result.error.message
+          toast.error(result.error.message)
+        }
+        return
+      }
+      listErrorRef.current = ''
+      applySessions(result.data)
+    } finally {
+      refreshBusyRef.current = false
     }
-    // A brand-new device starts with one terminal; everything after that
-    // comes from the device so all browsers see the same sessions.
-    if (next.length === 0) {
-      next = [{ id: crypto.randomUUID(), title: 'Terminal 1', cwd: initialCwd }]
-    }
-    tabsRef.current = next
-    setTabs(next)
-    setActiveTab((current) => (next.some((tab) => tab.id === current) ? current : next[0].id))
-  }, [device, deviceId, initialCwd])
+  }, [device, deviceId, applySessions])
 
   useEffect(() => {
     refreshRef.current = () => void refreshSessions()
@@ -128,6 +174,26 @@ export function TerminalPage() {
       })
       connection.on('data', (data: string) => term.write(data))
       connection.on('close', () => {
+        // A replacement connection can already own this tab after Reconnect.
+        const current = instancesRef.current.get(tab.id)
+        if (current && current.connection !== connection) return
+        if (connection.endedByServer) {
+          // The shell really exited. Dispose its xterm and drop the tab, or the
+          // panel goes blank and the next render reattaches a fresh shell.
+          endedSessionIdsRef.current.add(tab.id)
+          destroyTerminalInstance(tab.id)
+          const remaining = tabsRef.current.filter((item) => item.id !== tab.id)
+          tabsRef.current = remaining
+          setTabs(remaining)
+          setActiveTab((current) => (current === tab.id ? (remaining[0]?.id ?? '') : current))
+          setStatuses((prev) => {
+            const next = { ...prev }
+            delete next[tab.id]
+            return next
+          })
+          refreshRef.current()
+          return
+        }
         setStatuses((prev) => ({ ...prev, [tab.id]: 'disconnected' }))
         term.writeln('')
         term.writeln('\x1b[31mConnection closed\x1b[0m')
@@ -142,13 +208,19 @@ export function TerminalPage() {
         term.writeln(`\x1b[33mReconnecting (attempt ${attempt})...\x1b[0m`)
       })
       connection.on('reconnected', () => {
+        const current = instancesRef.current.get(tab.id)
+        if (current && current.connection !== connection) return
         setStatuses((prev) => ({ ...prev, [tab.id]: 'connected' }))
+        // The agent replays scrollback on a new attachment; clearing avoids
+        // showing the same output twice.
+        term.reset()
         term.writeln('\x1b[32mReconnected!\x1b[0m')
+        connection.resize(term.cols, term.rows)
       })
 
       return connection
     },
-    [device]
+    [device, destroyTerminalInstance]
   )
 
   const createTerminalInstance = useCallback(
@@ -195,20 +267,13 @@ export function TerminalPage() {
       if (!instance) return
       instance.connection?.close()
       setStatuses((prev) => ({ ...prev, [tabId]: 'connecting' }))
+      // A fresh attachment replays the session's scrollback.
+      instance.terminal.reset()
       instance.terminal.writeln('\x1b[36mReconnecting terminal…\x1b[0m')
       if (tab) instance.connection = attachConnection(tab, instance.terminal)
     },
     [attachConnection, tabs]
   )
-
-  const destroyTerminalInstance = useCallback((tabId: string) => {
-    const instance = instancesRef.current.get(tabId)
-    if (instance) {
-      instance.connection?.close()
-      instance.terminal.dispose()
-      instancesRef.current.delete(tabId)
-    }
-  }, [])
 
   useEffect(() => {
     if (isOnline) return

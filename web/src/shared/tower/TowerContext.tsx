@@ -47,6 +47,11 @@ export function TowerProvider({ children }: { children: ReactNode }) {
   const socketRef = useRef<FleetSocket | null>(null)
   const topicListenersRef = useRef<Map<string, Set<EventListener>>>(new Map())
   const globalListenersRef = useRef<Set<EventListener>>(new Set())
+  // Live stats arrive every second while a stats page is open. Buffer them and
+  // publish once per window so one `device.stats` event does not rebuild the
+  // context value (and re-render every useTower consumer) on its own.
+  const statsBufferRef = useRef<Map<string, NonNullable<FleetEvent['stats']>>>(new Map())
+  const statsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     modeRef.current = mode
@@ -164,8 +169,24 @@ export function TowerProvider({ children }: { children: ReactNode }) {
 
             if (event.type === 'device.stats' && event.device_id && event.stats) {
               const devId = event.device_id
-              const nextStats = event.stats
-              setDevices((current) => current.map((d) => (d.id === devId ? { ...d, stats: nextStats } : d)))
+              statsBufferRef.current.set(devId, event.stats)
+              if (!statsTimerRef.current) {
+                statsTimerRef.current = setTimeout(() => {
+                  statsTimerRef.current = null
+                  const pending = statsBufferRef.current
+                  statsBufferRef.current = new Map()
+                  setDevices((current) => {
+                    let changed = false
+                    const next = current.map((device) => {
+                      const stats = pending.get(device.id)
+                      if (!stats) return device
+                      changed = true
+                      return { ...device, stats }
+                    })
+                    return changed ? next : current
+                  })
+                }, 2000)
+              }
             }
 
             if (event.type === 'notification' && event.notification) {
@@ -227,6 +248,11 @@ export function TowerProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
       clearTimer()
+      if (statsTimerRef.current) {
+        clearTimeout(statsTimerRef.current)
+        statsTimerRef.current = null
+      }
+      statsBufferRef.current.clear()
       window.removeEventListener('online', retryNow)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       socketRef.current?.close()

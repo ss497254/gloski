@@ -24,6 +24,7 @@ export function useLogs(filters: LogFilters, live: boolean) {
   const entriesRef = useRef<LogEntry[]>([])
   entriesRef.current = entries
   const busyOlder = useRef(false)
+  const busyRefresh = useRef(false)
 
   const { device, source, level, trace, q } = filters
 
@@ -55,6 +56,8 @@ export function useLogs(filters: LogFilters, live: boolean) {
   }, [fetchPage])
 
   const refresh = useCallback(async () => {
+    if (busyRefresh.current) return
+    busyRefresh.current = true
     const current = generation.current
     try {
       const page = await fetchPage()
@@ -64,6 +67,8 @@ export function useLogs(filters: LogFilters, live: boolean) {
     } catch (err) {
       if (current !== generation.current) return
       setError(err instanceof Error ? err.message : 'Failed to load logs')
+    } finally {
+      busyRefresh.current = false
     }
   }, [fetchPage])
 
