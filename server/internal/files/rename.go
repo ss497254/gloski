@@ -8,12 +8,12 @@ import (
 // must not. Like Delete, it refuses protected roots and anything below them;
 // only paths under /tmp are exempt.
 func (s *Service) Rename(oldPath, newPath string) error {
-	absOldPath, err := s.validatePath(oldPath)
+	absOldPath, err := s.resolveDestructivePath(oldPath)
 	if err != nil {
 		return err
 	}
 
-	absNewPath, err := s.validatePath(newPath)
+	absNewPath, err := s.resolveDestructivePath(newPath)
 	if err != nil {
 		return err
 	}

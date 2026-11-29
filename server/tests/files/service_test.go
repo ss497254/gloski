@@ -90,6 +90,25 @@ func TestWriteStreamReplacesFile(t *testing.T) {
 	}
 }
 
+func TestWriteStreamKeepsModeOfReplacedFile(t *testing.T) {
+	service := files.NewService(&config.Config{})
+	target := filepath.Join(t.TempDir(), "run.sh")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.WriteStream(target, strings.NewReader("#!/bin/sh\necho hi\n")); err != nil {
+		t.Fatalf("WriteStream() error = %v", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Errorf("mode = %04o, want 0755", got)
+	}
+}
+
 func TestWriteStreamLeavesFileOnFailure(t *testing.T) {
 	service := files.NewService(&config.Config{})
 	target := filepath.Join(t.TempDir(), "file.txt")

@@ -106,6 +106,68 @@ func TestRenameRefusesProtectedPaths(t *testing.T) {
 	}
 }
 
+func TestDeleteRemovesSymlinkWithoutTouchingTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.txt")
+	link := filepath.Join(dir, "link.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(&config.Config{})
+	if err := service.Delete(link); err != nil {
+		t.Fatalf("Delete(link) error = %v", err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("symlink was not removed: %v", err)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("target disappeared: %v", err)
+	}
+	if string(content) != "keep" {
+		t.Errorf("target content = %q, want %q", content, "keep")
+	}
+}
+
+func TestRenameMovesSymlinkWithoutTouchingTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.txt")
+	link := filepath.Join(dir, "link.txt")
+	renamed := filepath.Join(dir, "renamed.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(&config.Config{})
+	if err := service.Rename(link, renamed); err != nil {
+		t.Fatalf("Rename(link, renamed) error = %v", err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("old symlink still exists: %v", err)
+	}
+	newTarget, err := os.Readlink(renamed)
+	if err != nil {
+		t.Fatalf("renamed path is not a symlink: %v", err)
+	}
+	if newTarget != target {
+		t.Errorf("renamed symlink points to %q, want %q", newTarget, target)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("target disappeared: %v", err)
+	}
+	if string(content) != "keep" {
+		t.Errorf("target content = %q, want %q", content, "keep")
+	}
+}
+
 func TestRenameAllowsPathsUnderTmp(t *testing.T) {
 	t.Setenv("HOME", "/home/tester")
 	service := NewService(&config.Config{})

@@ -2,6 +2,7 @@ package files
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +163,32 @@ func resolveMissingPath(absPath string) (string, error) {
 	}
 }
 
+// resolveDestructivePath resolves symlinks in every component except the
+// final one. Delete and Rename act on the path itself: following the last
+// component would delete or move whatever the symlink points at instead.
+// Parent components are still resolved so traversal cannot escape an allowed
+// root through a symlinked directory.
+func (s *Service) resolveDestructivePath(path string) (string, error) {
+	expandedPath, err := ExpandTilde(path)
+	if err != nil {
+		return "", err
+	}
+	absPath, err := filepath.Abs(filepath.Clean(expandedPath))
+	if err != nil {
+		return "", err
+	}
+
+	parent, err := s.validatePath(filepath.Dir(absPath))
+	if err != nil {
+		return "", err
+	}
+	resolved := filepath.Join(parent, filepath.Base(absPath))
+	if root := protectedRootFor(resolved); root != "" {
+		return "", fmt.Errorf("%w: %s is a protected system directory", ErrDangerousPath, root)
+	}
+	return resolved, nil
+}
+
 // isProtectedRoot reports whether path is a protected root or the home
 // directory itself. It is the base check used by isProtectedTree.
 func isProtectedRoot(path string) bool {
@@ -183,13 +210,23 @@ func isProtectedRoot(path string) bool {
 // is the exception: its contents are normal files. Delete and Rename both use
 // this check so neither can modify files inside system directories.
 func isProtectedTree(path string) bool {
-	if isProtectedRoot(path) {
-		return true
+	return protectedRootFor(path) != ""
+}
+
+// protectedRootFor names the protected root that contains path, or "" when the
+// path may be changed. The error returned for a destructive operation names
+// this directory so the reason is plain instead of "dangerous path operation".
+func protectedRootFor(path string) string {
+	if path == "/" {
+		return "/"
+	}
+	if home := os.Getenv("HOME"); home != "" && path == home {
+		return home
 	}
 	for _, root := range protectedPaths {
-		if root != "/tmp" && strings.HasPrefix(path, root+string(filepath.Separator)) {
-			return true
+		if path == root || (root != "/tmp" && strings.HasPrefix(path, root+string(filepath.Separator))) {
+			return root
 		}
 	}
-	return false
+	return ""
 }
