@@ -9,6 +9,11 @@ const RANGE_MS: Record<ChartRange, number> = {
   '1h': 60 * 60 * 1000,
 }
 
+/** Wall-clock bounds for the selected chart window, ending at the anchor. */
+export function chartTimeRange(range: ChartRange, anchorMs: number): { min: number; max: number } {
+  return { min: anchorMs - RANGE_MS[range], max: anchorMs }
+}
+
 export interface HistoryPoint {
   // MetricsChart takes records with a string index signature.
   [key: string]: string | number

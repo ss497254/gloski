@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { SystemStats } from '@/shared/api'
 import type { MetricSample } from '@/shared/tower'
-import { chartCeiling, fillGaps, mergeLivePoints, pointsForMetric } from '../history'
+import { chartCeiling, chartTimeRange, fillGaps, mergeLivePoints, pointsForMetric } from '../history'
 
 const sample = (metric: string, value: number, ts: string): MetricSample => ({
   device_id: 'dev',
@@ -26,6 +26,16 @@ describe('pointsForMetric', () => {
 
   test('returns an empty series for an unknown metric', () => {
     expect(pointsForMetric(samples, 'swap')).toEqual([])
+  })
+})
+
+describe('chartTimeRange', () => {
+  const anchor = Date.parse('2026-11-29T11:00:00Z')
+
+  test('ends at the anchor and spans the selected range', () => {
+    expect(chartTimeRange('5m', anchor)).toEqual({ min: anchor - 5 * 60_000, max: anchor })
+    expect(chartTimeRange('30m', anchor)).toEqual({ min: anchor - 30 * 60_000, max: anchor })
+    expect(chartTimeRange('1h', anchor)).toEqual({ min: anchor - 60 * 60_000, max: anchor })
   })
 })
 

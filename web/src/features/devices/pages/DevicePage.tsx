@@ -4,7 +4,7 @@ import type { FleetDevice } from '@/shared/tower/types'
 import { Alert, AlertDescription, AlertTitle } from '@/ui/alert'
 import { CircleAlert } from 'lucide-react'
 import { useParams } from 'react-router-dom'
-import { BtopView } from '../components/BtopView'
+import { Overview } from '../components/Overview'
 import { useDeviceHistory } from '../hooks/useDeviceHistory'
 import { useDeviceStats } from '../hooks/useDeviceStats'
 
@@ -39,7 +39,7 @@ export function DevicePage() {
           </Alert>
         )}
 
-        <BtopView
+        <Overview
           device={managedDevice}
           stats={live.stats ?? managedDevice.stats ?? null}
           liveSamples={live.liveSamples}

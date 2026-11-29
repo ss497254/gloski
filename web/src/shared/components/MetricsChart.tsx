@@ -1,18 +1,11 @@
 import { useMemo, memo, Component, type ReactNode } from 'react'
 import { Line } from 'react-chartjs-2'
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Filler,
-  type ChartOptions,
-} from 'chart.js'
+import { Chart as ChartJS, LinearScale, PointElement, LineElement, Filler, type ChartOptions } from 'chart.js'
 import { Card } from '@/ui/card'
+import { timestampedChartPoints } from '@/shared/lib/chart'
 import { cn } from '@/shared/lib/utils'
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler)
+ChartJS.register(LinearScale, PointElement, LineElement, Filler)
 
 // ============================================================================
 // Types
@@ -37,6 +30,7 @@ interface MetricsChartProps {
   headerExtra?: ReactNode
   neutralTone?: boolean
   loading?: boolean
+  timeRange: { min: number; max: number }
   className?: string
 }
 
@@ -166,6 +160,7 @@ export const MetricsChart = memo(function MetricsChart({
   headerExtra,
   neutralTone = false,
   loading = false,
+  timeRange,
   className,
 }: MetricsChartProps) {
   // Calculate statistics
@@ -205,23 +200,16 @@ export const MetricsChart = memo(function MetricsChart({
 
   // Prepare chart data
   const chartData = useMemo(() => {
-    const values: Array<number | null> = []
-
-    for (let i = 0; i < data.length; i++) {
-      const value = data[i][dataKey]
-      values.push(isValidNumber(value) ? value : null)
-    }
+    const values = timestampedChartPoints(
+      data.flatMap((point) => (typeof point.ts === 'string' ? [{ ts: point.ts, value: point[dataKey] }] : []))
+    )
 
     return {
-      labels: data.map((point, i) =>
-        typeof point.ts === 'string'
-          ? new Date(point.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          : i.toString()
-      ),
       datasets: [
         {
           spanGaps: false,
           data: values,
+          parsing: false as const,
           borderColor: color,
           backgroundColor: hslToRgba(color, 0.15),
           borderWidth: 2,
@@ -244,7 +232,12 @@ export const MetricsChart = memo(function MetricsChart({
         tooltip: { enabled: false },
       },
       scales: {
-        x: { display: false },
+        x: {
+          type: 'linear',
+          min: timeRange.min,
+          max: timeRange.max,
+          display: false,
+        },
         y: {
           display: true,
           min: 0,
@@ -263,7 +256,7 @@ export const MetricsChart = memo(function MetricsChart({
         },
       },
     }),
-    [max, formatValue, unit]
+    [max, formatValue, unit, timeRange]
   )
 
   // Format display values

@@ -3,6 +3,7 @@ import type { LiveStatsSample } from '../hooks/useDeviceStats'
 import { MetricsChart, ProgressBar, StatusDot, type StatusTone } from '@/shared/components'
 import {
   chartCeiling,
+  chartTimeRange,
   fillGaps,
   mergeLivePoints,
   pointsForMetric,
@@ -15,7 +16,6 @@ import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs'
 import { Activity, Cpu, HardDrive, MemoryStick, Network, Server } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { TopProcesses } from './TopProcesses'
 
 const toneText: Record<StatusTone, string> = {
   success: 'text-success',
@@ -25,7 +25,7 @@ const toneText: Record<StatusTone, string> = {
   muted: 'text-muted-foreground',
 }
 
-interface BtopViewProps {
+interface OverviewProps {
   device: FleetDevice
   stats: SystemStats | null
   liveSamples?: LiveStatsSample[]
@@ -49,7 +49,7 @@ function usageTone(percent: number): StatusTone {
   return 'success'
 }
 
-export function BtopView({ device, stats, liveSamples = [], connected, history = [], historyError }: BtopViewProps) {
+export function Overview({ device, stats, liveSamples = [], connected, history = [], historyError }: OverviewProps) {
   const [selectedMount, setSelectedMount] = useState<string>('')
   const [chartRange, setChartRange] = useState<ChartRange>('5m')
 
@@ -78,12 +78,17 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
   const cpu = stats.cpu.usage_percent
   const memory = stats.memory.used_percent
   const sampleInterval = 30 * 1000
-  const latestMs =
+  const online = device.status === 'online'
+  const isLive = online && connected
+  // End the window at the newest sample so a live chart advances with the
+  // stream and a cached snapshot still shows its last few minutes.
+  const anchorMs =
     liveSamples.length > 0
       ? Date.parse(liveSamples[liveSamples.length - 1].ts)
       : history.length > 0
         ? Date.parse(history[history.length - 1].ts)
         : 0
+  const timeRange = chartTimeRange(chartRange, anchorMs)
 
   const cpuHistory = fillGaps(
     mergeLivePoints(
@@ -91,7 +96,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
       liveSamples,
       (s) => s.cpu.usage_percent,
       chartRange,
-      latestMs
+      anchorMs
     ),
     sampleInterval,
     500
@@ -102,23 +107,23 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
       liveSamples,
       (s) => s.memory.used_percent,
       chartRange,
-      latestMs
+      anchorMs
     ),
     sampleInterval,
     500
   )
   const loadHistory = fillGaps(
-    mergeLivePoints(pointsForMetric(history, metric.load), liveSamples, (s) => s.load_avg.load1, chartRange, latestMs),
+    mergeLivePoints(pointsForMetric(history, metric.load), liveSamples, (s) => s.load_avg.load1, chartRange, anchorMs),
     sampleInterval,
     500
   )
   const rxHistory = fillGaps(
-    mergeLivePoints(pointsForMetric(history, metric.rx), liveSamples, (s) => s.network.rx_rate, chartRange, latestMs),
+    mergeLivePoints(pointsForMetric(history, metric.rx), liveSamples, (s) => s.network.rx_rate, chartRange, anchorMs),
     sampleInterval,
     500
   )
   const txHistory = fillGaps(
-    mergeLivePoints(pointsForMetric(history, metric.tx), liveSamples, (s) => s.network.tx_rate, chartRange, latestMs),
+    mergeLivePoints(pointsForMetric(history, metric.tx), liveSamples, (s) => s.network.tx_rate, chartRange, anchorMs),
     sampleInterval,
     500
   )
@@ -132,7 +137,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
             return found ? found.used_percent : null
           },
           chartRange,
-          latestMs
+          anchorMs
         ),
         sampleInterval,
         500
@@ -143,9 +148,6 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
   const perCore = stats.cpu.per_core ?? []
   const loadCeiling = Math.max(1, stats.cpu.cores || 1, chartCeiling(loadHistory, 1))
   const bootIso = stats.boot_time > 0 ? new Date(stats.boot_time * 1000).toISOString() : ''
-
-  const online = device.status === 'online'
-  const isLive = online && connected
 
   return (
     <div className="space-y-4">
@@ -177,6 +179,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           icon={<Cpu className="size-3.5" />}
           data={cpuHistory}
           dataKey="value"
+          timeRange={timeRange}
           color="hsl(221, 83%, 53%)"
           unit="%"
           currentValue={cpu}
@@ -209,6 +212,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           icon={<MemoryStick className="size-3.5" />}
           data={memoryHistory}
           dataKey="value"
+          timeRange={timeRange}
           color="hsl(142, 71%, 45%)"
           unit="%"
           currentValue={memory}
@@ -232,6 +236,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           icon={<HardDrive className="size-3.5" />}
           data={diskHistory}
           dataKey="value"
+          timeRange={timeRange}
           color="hsl(38, 92%, 50%)"
           unit="%"
           currentValue={activeDisk ? activeDisk.used_percent : null}
@@ -269,6 +274,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           icon={<Activity className="size-3.5" />}
           data={loadHistory}
           dataKey="value"
+          timeRange={timeRange}
           color="hsl(24, 95%, 53%)"
           unit=""
           max={loadCeiling}
@@ -283,6 +289,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           icon={<Network className="size-3.5" />}
           data={rxHistory}
           dataKey="value"
+          timeRange={timeRange}
           color="hsl(199, 89%, 48%)"
           unit="B/s"
           currentValue={stats.network.rx_rate}
@@ -297,6 +304,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           icon={<Network className="size-3.5" />}
           data={txHistory}
           dataKey="value"
+          timeRange={timeRange}
           color="hsl(262, 83%, 58%)"
           unit="B/s"
           currentValue={stats.network.tx_rate}
@@ -306,8 +314,6 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           subtitle={`total ${formatBytes(stats.network.total_tx)}`}
         />
       </div>
-
-      <TopProcesses online={online} />
 
       {/* Dedicated Disks & Filesystems breakdown */}
       <Card className="gap-0 overflow-hidden py-0">

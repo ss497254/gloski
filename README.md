@@ -22,7 +22,7 @@ See [Control Tower](docs/tower.md) for setup and configuration.
 ## What it does
 
 - **Dashboard & health** — device launchpad, conditional attention alerts, master self-test, and fleet check matrix
-- **Device overview** — live stats, 1-hour metric history charts, disks, network interfaces, and top processes
+- **Device overview** — live stats, 5m/30m/1h metric history charts, disks, and network interfaces
 - **Device tools** — files, terminal, ad-hoc jobs, saved scripts, schedules, and managed services on any device
 - **Lifecycle** — deploy, stop, and restart agents from the dashboard
 - **Stateless agents** — no agent-side database or credential files; the master
