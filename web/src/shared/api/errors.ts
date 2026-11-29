@@ -121,7 +121,7 @@ export function getErrorMessage(error: unknown): string {
   if (error instanceof TypeError) {
     // Network errors (CORS, DNS, connection refused, etc.)
     if (error.message.includes('Failed to fetch')) {
-      return 'Cannot connect to device. Please check that the device is running and the URL is correct.'
+      return 'Cannot reach the Gloski master. Check that it is running and that this address is correct.'
     }
     if (error.message.includes('NetworkError')) {
       return 'Network error. Check your internet connection.'

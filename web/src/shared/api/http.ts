@@ -1,11 +1,12 @@
 import { GloskiError, getErrorMessage } from './errors'
+import { traceRequest } from './request-log'
 import type { GloskiClientConfig, HealthResponse, Middleware, MiddlewareNext, MiddlewareRequest } from './types'
 
 const DEFAULT_TIMEOUT = 30000
 const DEFAULT_API_PREFIX = '/api'
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
   headers?: Record<string, string>
   timeout?: number
@@ -19,7 +20,9 @@ export interface ClientCallbacks {
 }
 
 /**
- * HTTP client for making API requests
+ * The one HTTP transport of the dashboard. Device-scoped clients and the
+ * master-level helpers in `shared/tower` both send through it, so every call
+ * gets a request id, a console trace, a timeout and the same error type.
  */
 export class HttpClient {
   private isDisconnected = false
@@ -176,14 +179,9 @@ export class HttpClient {
 
     const lifecycleController = new AbortController()
     this.activeControllers.add(lifecycleController)
-    const timeoutController = new AbortController()
-    let timedOut = false
-    const timeoutId = setTimeout(() => {
-      timedOut = true
-      timeoutController.abort()
-    }, this.config.timeout || DEFAULT_TIMEOUT)
-
-    const combined = this.combineSignals([lifecycleController.signal, timeoutController.signal])
+    // No time limit: a large file over a slow link legitimately takes minutes or hours.
+    const trace = traceRequest('POST', url, formData)
+    headers['X-Request-ID'] = trace.id
 
     try {
       const middlewareRequest: MiddlewareRequest = {
@@ -191,11 +189,10 @@ export class HttpClient {
         method: 'POST',
         headers,
         body: formData,
-        signal: combined.signal,
+        signal: lifecycleController.signal,
       }
       const response = await this.executeWithMiddleware(middlewareRequest)
 
-      clearTimeout(timeoutId)
       if (lifecycleController.signal.aborted) {
         throw new GloskiError(0, 'Request cancelled')
       }
@@ -203,24 +200,23 @@ export class HttpClient {
 
       if (response.status === 401) {
         this.callbacks.onUnauthorized?.()
+        trace.done(401)
         throw new GloskiError(401, 'Unauthorized')
       }
 
       if (!response.ok) {
         const data = await response.json().catch(() => ({ error: 'Unknown error' }))
+        trace.done(response.status, data)
         throw new GloskiError(response.status, data.error || `HTTP ${response.status}`)
       }
 
       const json = await response.json()
+      trace.done(response.status, json)
       return json.data ?? json
     } catch (error) {
-      clearTimeout(timeoutId)
-
       if (error instanceof GloskiError) throw error
+      trace.fail(error)
 
-      if (timedOut) {
-        throw new GloskiError(0, 'Request timed out. The device may be slow or unreachable.')
-      }
       if (lifecycleController.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
         throw new GloskiError(0, 'Request cancelled')
       }
@@ -230,7 +226,6 @@ export class HttpClient {
       throw new GloskiError(0, message)
     } finally {
       this.activeControllers.delete(lifecycleController)
-      combined.cleanup()
     }
   }
 
@@ -252,8 +247,10 @@ export class HttpClient {
 
     return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
+      const trace = traceRequest('POST', url, formData)
       this.activeXhrs.add(xhr)
       xhr.open('POST', url)
+      xhr.setRequestHeader('X-Request-ID', trace.id)
 
       // Add authentication header
       if (this.config.apiKey) {
@@ -262,22 +259,14 @@ export class HttpClient {
         xhr.setRequestHeader('Authorization', `Bearer ${this.config.token}`)
       }
 
-      let timedOut = false
-      const timeoutId = setTimeout(() => {
-        timedOut = true
-        xhr.abort()
-        this.activeXhrs.delete(xhr)
-        reject(new GloskiError(0, 'Request timeout'))
-      }, this.config.timeout || DEFAULT_TIMEOUT)
-
       xhr.upload.onprogress = (event) => {
         onProgress(event.loaded, event.lengthComputable ? event.total : null)
       }
 
       xhr.onload = () => {
-        clearTimeout(timeoutId)
         this.activeXhrs.delete(xhr)
         this.handleOnline()
+        trace.done(xhr.status)
 
         if (xhr.status === 401) {
           this.callbacks.onUnauthorized?.()
@@ -304,22 +293,15 @@ export class HttpClient {
       }
 
       xhr.onerror = () => {
-        clearTimeout(timeoutId)
         this.activeXhrs.delete(xhr)
         this.handleOffline()
+        trace.fail('network error')
         reject(new GloskiError(0, 'Network error'))
       }
 
       xhr.onabort = () => {
-        clearTimeout(timeoutId)
         this.activeXhrs.delete(xhr)
-        reject(new GloskiError(0, timedOut ? 'Request timeout' : 'Request cancelled'))
-      }
-
-      xhr.ontimeout = () => {
-        clearTimeout(timeoutId)
-        this.activeXhrs.delete(xhr)
-        reject(new GloskiError(0, 'Request timeout'))
+        reject(new GloskiError(0, 'Request cancelled'))
       }
 
       xhr.send(formData)
@@ -380,6 +362,7 @@ export class HttpClient {
     const fetchFn = this.getFetch()
     const finalHandler: MiddlewareNext = (req) =>
       fetchFn(req.url, {
+        cache: 'no-store',
         method: req.method,
         headers: req.headers,
         body: req.body,
@@ -460,11 +443,12 @@ export class HttpClient {
 
     // Create the request promise and cache it when eligible
     const requestPromise = (async () => {
+      const trace = traceRequest(method, url, options.body)
       try {
         const middlewareRequest: MiddlewareRequest = {
           url,
           method,
-          headers: options.headers,
+          headers: { ...options.headers, 'X-Request-ID': trace.id },
           body: options.body ? JSON.stringify(options.body) : undefined,
           signal: combined.signal,
         }
@@ -478,13 +462,18 @@ export class HttpClient {
 
         if (response.status === 401 && handleAuthErrors) {
           this.callbacks.onUnauthorized?.()
-          throw new GloskiError(401, 'Unauthorized')
+          // Keep the master's own reason ("authentication required") when it gives one.
+          const data = await response.json().catch(() => null)
+          trace.done(401, data)
+          throw new GloskiError(401, data?.error || 'Unauthorized')
         }
 
         if (!response.ok) {
           let errorMessage = `HTTP ${response.status}`
+          let errorBody: unknown
           try {
             const data = await response.json()
+            errorBody = data
             errorMessage = data.error || data.message || errorMessage
           } catch {
             if (response.statusText) {
@@ -503,16 +492,26 @@ export class HttpClient {
             }
           }
 
+          trace.done(response.status, errorBody)
           throw new GloskiError(response.status, errorMessage)
         }
 
-        const json = await response.json()
+        const json = await response.json().catch(() => undefined)
+        trace.done(response.status, json)
+        if (json === undefined) {
+          // A 200 that is not JSON is a proxy or login page, not the master.
+          throw new GloskiError(response.status, `Unexpected response from the master (${response.status})`)
+        }
+        if (json !== null && typeof json === 'object' && json.success === false) {
+          throw new GloskiError(response.status, json.error || 'Request failed')
+        }
         // Unwrap the standard { success, data } envelope if present
-        return json.data !== undefined ? json.data : json
+        return json !== null && json.data !== undefined ? json.data : json
       } catch (error) {
         clearTimeout(timeoutId)
 
         if (error instanceof GloskiError) throw error
+        trace.fail(error)
 
         if (timedOut) {
           throw new GloskiError(0, 'Request timed out. The device may be slow or unreachable.')

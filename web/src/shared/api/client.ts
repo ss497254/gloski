@@ -1,17 +1,6 @@
-import { safe } from './errors'
 import { HttpClient, checkHealth } from './http'
-import {
-  AuthResource,
-  CronResource,
-  DownloadsResource,
-  FilesResource,
-  JobsResource,
-  PackagesResource,
-  SearchResource,
-  SystemResource,
-  TerminalResource,
-} from './resources'
-import type { GloskiClientConfig, HealthResponse, Middleware, Result } from './types'
+import { FilesResource, JobsResource, SystemResource, TerminalResource } from './resources'
+import type { GloskiClientConfig, HealthResponse, Middleware } from './types'
 
 /**
  * Gloski SDK Client
@@ -39,11 +28,6 @@ import type { GloskiClientConfig, HealthResponse, Middleware, Result } from './t
  */
 export class GloskiClient {
   private readonly http: HttpClient
-  private _auth?: AuthResource
-  private _search?: SearchResource
-  private _packages?: PackagesResource
-  private _cron?: CronResource
-  private _downloads?: DownloadsResource
 
   /** System information and monitoring */
   readonly system: SystemResource
@@ -75,37 +59,10 @@ export class GloskiClient {
       onOnline: config.onOnline,
     })
 
-    // Eagerly initialize the resources used by the dashboard; optional SDK
-    // resources below are instantiated lazily when accessed.
     this.system = new SystemResource(this.http)
     this.files = new FilesResource(this.http)
     this.jobs = new JobsResource(this.http)
     this.terminal = new TerminalResource(this.http)
-  }
-
-  /** Authentication resource */
-  get auth(): AuthResource {
-    return (this._auth ??= new AuthResource(this.http))
-  }
-
-  /** File search */
-  get search(): SearchResource {
-    return (this._search ??= new SearchResource(this.http))
-  }
-
-  /** Package management (optional, may not be available) */
-  get packages(): PackagesResource {
-    return (this._packages ??= new PackagesResource(this.http))
-  }
-
-  /** Cron job management (optional, may not be available) */
-  get cron(): CronResource {
-    return (this._cron ??= new CronResource(this.http))
-  }
-
-  /** Download manager */
-  get downloads(): DownloadsResource {
-    return (this._downloads ??= new DownloadsResource(this.http))
   }
 
   /**
@@ -115,16 +72,6 @@ export class GloskiClient {
   use(middleware: Middleware): this {
     this.http.use(middleware)
     return this
-  }
-
-  /**
-   * Ping the device: checks health (unauthenticated) then auth status.
-   * Useful for verifying both connectivity and credentials in one call.
-   */
-  async ping(): Promise<Result<{ authenticated: boolean }>> {
-    const health = await safe(this.http.requestNoAuth<HealthResponse>('/health'))
-    if (health.error) return health as Result<{ authenticated: boolean }>
-    return this.auth.status()
   }
 
   /**

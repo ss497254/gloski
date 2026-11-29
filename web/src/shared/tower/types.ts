@@ -1,6 +1,7 @@
 import type { Job, JobLogDelta, SystemStats } from '@/shared/api'
 
-export type TowerMode = 'loading' | 'tower' | 'standalone'
+/** `loading` until the master answers; `tower` from then on. */
+export type TowerMode = 'loading' | 'tower'
 
 export type TowerLogLevel = 'debug' | 'info' | 'warn' | 'error'
 
@@ -329,4 +330,33 @@ export interface FleetEvent {
   script_id?: string
   delta?: JobLogDelta
   notification?: FleetNotification
+}
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
+
+/** One stored log line from the master or an agent (`GET /api/logs`). */
+export interface LogEntry {
+  id: number
+  time: string
+  level: LogLevel
+  source: 'master' | 'agent'
+  device_id?: string
+  /** ID of the dashboard request that caused the line; the same on master and agent lines. */
+  trace?: string
+  msg: string
+  attrs?: Record<string, unknown>
+}
+
+/** Filters for `GET /api/logs`. Every field is optional. */
+export interface LogQuery {
+  device?: string
+  source?: string
+  /** Lowest level to return. */
+  level?: string
+  trace?: string
+  /** Text in the message or attributes. */
+  q?: string
+  /** Return lines older than this id. */
+  before?: number
+  limit?: number
 }

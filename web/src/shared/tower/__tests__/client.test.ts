@@ -59,8 +59,8 @@ describe('tower client request logs and endpoints', () => {
     expect(lines).not.toContain('super-secret-key')
 
     const [, init] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
-    const headers = init.headers as Headers
-    expect(headers.get('X-Request-ID')).toBeTruthy()
+    const headers = init.headers as Record<string, string>
+    expect(headers['X-Request-ID']).toBeTruthy()
   })
 
   test('updateTowerSettings, runTowerMaintenance, and updateScriptTarget hit expected routes', async () => {
@@ -88,7 +88,7 @@ describe('tower client request logs and endpoints', () => {
     })
   })
 
-  test('detectTower tells a non-master origin from a master that is down', async () => {
+  test('detectTower reports every failure as unreachable with its reason', async () => {
     const reply = (body: string, status: number) =>
       Promise.resolve(
         new Response(body, { status, headers: { 'Content-Type': 'application/json' } })
@@ -102,14 +102,16 @@ describe('tower client request logs and endpoints', () => {
     globalThis.fetch = mock(() => reply(JSON.stringify({ success: true, data: {} }), 200)) as unknown as typeof fetch
     expect(await detectTower()).toEqual({ status: 'unreachable', error: 'Invalid tower info response' })
 
-    // The origin answered, it just is not a master.
+    // The origin answered, it just is not a master: still retried, with a plain reason.
     globalThis.fetch = mock(() =>
       reply(JSON.stringify({ success: false, error: 'not found' }), 404)
     ) as unknown as typeof fetch
-    expect(await detectTower()).toEqual({ status: 'standalone' })
+    expect(await detectTower()).toEqual({
+      status: 'unreachable',
+      error: 'No Gloski master answered at this address (404)',
+    })
 
-    // Access-denied responses indicate a reachable origin with an access
-    // problem, not a standalone dashboard.
+    // Access-denied responses indicate a reachable origin with an access problem.
     globalThis.fetch = mock(() =>
       reply(JSON.stringify({ success: false, error: 'authentication required' }), 401)
     ) as unknown as typeof fetch
@@ -120,11 +122,11 @@ describe('tower client request logs and endpoints', () => {
     ) as unknown as typeof fetch
     expect(await detectTower()).toEqual({ status: 'unreachable', error: 'forbidden' })
 
-    // An unrecognized response is retryable rather than proof of standalone mode.
+    // A page that is not JSON (a proxy login page, for example) is not the master.
     globalThis.fetch = mock(() => reply('<html></html>', 200)) as unknown as typeof fetch
-    expect(await detectTower()).toEqual({ status: 'unreachable', error: 'Tower request failed (200)' })
+    expect(await detectTower()).toEqual({ status: 'unreachable', error: 'Unexpected response from the master (200)' })
 
-    // A proxy saying the master is down must be retried, not treated as standalone.
+    // A proxy saying the master is down is reported with its own message.
     globalThis.fetch = mock(() =>
       reply(JSON.stringify({ success: false, error: 'bad gateway' }), 502)
     ) as unknown as typeof fetch

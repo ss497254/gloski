@@ -1,14 +1,6 @@
 import { safe } from '../errors'
 import type { HttpClient, RequestOptions } from '../http'
-import type {
-  ProcessInfo,
-  Result,
-  ServerHealthReport,
-  StatsHistoryResponse,
-  SystemInfo,
-  SystemStats,
-  WebSocketConnectionOptions,
-} from '../types'
+import type { ProcessInfo, Result, SystemStats, WebSocketConnectionOptions } from '../types'
 import { createStatsConnection, type StatsConnection } from './stats-ws'
 
 /**
@@ -22,33 +14,10 @@ export class SystemResource {
   }
 
   /**
-   * Get device status (health checks, version, uptime, runtime info)
-   */
-  async getStatus(options?: RequestOptions): Promise<Result<ServerHealthReport>> {
-    return safe(this.http.request<ServerHealthReport>('/system/status', options))
-  }
-
-  /**
    * Get current system stats
    */
   async getStats(options?: RequestOptions): Promise<Result<SystemStats>> {
     return safe(this.http.request<SystemStats>('/system/stats', options))
-  }
-
-  /**
-   * Get system stats history
-   * @param duration - Duration string (e.g., "5m", "1h")
-   */
-  async getHistory(duration?: string, options?: RequestOptions): Promise<Result<StatsHistoryResponse>> {
-    const params = duration ? `?duration=${encodeURIComponent(duration)}` : ''
-    return safe(this.http.request<StatsHistoryResponse>(`/system/stats/history${params}`, options))
-  }
-
-  /**
-   * Get system information
-   */
-  async getInfo(options?: RequestOptions): Promise<Result<SystemInfo>> {
-    return safe(this.http.request<SystemInfo>('/system/info', options))
   }
 
   /**
@@ -63,8 +32,12 @@ export class SystemResource {
   ): Promise<Result<ProcessInfo[]>> {
     return safe(
       this.http
-        .request<{ processes: ProcessInfo[] }>(`/system/processes?limit=${limit}&sort=${sortBy}`, options)
-        .then((response) => response.processes)
+        .request<ProcessInfo[] | { processes: ProcessInfo[] }>(
+          `/system/processes?limit=${limit}&sort=${sortBy}`,
+          options
+        )
+        // The master returns the bare list; older responses wrapped it.
+        .then((response) => (Array.isArray(response) ? response : (response?.processes ?? [])))
     )
   }
 

@@ -6,18 +6,12 @@ declare const __brand: unique symbol
 export type Brand<T, B extends string> = T & { readonly [__brand]: B }
 
 export type JobId = Brand<string, 'JobId'>
-export type DownloadId = Brand<string, 'DownloadId'>
 export type PinnedFolderId = Brand<string, 'PinnedFolderId'>
-export type UploadId = Brand<string, 'UploadId'>
 
 /** Cast a string to a JobId */
 export const jobId = (id: string) => id as JobId
-/** Cast a string to a DownloadId */
-export const downloadId = (id: string) => id as DownloadId
 /** Cast a string to a PinnedFolderId */
 export const pinnedFolderId = (id: string) => id as PinnedFolderId
-/** Cast a string to an UploadId */
-export const uploadId = (id: string) => id as UploadId
 
 // =============================================================================
 // Result Type
@@ -54,12 +48,6 @@ export interface GloskiClientConfig {
 // API Response Types
 // =============================================================================
 
-export interface APIResponse<T = unknown> {
-  success: boolean
-  data?: T
-  error?: string
-}
-
 export interface HealthResponse {
   status: string
 }
@@ -78,14 +66,6 @@ export interface MiddlewareRequest {
 
 export type MiddlewareNext = (request: MiddlewareRequest) => Promise<Response>
 export type Middleware = (request: MiddlewareRequest, next: MiddlewareNext) => Promise<Response>
-
-// =============================================================================
-// Auth Types
-// =============================================================================
-
-export interface AuthStatus {
-  authenticated: boolean
-}
 
 // =============================================================================
 // System Types
@@ -184,56 +164,6 @@ export interface ProcessInfo {
   command: string
 }
 
-export interface StatsSample {
-  stats: SystemStats
-  timestamp: string
-}
-
-export interface StatsHistoryResponse {
-  samples: StatsSample[]
-  count: number
-  duration: string
-}
-
-export interface SystemInfo {
-  hostname: string
-  os: string
-  os_version: string
-  kernel: string
-  architecture: string
-  cpu_model: string
-  cpu_cores: number
-  total_memory: number
-  total_swap: number
-  timezone: string
-  uptime: number
-  boot_time: number
-  features: Record<string, boolean>
-  environment?: Record<string, string>
-}
-
-export interface ServerHealthReport {
-  status: 'healthy' | 'degraded'
-  version: string
-  uptime: number
-  timestamp: number
-  go: GoRuntimeInfo
-  features?: Record<string, boolean>
-  checks: Record<string, HealthCheck>
-}
-
-export interface GoRuntimeInfo {
-  version: string
-  num_cpu: number
-  goroutines: number
-  memory_mb: number
-}
-
-export interface HealthCheck {
-  status: 'healthy' | 'unhealthy' | 'warning' | 'unavailable'
-  message?: string
-}
-
 // =============================================================================
 // File Types
 // =============================================================================
@@ -261,68 +191,6 @@ export interface FileUploadResult {
   filename: string
 }
 
-export interface FileSearchMatch {
-  path: string
-  name: string
-  type: 'file' | 'directory'
-  size: number
-  match?: string
-  line_num?: number
-}
-
-export interface FileSearchOptions {
-  /** Starting path for search */
-  path: string
-  /** Search query */
-  query: string
-  /** Search within file contents */
-  content?: boolean
-  /** Maximum results to return */
-  limit?: number
-}
-
-export interface FileSearchResponse {
-  results: FileSearchMatch[]
-  count: number
-}
-
-// =============================================================================
-// Chunked Upload Types
-// =============================================================================
-
-export interface ChunkedUploadInit {
-  filename: string
-  destination: string
-  total_size: number
-  chunk_size: number
-}
-
-export interface ChunkedUploadInfo {
-  upload_id: UploadId
-  filename: string
-  destination: string
-  total_size: number
-  chunk_size: number
-  total_chunks: number
-}
-
-export interface ChunkedUploadChunkResponse {
-  chunk_index: number
-  status: string
-}
-
-export interface ChunkedUploadCompleteRequest {
-  upload_id: UploadId
-  destination: string
-  filename: string
-  total_chunks: number
-}
-
-export interface ChunkedUploadCompleteResponse {
-  status: string
-  filename: string
-}
-
 // =============================================================================
 // Pinned Folder Types
 // =============================================================================
@@ -332,11 +200,6 @@ export interface PinnedFolder {
   path: string
   name: string
   created_at: string
-}
-
-export interface PinnedFoldersResponse {
-  folders: PinnedFolder[]
-  home_dir: string
 }
 
 // =============================================================================
@@ -404,64 +267,6 @@ export interface StartJobOptions {
 }
 
 // =============================================================================
-// Package Types
-// =============================================================================
-
-export interface PackageManagerInfo {
-  manager: string
-}
-
-export interface SystemPackage {
-  name: string
-  version: string
-  architecture?: string
-  description?: string
-  status?: string
-}
-
-export interface InstalledPackagesResponse {
-  manager: string
-  packages: SystemPackage[]
-  count: number
-}
-
-export interface UpgradeInfo {
-  upgradable_count: number
-  security_count: number
-  packages: SystemPackage[]
-}
-
-export interface PackageSearchResponse {
-  packages: SystemPackage[]
-  count: number
-}
-
-// =============================================================================
-// Cron Types
-// =============================================================================
-
-export type CronScope = 'user' | 'system' | 'all'
-
-export interface CronJob {
-  schedule: string
-  command: string
-  user?: string
-  description?: string
-  enabled: boolean
-  source: string
-}
-
-export interface CronJobsResponse {
-  jobs: CronJob[]
-  count: number
-}
-
-export interface NewCronJob {
-  schedule: string
-  command: string
-}
-
-// =============================================================================
 // WebSocket Types
 // =============================================================================
 
@@ -524,73 +329,4 @@ export interface StatsConnectionEvents {
   error: [error: Event | Error]
   reconnecting: [attempt: number]
   reconnected: []
-}
-
-// =============================================================================
-// Download Types
-// =============================================================================
-
-export type DownloadStatus = 'pending' | 'downloading' | 'paused' | 'completed' | 'failed' | 'cancelled'
-
-export interface ShareLink {
-  token: string
-  url: string
-  expires_at?: string
-  created_at: string
-}
-
-export interface Download {
-  id: DownloadId
-  url: string
-  destination: string
-  filename: string
-  file_path: string
-  status: DownloadStatus
-  progress: number
-  total: number
-  speed: number
-  error?: string
-  created_at: string
-  started_at?: string
-  completed_at?: string
-  retries: number
-  max_retries: number
-  share_links?: ShareLink[]
-}
-
-export interface DownloadsResponse {
-  downloads: Download[]
-}
-
-export interface NewDownloadRequest {
-  url: string
-  destination: string
-  filename?: string
-}
-
-export interface CreateShareOptions {
-  /** Expiry time in seconds (null = never expires) */
-  expires_in?: number
-}
-
-// =============================================================================
-// Download Watcher Types
-// =============================================================================
-
-export interface DownloadWatcherOptions {
-  /** Polling interval in milliseconds (default: 2000) */
-  interval?: number
-}
-
-export interface DownloadWatcherEvents {
-  /** Emitted when a download's progress changes */
-  progress: [download: Download]
-  /** Emitted when a download completes */
-  completed: [download: Download]
-  /** Emitted when a download fails */
-  failed: [download: Download]
-  /** Emitted on every poll with the full list */
-  update: [downloads: Download[]]
-  /** Emitted when polling encounters an error */
-  error: [error: Error]
 }

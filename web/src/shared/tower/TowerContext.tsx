@@ -114,12 +114,6 @@ export function TowerProvider({ children }: { children: ReactNode }) {
         const detected = await detectTower()
         if (cancelled) return
 
-        if (detected.status === 'standalone') {
-          setMode('standalone')
-          setError(null)
-          return
-        }
-
         if (detected.status === 'unreachable') {
           failures += 1
           setError(detected.error)

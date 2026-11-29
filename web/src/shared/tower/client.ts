@@ -1,3 +1,5 @@
+import { GloskiError } from '@/shared/api/errors'
+import { HttpClient, type RequestOptions } from '@/shared/api/http'
 import type {
   DashboardSummary,
   Deployment,
@@ -5,6 +7,8 @@ import type {
   Diagnosis,
   DeviceAction,
   FleetDevice,
+  LogEntry,
+  LogQuery,
   MetricSample,
   SaveScriptRequest,
   Script,
@@ -20,124 +24,41 @@ import type {
   TowerSettingsPatch,
 } from './types'
 
-interface Envelope<T> {
-  success: boolean
-  data: T
-  error?: string
-}
-
-const logLimit = 4000
-const secretKey = /(token|password|secret|key|authorization|credential)/i
-
-/** Hide credentials wherever they appear in a logged JSON value. */
-function redact(value: unknown, seen = new WeakSet<object>()): unknown {
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return '[circular]'
-    seen.add(value)
-    return value.map((item) => redact(item, seen))
-  }
-  if (value !== null && typeof value === 'object') {
-    if (seen.has(value)) return '[circular]'
-    seen.add(value)
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, secretKey.test(key) ? '[redacted]' : redact(item, seen)])
-    )
-  }
-  return value
-}
-
-/** One short line describing a body; uploads and binary data are not printed. */
-function describe(body: unknown): string {
-  if (body === undefined || body === null) return '-'
-  if (body instanceof FormData) return '<form-data>'
-  if (body instanceof Blob || body instanceof ArrayBuffer) return '<binary>'
-  let value = body
-  if (typeof body === 'string') {
-    try {
-      value = JSON.parse(body)
-    } catch {
-      // Plain text: log it as-is.
-    }
-  }
-  let text: string
-  try {
-    text = JSON.stringify(redact(value))
-  } catch {
-    text = '<unserializable>'
-  }
-  return text.length > logLimit ? `${text.slice(0, logLimit)}…` : text
-}
-
-function requestId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-}
-
-/** Error carrying the HTTP status so callers can tell "not a master" from "master down". */
-export class TowerRequestError extends Error {
-  readonly status: number
-
-  constructor(message: string, status: number) {
-    super(message)
-    this.name = 'TowerRequestError'
-    this.status = status
-  }
-}
-
 /**
- * Every dashboard API call goes through here. The request id is sent to the
- * master and returned in its response header, so the browser console and the
- * master log can be matched line for line.
+ * Actions that make the master do slow work (SSH to a device, a backup, a
+ * systemd or Podman command) can take minutes. Only they get this limit;
+ * reads keep the default so a stuck poll frees itself quickly.
  */
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const id = requestId()
-  const method = init?.method ?? 'GET'
-  const headers = new Headers(init?.headers)
-  headers.set('Content-Type', 'application/json')
-  headers.set('X-Request-ID', id)
-  console.debug(`[gloski] -> ${id} ${method} ${path}`, describe(init?.body))
-
-  const started = performance.now()
-  let response: Response
-  let payload: Envelope<T> | null
-  try {
-    response = await fetch(path, { cache: 'no-store', ...init, headers })
-    payload = (await response.json().catch(() => null)) as Envelope<T> | null
-  } catch (error) {
-    console.warn(`[gloski] !! ${id} ${method} ${path} ${Math.round(performance.now() - started)}ms`, error)
-    throw error
-  }
-  const elapsed = `${Math.round(performance.now() - started)}ms`
-
-  if (!response.ok || !payload?.success) {
-    const error = new TowerRequestError(payload?.error || `Tower request failed (${response.status})`, response.status)
-    console.warn(`[gloski] <- ${id} ${method} ${path} ${response.status} ${elapsed}`, describe(payload))
-    throw error
-  }
-  console.debug(`[gloski] <- ${id} ${method} ${path} ${response.status} ${elapsed}`, describe(payload))
-  return payload.data
-}
-
-/** What this origin is: a master, a non-master, or a master we could not reach. */
-export type TowerDetection =
-  | { status: 'master'; info: TowerInfo }
-  | { status: 'standalone' }
-  | { status: 'unreachable'; error: string }
+const SLOW_ACTION_TIMEOUT_MS = 10 * 60 * 1000
+const slow = { timeout: SLOW_ACTION_TIMEOUT_MS }
 
 /**
- * Detect whether this origin is a control tower. A 404 means this origin does
- * not expose the master API; other failures may be temporary, so callers retry.
+ * Master-level calls use the same transport as the device clients, so they
+ * share its request ids, console trace and `GloskiError`.
+ */
+const master = new HttpClient({ url: '' })
+
+function request<T>(path: string, options?: RequestOptions): Promise<T> {
+  return master.request<T>(path, options)
+}
+
+/** What this origin is: a master, or something that did not answer as one (callers retry). */
+export type TowerDetection = { status: 'master'; info: TowerInfo } | { status: 'unreachable'; error: string }
+
+/**
+ * Detect whether this origin is a control tower. Every failure is treated as
+ * possibly temporary, so callers retry.
  */
 export async function detectTower(): Promise<TowerDetection> {
   try {
-    // Go through request() so detection has a request id in both logs too.
     const info = await request<TowerInfo>('/api/tower/info')
     if (!info || typeof info !== 'object' || info.mode !== 'master') {
       return { status: 'unreachable', error: 'Invalid tower info response' }
     }
     return { status: 'master', info }
   } catch (err) {
-    if (err instanceof TowerRequestError && err.status === 404) {
-      return { status: 'standalone' }
+    if (err instanceof GloskiError && err.status === 404) {
+      return { status: 'unreachable', error: 'No Gloski master answered at this address (404)' }
     }
     return { status: 'unreachable', error: err instanceof Error ? err.message : 'Master unreachable' }
   }
@@ -158,7 +79,7 @@ export async function listDevices(): Promise<FleetDevice[]> {
 }
 
 export async function deleteDevice(id: string): Promise<void> {
-  await request<{ removed: boolean }>(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  await request<{ removed: boolean }>(`/api/devices/${encodeURIComponent(id)}`, { ...slow, method: 'DELETE' })
 }
 
 export async function listTailnetPeers(): Promise<TailnetResponse> {
@@ -176,8 +97,9 @@ export async function tailnetAvailable(): Promise<boolean> {
 
 export async function deployDevice(payload: DeployRequest): Promise<Deployment> {
   return request<Deployment>('/api/devices/deploy', {
+    ...slow,
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: payload,
   })
 }
 
@@ -186,25 +108,30 @@ export async function getDeployment(id: string): Promise<Deployment> {
 }
 
 export async function startDevice(id: string): Promise<{ pid: string; status: string }> {
-  return request<{ pid: string; status: string }>(`/api/devices/${encodeURIComponent(id)}/start`, { method: 'POST' })
+  return request<{ pid: string; status: string }>(`/api/devices/${encodeURIComponent(id)}/start`, {
+    ...slow,
+    method: 'POST',
+  })
 }
 
 /** Accept a device's new SSH host key and install the agent again. */
 export async function trustDeviceHost(id: string): Promise<{ pid: string; status: string }> {
   return request<{ pid: string; status: string }>(`/api/devices/${encodeURIComponent(id)}/trust-host`, {
+    ...slow,
     method: 'POST',
   })
 }
 
 export async function stopDevice(id: string): Promise<{ stopped: boolean; status: string }> {
   return request<{ stopped: boolean; status: string }>(`/api/devices/${encodeURIComponent(id)}/stop`, {
+    ...slow,
     method: 'POST',
   })
 }
 
 /** Walk the master-to-agent connection chain and explain the first broken link. */
 export async function diagnoseDevice(id: string): Promise<Diagnosis> {
-  return request<Diagnosis>(`/api/devices/${encodeURIComponent(id)}/diagnose`, { method: 'POST' })
+  return request<Diagnosis>(`/api/devices/${encodeURIComponent(id)}/diagnose`, { ...slow, method: 'POST' })
 }
 
 /** Recent master-owned changes to a device, newest first. */
@@ -217,7 +144,7 @@ export async function listDeviceActions(id: string): Promise<DeviceAction[]> {
 export async function undoDeviceAction(id: string, actionId: string): Promise<{ undone: boolean }> {
   return request<{ undone: boolean }>(
     `/api/devices/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}/undo`,
-    { method: 'POST' }
+    { ...slow, method: 'POST' }
   )
 }
 
@@ -228,19 +155,20 @@ export async function setDevicePolicy(
 ): Promise<FleetDevice> {
   return request<FleetDevice>(`/api/devices/${encodeURIComponent(id)}/policy`, {
     method: 'PATCH',
-    body: JSON.stringify({ on_disconnect: onDisconnect, disconnect_grace_sec: disconnectGraceSec }),
+    body: { on_disconnect: onDisconnect, disconnect_grace_sec: disconnectGraceSec },
   })
 }
 
 export async function updateTowerSettings(patch: TowerSettingsPatch): Promise<TowerInfo> {
   return request<TowerInfo>('/api/tower/settings', {
     method: 'PATCH',
-    body: JSON.stringify(patch),
+    body: patch,
   })
 }
 
 export async function runTowerMaintenance(): Promise<{ last_maintenance_at: string }> {
   return request<{ last_maintenance_at: string }>('/api/tower/maintenance', {
+    ...slow,
     method: 'POST',
   })
 }
@@ -258,14 +186,14 @@ export async function getScript(id: string): Promise<Script> {
 export async function createScript(payload: SaveScriptRequest): Promise<Script> {
   return request<Script>('/api/scripts', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: payload,
   })
 }
 
 export async function updateScript(id: string, payload: SaveScriptRequest): Promise<Script> {
   return request<Script>(`/api/scripts/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify(payload),
+    body: payload,
   })
 }
 
@@ -280,7 +208,7 @@ export async function runScript(
   const body = Array.isArray(opts) ? { device_ids: opts } : opts
   const data = await request<{ results: ScriptRunResult[] }>(`/api/scripts/${encodeURIComponent(id)}/run`, {
     method: 'POST',
-    body: body ? JSON.stringify(body) : undefined,
+    body,
   })
   return data.results ?? []
 }
@@ -295,7 +223,7 @@ export async function listDeviceServices(deviceId: string): Promise<SystemdUnit[
 export async function runDeviceService(deviceId: string, unit: string, op: HostToolOp): Promise<unknown> {
   return request<unknown>(
     `/api/devices/${encodeURIComponent(deviceId)}/api/services/${encodeURIComponent(unit)}/${op}`,
-    { method: 'POST' }
+    { ...slow, method: 'POST' }
   )
 }
 
@@ -309,7 +237,7 @@ export async function listDeviceContainers(deviceId: string): Promise<ContainerI
 export async function runDeviceContainer(deviceId: string, name: string, op: HostToolOp): Promise<unknown> {
   return request<unknown>(
     `/api/devices/${encodeURIComponent(deviceId)}/api/containers/${encodeURIComponent(name)}/${op}`,
-    { method: 'POST' }
+    { ...slow, method: 'POST' }
   )
 }
 
@@ -320,7 +248,7 @@ export async function updateScriptTarget(
 ): Promise<ScriptTarget> {
   return request<ScriptTarget>(`/api/scripts/${encodeURIComponent(scriptId)}/targets/${encodeURIComponent(deviceId)}`, {
     method: 'PATCH',
-    body: JSON.stringify(overrides),
+    body: overrides,
   })
 }
 
@@ -432,4 +360,15 @@ export function connectFleetSocket(handlers: {
       ws?.close()
     },
   }
+}
+
+/** Stored log lines from the master and every agent, newest first. */
+export async function listLogs(query: LogQuery = {}): Promise<LogEntry[]> {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== '') params.set(key, String(value))
+  }
+  const suffix = params.size > 0 ? `?${params}` : ''
+  const data = await request<{ logs: LogEntry[] }>(`/api/logs${suffix}`)
+  return data.logs ?? []
 }

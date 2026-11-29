@@ -424,7 +424,7 @@ describe('HttpClient', () => {
     expect(onOffline).not.toHaveBeenCalled()
   })
 
-  test('uploadWithProgress distinguishes timeout from dispose cancellation', async () => {
+  test('uploads have no time limit and are cancelled only by dispose', async () => {
     const originalXhr = globalThis.XMLHttpRequest
 
     class MockXHR {
@@ -443,14 +443,18 @@ describe('HttpClient', () => {
 
     globalThis.XMLHttpRequest = MockXHR as unknown as typeof XMLHttpRequest
     try {
-      const timeoutClient = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 10 })
-      await expect(timeoutClient.uploadWithProgress('/files/upload', new FormData(), () => {})).rejects.toThrow(
-        'Request timeout'
+      // A large file can take far longer than any request timeout; the upload must outlive it.
+      const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 10 })
+      const pending = client.uploadWithProgress('/files/upload', new FormData(), () => {})
+      let settled = false
+      pending.then(
+        () => (settled = true),
+        () => (settled = true)
       )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(settled).toBe(false)
 
-      const disposeClient = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 5000 })
-      const pending = disposeClient.uploadWithProgress('/files/upload', new FormData(), () => {})
-      disposeClient.dispose()
+      client.dispose()
       await expect(pending).rejects.toThrow('Request cancelled')
     } finally {
       globalThis.XMLHttpRequest = originalXhr
@@ -487,5 +491,73 @@ describe('HttpClient', () => {
     } finally {
       abortSignalStatic.any = originalAny
     }
+  })
+})
+
+describe('HttpClient request tracing and envelope', () => {
+  const originalFetch = globalThis.fetch
+  const originalDebug = console.debug
+  const originalWarn = console.warn
+
+  beforeEach(() => {
+    console.debug = mock(() => {})
+    console.warn = mock(() => {})
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    console.debug = originalDebug
+    console.warn = originalWarn
+  })
+
+  const logged = (fn: unknown) =>
+    (fn as ReturnType<typeof mock>).mock.calls.map((args: unknown[]) => args.map(String).join(' ')).join('\n')
+
+  test('every request carries an id that is also in the console trace', async () => {
+    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: { jobs: [] } })))
+    const client = new HttpClient({ url: '', apiPrefix: '/api/devices/dev-1/api' })
+
+    await client.request('/jobs')
+
+    const [url, init] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
+    const id = (init.headers as Record<string, string>)['X-Request-ID']
+    expect(url).toBe('/api/devices/dev-1/api/jobs')
+    expect(id).toBeTruthy()
+    expect(logged(console.debug)).toContain(`[gloski] -> ${id} GET /api/devices/dev-1/api/jobs`)
+    expect(logged(console.debug)).toContain(`[gloski] <- ${id} GET /api/devices/dev-1/api/jobs 200`)
+  })
+
+  test('file contents are never printed, in either direction', async () => {
+    globalThis.fetch = mock(() =>
+      Promise.resolve(mockResponse({ content: 'TOP-SECRET-FILE-BODY', path: '/etc/app.conf' }))
+    )
+    const client = new HttpClient({ url: '', apiPrefix: '/api/devices/dev-1/api' })
+
+    await client.request('/files/read?path=%2Fetc%2Fapp.conf')
+    await client.request('/files/write', {
+      method: 'POST',
+      body: { path: '/etc/app.conf', content: 'NEW-SECRET-BODY' },
+    })
+
+    const lines = logged(console.debug)
+    expect(lines).toContain('<file content>')
+    expect(lines).not.toContain('TOP-SECRET-FILE-BODY')
+    expect(lines).not.toContain('NEW-SECRET-BODY')
+  })
+
+  test('a 200 answer that says success:false is an error with the given reason', async () => {
+    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: false, error: 'device is offline' })))
+    const client = new HttpClient({ url: '' })
+
+    await expect(client.request('/devices')).rejects.toMatchObject({ message: 'device is offline', status: 200 })
+  })
+
+  test('a failed request is logged as a warning with the reason', async () => {
+    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: false, error: 'bad gateway' }, 502)))
+    const client = new HttpClient({ url: '' })
+
+    await expect(client.request('/devices')).rejects.toBeInstanceOf(GloskiError)
+    expect(logged(console.warn)).toContain('502')
+    expect(logged(console.warn)).toContain('bad gateway')
   })
 })

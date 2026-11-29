@@ -1,68 +1,6 @@
 import { GloskiError, safe } from '../errors'
 import type { HttpClient, RequestOptions } from '../http'
-import type {
-  ChunkedUploadChunkResponse,
-  ChunkedUploadCompleteRequest,
-  ChunkedUploadCompleteResponse,
-  ChunkedUploadInfo,
-  ChunkedUploadInit,
-  DirectoryListing,
-  FileContent,
-  FileUploadResult,
-  PinnedFolder,
-  PinnedFolderId,
-  PinnedFoldersResponse,
-  Result,
-  UploadId,
-} from '../types'
-
-/**
- * Pinned folders sub-resource (accessed via files.pinned)
- */
-export class PinnedFoldersResource {
-  private http: HttpClient
-
-  constructor(http: HttpClient) {
-    this.http = http
-  }
-
-  /**
-   * List all pinned folders and get home directory
-   */
-  async list(options?: RequestOptions): Promise<Result<PinnedFoldersResponse>> {
-    return safe(this.http.request<PinnedFoldersResponse>('/files/pinned', options))
-  }
-
-  /**
-   * Pin a folder
-   * @param path - Folder path to pin
-   * @param name - Display name for the pinned folder
-   */
-  async pin(path: string, name: string, options?: RequestOptions): Promise<Result<PinnedFolder>> {
-    return safe(
-      this.http.request<PinnedFolder>('/files/pinned', {
-        ...options,
-        method: 'POST',
-        body: { path, name },
-      })
-    )
-  }
-
-  /**
-   * Unpin a folder by ID
-   * @param id - Pinned folder ID
-   */
-  async unpin(id: PinnedFolderId, options?: RequestOptions): Promise<Result<void>> {
-    return safe(
-      this.http
-        .request(`/files/pinned/${id}`, {
-          ...options,
-          method: 'DELETE',
-        })
-        .then(() => {})
-    )
-  }
-}
+import type { DirectoryListing, FileContent, FileUploadResult, Result } from '../types'
 
 /**
  * Progress callback for file transfer operations (uploads and streamed reads)
@@ -75,12 +13,8 @@ export type TransferProgressCallback = (loaded: number, total: number | null) =>
 export class FilesResource {
   private http: HttpClient
 
-  /** Pinned folders sub-resource */
-  readonly pinned: PinnedFoldersResource
-
   constructor(http: HttpClient) {
     this.http = http
-    this.pinned = new PinnedFoldersResource(http)
   }
 
   /**
@@ -295,78 +229,5 @@ export class FilesResource {
     return this.http.buildAuthUrl('/files/download', {
       path,
     })
-  }
-
-  /**
-   * Initialize a chunked upload session (for large files)
-   * @param init - Chunked upload parameters
-   */
-  async initChunkedUpload(init: ChunkedUploadInit, options?: RequestOptions): Promise<Result<ChunkedUploadInfo>> {
-    return safe(
-      this.http.request<ChunkedUploadInfo>('/files/upload/init', {
-        ...options,
-        method: 'POST',
-        body: init,
-      })
-    )
-  }
-
-  /**
-   * Upload a single chunk
-   * @param uploadId - Upload session ID from initChunkedUpload
-   * @param destination - Destination directory
-   * @param filename - Original filename
-   * @param chunkIndex - 0-based chunk index
-   * @param chunk - Chunk data (File or Blob)
-   */
-  async uploadChunk(
-    uploadId: UploadId,
-    destination: string,
-    filename: string,
-    chunkIndex: number,
-    chunk: File | Blob
-  ): Promise<Result<ChunkedUploadChunkResponse>> {
-    const formData = new FormData()
-    formData.append('upload_id', uploadId)
-    formData.append('destination', destination)
-    formData.append('filename', filename)
-    formData.append('chunk_index', String(chunkIndex))
-    formData.append('chunk', chunk)
-
-    return safe(this.http.upload<ChunkedUploadChunkResponse>('/files/upload/chunk', formData))
-  }
-
-  /**
-   * Complete a chunked upload by assembling all chunks
-   * @param request - Completion parameters
-   */
-  async completeChunkedUpload(
-    request: ChunkedUploadCompleteRequest,
-    options?: RequestOptions
-  ): Promise<Result<ChunkedUploadCompleteResponse>> {
-    return safe(
-      this.http.request<ChunkedUploadCompleteResponse>('/files/upload/complete', {
-        ...options,
-        method: 'POST',
-        body: request,
-      })
-    )
-  }
-
-  /**
-   * Abort a chunked upload and clean up temporary chunks
-   * @param uploadId - Upload session ID
-   * @param destination - Destination directory
-   */
-  async abortChunkedUpload(uploadId: UploadId, destination: string, options?: RequestOptions): Promise<Result<void>> {
-    return safe(
-      this.http
-        .request('/files/upload/abort', {
-          ...options,
-          method: 'POST',
-          body: { upload_id: uploadId, destination },
-        })
-        .then(() => {})
-    )
   }
 }
