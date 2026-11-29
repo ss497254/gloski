@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -159,6 +160,168 @@ func TestDisconnectGraceStopsConfiguredJob(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("service pid %d was not stopped after disconnect grace", pid)
+}
+
+func TestDisconnectGraceUsesEachJobsOwnDeadline(t *testing.T) {
+	dir := t.TempDir()
+	w := &Runtime{
+		cfg:        &config.Config{Mode: config.ModeAgent, Shell: "/bin/sh"},
+		jobs:       make(map[string]*job),
+		terms:      make(map[string]*PTYSession),
+		serviceDir: dir,
+	}
+	w.setDisconnectPolicy("stop_after_grace", 60)
+
+	for _, tc := range []struct {
+		id    string
+		grace int32
+	}{{"short", 1}, {"long", 3}} {
+		w.startJob(context.Background(), tc.id, &agentv1.RunJob{
+			Command:            "sleep 30",
+			Detach:             true,
+			OnDisconnect:       "stop_after_grace",
+			DisconnectGraceSec: tc.grace,
+		})
+	}
+
+	pids := map[string]int{}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		for _, id := range []string{"short", "long"} {
+			if j := w.jobs[id]; j != nil {
+				j.mu.Lock()
+				pids[id] = j.pid
+				j.mu.Unlock()
+			}
+		}
+		w.mu.Unlock()
+		if pids["short"] > 0 && pids["long"] > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pids["short"] == 0 || pids["long"] == 0 {
+		t.Fatalf("services did not start: %v", pids)
+	}
+	for _, pid := range pids {
+		id := pid
+		t.Cleanup(func() { _ = syscall.Kill(-id, syscall.SIGKILL) })
+	}
+
+	w.scheduleDisconnectStop()
+	// Well after the short grace but before the long one: only the short job
+	// may have been stopped.
+	time.Sleep(2 * time.Second)
+	if processAlive(pids["short"], 0) {
+		t.Fatal("short-grace service was not stopped")
+	}
+	if !processAlive(pids["long"], 0) {
+		t.Fatal("long-grace service was stopped at the shortest grace")
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pids["long"], 0) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("long-grace service pid %d was not stopped at its own deadline", pids["long"])
+}
+
+func TestAdoptedDetachedJobKeepsRecordedExitStatus(t *testing.T) {
+	dir := t.TempDir()
+	svcDir := filepath.Join(dir, "svc-exit")
+	if err := os.MkdirAll(svcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	start, ok := processStartTime(pid)
+	if !ok {
+		t.Fatal("could not read process start time")
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_, _ = cmd.Process.Wait()
+
+	metaPath := filepath.Join(svcDir, "meta.json")
+	writeMetaJSON(metaPath, detachedMeta{ID: "svc-exit", PID: pid, PGID: pid, StartTime: start, Command: "exit 7"})
+	writeJSONAtomic(filepath.Join(svcDir, detachedExitFile), detachedExit{ExitCode: 7})
+
+	w := &Runtime{
+		cfg:        &config.Config{Mode: config.ModeAgent, Shell: "/bin/sh"},
+		jobs:       make(map[string]*job),
+		terms:      make(map[string]*PTYSession),
+		serviceDir: dir,
+	}
+	w.scanDetachedJobs()
+	states := w.jobStates()
+	if len(states) != 1 {
+		t.Fatalf("adopted states = %+v", states)
+	}
+	state := states[0]
+	if !state.GetFinished() || state.GetExitCode() != 7 || state.GetError() != "" {
+		t.Fatalf("adopted exit status = %+v, want exit 7 with no error", state)
+	}
+}
+
+func TestAdoptedDetachedJobHonoursRecordedTimeout(t *testing.T) {
+	dir := t.TempDir()
+	svcDir := filepath.Join(dir, "svc-timeout")
+	if err := os.MkdirAll(svcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_, _ = cmd.Process.Wait()
+	})
+	start, ok := processStartTime(pid)
+	if !ok {
+		t.Fatal("could not read process start time")
+	}
+
+	metaPath := filepath.Join(svcDir, "meta.json")
+	writeMetaJSON(metaPath, detachedMeta{
+		ID:           "svc-timeout",
+		PID:          pid,
+		PGID:         pid,
+		StartTime:    start,
+		Command:      "sleep 30",
+		TimeoutSec:   1,
+		DeadlineUnix: time.Now().Add(-time.Second).Unix(),
+	})
+
+	w := &Runtime{
+		cfg:        &config.Config{Mode: config.ModeAgent, Shell: "/bin/sh"},
+		jobs:       make(map[string]*job),
+		terms:      make(map[string]*PTYSession),
+		serviceDir: dir,
+	}
+	w.scanDetachedJobs()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		states := w.jobStates()
+		if len(states) == 1 && states[0].GetFinished() {
+			if states[0].GetExitCode() != -1 || states[0].GetError() != "timed out after 1s" {
+				t.Fatalf("adopted timeout result = %+v", states[0])
+			}
+			if processAlive(pid, start) {
+				t.Fatal("adopted timeout left the service running")
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("adopted service was never timed out")
 }
 
 func TestScanDetachedJobsSweepsGarbageAndStopAllJobsCleansUp(t *testing.T) {

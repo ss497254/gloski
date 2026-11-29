@@ -22,6 +22,20 @@ func (f *fakeAgentStream) Send(msg *agentv1.AgentMessage) error {
 
 func (f *fakeAgentStream) CloseSend() error { return nil }
 
+func TestNextReconnectBackoffStopsAtCap(t *testing.T) {
+	for current, want := range map[time.Duration]time.Duration{
+		0:                       time.Second,
+		time.Second:             2 * time.Second,
+		16 * time.Second:        30 * time.Second,
+		maxReconnectBackoff:     30 * time.Second,
+		2 * maxReconnectBackoff: 30 * time.Second,
+	} {
+		if got := nextReconnectBackoff(current); got != want {
+			t.Errorf("nextReconnectBackoff(%s) = %s, want %s", current, got, want)
+		}
+	}
+}
+
 func TestHeartbeatLoopDynamicStatsStream(t *testing.T) {
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 16)}
 	rateCh := make(chan int, 1)

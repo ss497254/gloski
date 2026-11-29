@@ -32,10 +32,26 @@ const (
 	// A session that lasted this long was healthy, so the next reconnect
 	// starts from the shortest delay again.
 	stableSession = time.Minute
+	// A master that accepts a connection but never answers registration must
+	// not hold the agent in a goroutine forever.
+	registrationTimeout = 10 * time.Second
+	dialTimeout         = 10 * time.Second
 	// shutdownGrace is how long an agent told to stop waits for the master to
 	// read its last messages before it stops anyway.
 	shutdownGrace = 2 * time.Second
 )
+
+// nextReconnectBackoff doubles the delay without overshooting the cap.
+func nextReconnectBackoff(current time.Duration) time.Duration {
+	if current <= 0 {
+		return time.Second
+	}
+	current *= 2
+	if current > maxReconnectBackoff {
+		return maxReconnectBackoff
+	}
+	return current
+}
 
 var errDisconnected = errors.New("not connected to master")
 
@@ -69,12 +85,8 @@ func Run(cfg *config.Config, version string) error {
 	defer shutdown()
 
 	serviceDir := defaultServiceDir
-	legacyServiceDir := ""
 	if dataDir := strings.TrimSpace(cfg.DataDir); dataDir != "" {
 		serviceDir = filepath.Join(dataDir, "services")
-		if serviceDir != defaultServiceDir {
-			legacyServiceDir = defaultServiceDir
-		}
 	}
 
 	// Everything the agent logs from here on is also queued for the master.
@@ -82,21 +94,24 @@ func Run(cfg *config.Config, version string) error {
 	logger.SetSink(logs)
 
 	worker := &Runtime{
-		logs:             logs,
-		cfg:              cfg,
-		version:          version,
-		name:             name,
-		machineID:        machineID(),
-		buildHash:        buildHash(),
-		stats:            system.NewService(system.NewCollector()),
-		files:            files.NewService(cfg),
-		shutdown:         shutdown,
-		jobs:             make(map[string]*job),
-		terms:            make(map[string]*PTYSession),
-		serviceDir:       serviceDir,
-		legacyServiceDir: legacyServiceDir,
+		logs:       logs,
+		cfg:        cfg,
+		version:    version,
+		name:       name,
+		machineID:  machineID(),
+		buildHash:  buildHash(),
+		stats:      system.NewService(system.NewCollector()),
+		files:      files.NewService(cfg),
+		shutdown:   shutdown,
+		jobs:       make(map[string]*job),
+		terms:      make(map[string]*PTYSession),
+		serviceDir: serviceDir,
 	}
 	worker.scanDetachedJobs()
+	// The master may be unreachable for the whole lifetime of this process.
+	// Adopted services with their own disconnect policy must still get their
+	// grace timer, so arm it once at startup as well as on every detach.
+	worker.scheduleDisconnectStop()
 	// Non-detached jobs outlive connections but not the agent process; detached
 	// services survive agent exits and upgrades unless the agent is uninstalled.
 	defer func() {
@@ -133,9 +148,7 @@ func Run(cfg *config.Config, version string) error {
 		case <-ctx.Done():
 		case <-time.After(backoff):
 		}
-		if backoff < maxReconnectBackoff {
-			backoff *= 2
-		}
+		backoff = nextReconnectBackoff(backoff)
 	}
 	logger.Info("Agent stopped")
 	return nil
@@ -163,11 +176,11 @@ type Runtime struct {
 	jobs               map[string]*job
 	terms              map[string]*PTYSession
 	serviceDir         string
-	legacyServiceDir   string
 	deviceOnDisconnect string
 	deviceGraceSec     int
 	disconnectTimer    *time.Timer
 	disconnectGen      uint64
+	disconnectAt       time.Time // start of the current disconnection, for per-job deadlines
 	statsRateCh        chan int
 	logs               *logBuffer // nil in tests that do not ship logs
 	uninstall          atomic.Bool
@@ -176,7 +189,7 @@ type Runtime struct {
 
 func (w *Runtime) connectOnce(ctx context.Context) error {
 	logger.Info("Agent connecting to master at %s", w.cfg.Agent.MasterURL)
-	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	conn, err := dialMaster(dialCtx, w.cfg.Agent.MasterURL)
 	cancel()
 	if err != nil {
@@ -187,6 +200,17 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 	// The stream gets its own context so leaving this function always ends it.
 	streamCtx, endStream := context.WithCancel(ctx)
 	defer endStream()
+	// A connection that never answers registration must not pin this goroutine.
+	var regMu sync.Mutex
+	registered := false
+	regTimer := time.AfterFunc(registrationTimeout, func() {
+		regMu.Lock()
+		defer regMu.Unlock()
+		if !registered {
+			endStream()
+		}
+	})
+	defer regTimer.Stop()
 	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
 	if err != nil {
 		return fmt.Errorf("failed to open agent stream: %w", err)
@@ -223,6 +247,10 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 	}
 
 	response, err := stream.Recv()
+	regMu.Lock()
+	registered = true
+	regTimer.Stop()
+	regMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("registration failed: %w", err)
 	}

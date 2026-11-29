@@ -72,6 +72,9 @@ type job struct {
 	stopCommand        string
 	onDisconnect       string
 	disconnectGraceSec int
+	timeoutSec         int64 // detached timeout, persisted so an adopted job keeps it
+	deadlineUnix       int64 // absolute deadline, so an agent restart does not extend it
+	graceStopped       bool  // this job was already stopped by a disconnect grace
 	logPath            string
 	metaPath           string
 	serviceRoot        string

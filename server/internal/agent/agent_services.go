@@ -27,6 +27,7 @@ const (
 	adoptedPollInterval  = 500 * time.Millisecond
 	stopCommandTimeout   = 10 * time.Second
 	defaultGraceDuration = 60 * time.Second
+	detachedExitFile     = "exit.json"
 )
 
 type detachedMeta struct {
@@ -39,8 +40,17 @@ type detachedMeta struct {
 	StopCommand        string `json:"stop_command,omitempty"`
 	OnDisconnect       string `json:"on_disconnect,omitempty"`
 	DisconnectGraceSec int    `json:"disconnect_grace_sec,omitempty"`
+	TimeoutSec         int64  `json:"timeout_sec,omitempty"`
+	DeadlineUnix       int64  `json:"deadline_unix,omitempty"`
 	LastSeq            uint64 `json:"last_seq"`
 	SentOffset         int64  `json:"sent_offset"`
+}
+
+// detachedExit is written by the process that owns a detached job, so a new
+// agent can report the real result of a job that finished while it was down.
+type detachedExit struct {
+	ExitCode int    `json:"exit_code"`
+	Error    string `json:"error,omitempty"`
 }
 
 func (w *Runtime) servicesRoot() string {
@@ -58,28 +68,16 @@ func (w *Runtime) removeServiceDir(id string) {
 	if id == "" {
 		return
 	}
-	root := w.servicesRoot()
-	_ = os.RemoveAll(filepath.Join(root, id))
-	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
-		_ = os.RemoveAll(filepath.Join(w.legacyServiceDir, id))
-	}
+	_ = os.RemoveAll(filepath.Join(w.servicesRoot(), id))
 	w.pruneEmptyServiceRoots()
 }
 
 func (w *Runtime) removeAllServiceDirs() {
-	root := w.servicesRoot()
-	_ = os.RemoveAll(root)
-	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
-		_ = os.RemoveAll(w.legacyServiceDir)
-	}
+	_ = os.RemoveAll(w.servicesRoot())
 }
 
 func (w *Runtime) pruneEmptyServiceRoots() {
-	root := w.servicesRoot()
-	_ = os.Remove(root)
-	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
-		_ = os.Remove(w.legacyServiceDir)
-	}
+	_ = os.Remove(w.servicesRoot())
 }
 
 func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
@@ -127,6 +125,11 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 
 	pid := cmd.Process.Pid
 	startTime, _ := processStartTime(pid)
+	timeoutSec := int64(request.GetTimeoutSec())
+	deadlineUnix := int64(0)
+	if timeoutSec > 0 {
+		deadlineUnix = time.Now().Add(time.Duration(timeoutSec) * time.Second).Unix()
+	}
 	tailStop := make(chan struct{})
 	j := &job{
 		id:                 id,
@@ -139,6 +142,8 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 		stopCommand:        strings.TrimSpace(request.GetStopCommand()),
 		onDisconnect:       strings.TrimSpace(request.GetOnDisconnect()),
 		disconnectGraceSec: int(request.GetDisconnectGraceSec()),
+		timeoutSec:         timeoutSec,
+		deadlineUnix:       deadlineUnix,
 		logPath:            logPath,
 		metaPath:           metaPath,
 		serviceRoot:        w.servicesRoot(),
@@ -175,8 +180,8 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 		var timerMu sync.Mutex
 		var exited bool
 		var timeoutTimer, killTimer *time.Timer
-		if timeoutSec := request.GetTimeoutSec(); timeoutSec > 0 {
-			timeoutTimer = time.AfterFunc(time.Duration(timeoutSec)*time.Second, func() {
+		if j.deadlineUnix > 0 {
+			timeoutTimer = time.AfterFunc(time.Until(time.Unix(j.deadlineUnix, 0)), func() {
 				timerMu.Lock()
 				if exited {
 					timerMu.Unlock()
@@ -209,8 +214,11 @@ func (w *Runtime) startDetachedJob(id string, request *agentv1.RunJob) {
 		code, msg := exitStatusFromWait(err, cmd.ProcessState)
 		if timedOut.Load() {
 			code = -1
-			msg = fmt.Sprintf("timed out after %ds", request.GetTimeoutSec())
+			msg = fmt.Sprintf("timed out after %ds", j.timeoutSec)
 		}
+		// Persist before reporting: if the agent dies just after sending its
+		// result, an adopting agent can still recover the real exit status.
+		writeDetachedExit(j, code, msg)
 		w.finishJob(j, code, msg)
 	}()
 }
@@ -347,6 +355,8 @@ func detachedMetaSnapshot(j *job) detachedMeta {
 		StopCommand:        j.stopCommand,
 		OnDisconnect:       j.onDisconnect,
 		DisconnectGraceSec: j.disconnectGraceSec,
+		TimeoutSec:         j.timeoutSec,
+		DeadlineUnix:       j.deadlineUnix,
 		LastSeq:            j.lastSeq,
 		SentOffset:         j.sentOffset,
 	}
@@ -365,7 +375,14 @@ func writeMetaJSON(path string, meta detachedMeta) {
 			}
 		}
 	}
-	raw, err := json.Marshal(meta)
+	writeJSONAtomic(path, meta)
+}
+
+func writeJSONAtomic(path string, value any) {
+	if path == "" {
+		return
+	}
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return
 	}
@@ -379,15 +396,40 @@ func writeMetaJSON(path string, meta detachedMeta) {
 	}
 }
 
+func detachedExitPath(j *job) string {
+	if j.metaPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(j.metaPath), detachedExitFile)
+}
+
+func writeDetachedExit(j *job, code int, message string) {
+	writeJSONAtomic(detachedExitPath(j), detachedExit{ExitCode: code, Error: message})
+}
+
+// readDetachedExit recovers the result of a job that finished while no agent
+// was watching it. A missing or corrupt file means the result is unknown.
+func readDetachedExit(j *job) (int, string, bool) {
+	path := detachedExitPath(j)
+	if path == "" {
+		return 0, "", false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, "", false
+	}
+	var exit detachedExit
+	if err := json.Unmarshal(raw, &exit); err != nil {
+		return 0, "", false
+	}
+	return exit.ExitCode, exit.Error, true
+}
+
 // scanDetachedJobs adopts detached services that survived an earlier agent
 // process, or reports ones that exited while the agent was down. It also
-// sweeps corrupt/incomplete service directories and legacy /tmp/gloski-services.
+// sweeps corrupt/incomplete service directories.
 func (w *Runtime) scanDetachedJobs() {
-	root := w.servicesRoot()
-	w.scanServiceRoot(root)
-	if w.legacyServiceDir != "" && w.legacyServiceDir != root {
-		w.scanServiceRoot(w.legacyServiceDir)
-	}
+	w.scanServiceRoot(w.servicesRoot())
 	w.pruneEmptyServiceRoots()
 }
 
@@ -405,6 +447,7 @@ func (w *Runtime) scanServiceRoot(root string) {
 		}
 		metaPath := filepath.Join(dir, "meta.json")
 		_ = os.Remove(metaPath + ".tmp")
+		_ = os.Remove(filepath.Join(dir, detachedExitFile+".tmp"))
 		raw, err := os.ReadFile(metaPath)
 		if err != nil {
 			_ = os.RemoveAll(dir)
@@ -436,6 +479,8 @@ func (w *Runtime) scanServiceRoot(root string) {
 			stopCommand:        meta.StopCommand,
 			onDisconnect:       meta.OnDisconnect,
 			disconnectGraceSec: meta.DisconnectGraceSec,
+			timeoutSec:         meta.TimeoutSec,
+			deadlineUnix:       meta.DeadlineUnix,
 			logPath:            logPath,
 			metaPath:           metaPath,
 			serviceRoot:        root,
@@ -451,11 +496,15 @@ func (w *Runtime) scanServiceRoot(root string) {
 
 		if !alive {
 			w.drainDetachedLog(j)
+			code, msg := -1, "service exited while agent was offline"
+			if savedCode, savedMsg, ok := readDetachedExit(j); ok {
+				code, msg = savedCode, savedMsg
+			}
 			j.mu.Lock()
 			j.finished = true
 			j.exitedWhileOffline = true
-			j.exitCode = -1
-			j.errMsg = "service exited while agent was offline"
+			j.exitCode = int32(code)
+			j.errMsg = msg
 			j.mu.Unlock()
 			close(j.done)
 			continue
@@ -471,9 +520,23 @@ func (w *Runtime) scanServiceRoot(root string) {
 	}
 }
 
+// monitorAdoptedProcess watches a detached service that survived an agent
+// restart. It honours the deadline recorded before the restart, so a hung job
+// still times out, and uses the exit status file left by the old agent when
+// there is one.
 func (w *Runtime) monitorAdoptedProcess(j *job, tailStop chan struct{}, tailDone <-chan struct{}) {
 	ticker := time.NewTicker(adoptedPollInterval)
 	defer ticker.Stop()
+
+	var timedOut bool
+	var killTimer *time.Timer
+	stopKillTimer := func() {
+		if killTimer != nil {
+			killTimer.Stop()
+			killTimer = nil
+		}
+	}
+	defer stopKillTimer()
 
 	for {
 		select {
@@ -481,13 +544,30 @@ func (w *Runtime) monitorAdoptedProcess(j *job, tailStop chan struct{}, tailDone
 			<-tailDone
 			return
 		case <-ticker.C:
+			if !timedOut && j.deadlineUnix > 0 && time.Now().Unix() >= j.deadlineUnix {
+				timedOut = true
+				logger.Info("Adopted service %s reached its timeout after %ds", j.id, j.timeoutSec)
+				_ = syscall.Kill(-j.pid, syscall.SIGTERM)
+				killTimer = time.AfterFunc(jobStopGrace, func() {
+					_ = syscall.Kill(-j.pid, syscall.SIGKILL)
+				})
+			}
 			if processAlive(j.pid, j.startTime) {
 				continue
 			}
+			stopKillTimer()
 			j.stopTailing()
 			<-tailDone
+			w.drainDetachedLog(j)
 			close(j.done)
-			w.finishJob(j, -1, "adopted detached service exited")
+			code, msg := -1, "adopted detached service exited"
+			if timedOut {
+				msg = fmt.Sprintf("timed out after %ds", j.timeoutSec)
+			} else if savedCode, savedMsg, ok := readDetachedExit(j); ok {
+				code, msg = savedCode, savedMsg
+			}
+			writeDetachedExit(j, code, msg)
+			w.finishJob(j, code, msg)
 			return
 		}
 	}
@@ -544,12 +624,44 @@ func (w *Runtime) cancelDisconnectTimer() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.disconnectGen++
+	w.disconnectAt = time.Time{}
 	if w.disconnectTimer != nil {
 		w.disconnectTimer.Stop()
 		w.disconnectTimer = nil
 	}
 }
 
+// disconnectDeadlineLocked returns the time at which j must be stopped for
+// the current disconnection. Callers hold w.mu.
+func (w *Runtime) disconnectDeadlineLocked(j *job) (time.Time, bool) {
+	j.mu.Lock()
+	finished := j.finished
+	graceStopped := j.graceStopped
+	policy := j.onDisconnect
+	grace := j.disconnectGraceSec
+	j.mu.Unlock()
+	if finished || graceStopped {
+		return time.Time{}, false
+	}
+	if policy == "" || policy == "inherit" {
+		policy = w.deviceOnDisconnect
+		grace = w.deviceGraceSec
+	}
+	if policy != "stop_after_grace" {
+		return time.Time{}, false
+	}
+	if grace <= 0 {
+		grace = w.deviceGraceSec
+	}
+	if grace <= 0 {
+		grace = int(defaultGraceDuration.Seconds())
+	}
+	return w.disconnectAt.Add(time.Duration(grace) * time.Second), true
+}
+
+// scheduleDisconnectStop arms one timer for the earliest job deadline. Each
+// firing stops only the jobs whose own grace has elapsed and re-arms for the
+// rest, so a short-grace job cannot cut a long-grace job short.
 func (w *Runtime) scheduleDisconnectStop() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -557,41 +669,34 @@ func (w *Runtime) scheduleDisconnectStop() {
 		w.disconnectTimer.Stop()
 		w.disconnectTimer = nil
 	}
-
-	var shortest time.Duration
-	for _, j := range w.jobs {
-		j.mu.Lock()
-		finished := j.finished
-		policy := j.onDisconnect
-		grace := j.disconnectGraceSec
-		j.mu.Unlock()
-		if finished {
-			continue
-		}
-		if policy == "" || policy == "inherit" {
-			policy = w.deviceOnDisconnect
-			grace = w.deviceGraceSec
-		}
-		if policy != "stop_after_grace" {
-			continue
-		}
-		if grace <= 0 {
-			grace = w.deviceGraceSec
-		}
-		if grace <= 0 {
-			grace = int(defaultGraceDuration.Seconds())
-		}
-		d := time.Duration(grace) * time.Second
-		if shortest == 0 || d < shortest {
-			shortest = d
-		}
-	}
-	if shortest == 0 {
-		return
+	if w.disconnectAt.IsZero() {
+		w.disconnectAt = time.Now()
 	}
 
 	gen := w.disconnectGen
-	w.disconnectTimer = time.AfterFunc(shortest, func() {
+	var earliest time.Time
+	for _, j := range w.jobs {
+		deadline, ok := w.disconnectDeadlineLocked(j)
+		if !ok {
+			continue
+		}
+		if earliest.IsZero() || deadline.Before(earliest) {
+			earliest = deadline
+		}
+	}
+	if earliest.IsZero() {
+		return
+	}
+	w.armDisconnectTimerLocked(earliest, gen)
+}
+
+// armDisconnectTimerLocked schedules the next check. Callers hold w.mu.
+func (w *Runtime) armDisconnectTimerLocked(deadline time.Time, gen uint64) {
+	delay := time.Until(deadline)
+	if delay < 0 {
+		delay = 0
+	}
+	w.disconnectTimer = time.AfterFunc(delay, func() {
 		w.handleDisconnectGraceExpired(gen)
 	})
 }
@@ -609,21 +714,29 @@ func (w *Runtime) handleDisconnectGraceExpired(gen uint64) {
 		w.mu.Unlock()
 		return
 	}
+	now := time.Now()
 	var toStop []*job
+	var next time.Time
 	for _, j := range w.jobs {
-		j.mu.Lock()
-		finished := j.finished
-		policy := j.onDisconnect
-		j.mu.Unlock()
-		if finished {
+		deadline, ok := w.disconnectDeadlineLocked(j)
+		if !ok {
 			continue
 		}
-		if policy == "" || policy == "inherit" {
-			policy = w.deviceOnDisconnect
-		}
-		if policy == "stop_after_grace" {
+		if !deadline.After(now) {
+			j.mu.Lock()
+			j.graceStopped = true
+			j.mu.Unlock()
 			toStop = append(toStop, j)
+			continue
 		}
+		if next.IsZero() || deadline.Before(next) {
+			next = deadline
+		}
+	}
+	if next.IsZero() {
+		w.disconnectTimer = nil
+	} else {
+		w.armDisconnectTimerLocked(next, gen)
 	}
 	w.mu.Unlock()
 
@@ -633,31 +746,40 @@ func (w *Runtime) handleDisconnectGraceExpired(gen uint64) {
 	}
 }
 
-// processStartTime reads field 22 (starttime in clock ticks) from /proc/<pid>/stat.
-// It splits after the last ')' so process names containing spaces or parentheses
-// cannot shift field indices.
-func processStartTime(pid int) (uint64, bool) {
+// processStat reads the state and field 22 (starttime in clock ticks) from
+// /proc/<pid>/stat. It splits after the last ')' so process names containing
+// spaces or parentheses cannot shift field indices.
+func processStat(pid int) (byte, uint64, bool) {
 	if pid <= 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	raw := string(data)
 	idx := strings.LastIndexByte(raw, ')')
 	if idx < 0 || idx+2 >= len(raw) {
-		return 0, false
+		return 0, 0, false
 	}
 	fields := strings.Fields(raw[idx+2:])
 	if len(fields) <= 19 {
-		return 0, false
+		return 0, 0, false
 	}
 	val, err := strconv.ParseUint(fields[19], 10, 64)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
-	return val, true
+	state := byte(0)
+	if len(fields[0]) > 0 {
+		state = fields[0][0]
+	}
+	return state, val, true
+}
+
+func processStartTime(pid int) (uint64, bool) {
+	_, start, ok := processStat(pid)
+	return start, ok
 }
 
 func processAlive(pid int, expectedStart uint64) bool {
@@ -667,9 +789,14 @@ func processAlive(pid int, expectedStart uint64) bool {
 	if err := syscall.Kill(pid, 0); err != nil {
 		return false
 	}
+	state, actual, ok := processStat(pid)
+	// An adopted process can be left as a zombie by a parent that has not
+	// reaped it. kill -0 still succeeds, but nothing is running any more.
+	if ok && (state == 'Z' || state == 'X') {
+		return false
+	}
 	if expectedStart == 0 {
 		return true
 	}
-	actual, ok := processStartTime(pid)
 	return ok && actual == expectedStart
 }

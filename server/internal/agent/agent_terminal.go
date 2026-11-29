@@ -161,7 +161,10 @@ func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
 		}
 		w.mu.Unlock()
 		session.close()
-		_, _ = session.cmd.Process.Wait()
+		// Reap through Cmd so CommandContext's watcher can finish. Calling
+		// Process.Wait directly leaves that goroutine behind and can let its
+		// Cancel fire against a reused pid.
+		_ = session.cmd.Wait()
 		_ = w.send(&agentv1.AgentMessage{
 			RequestId: id,
 			Payload: &agentv1.AgentMessage_TerminalOutput{
@@ -176,8 +179,11 @@ func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buffer[:n])
-			session.remember(chunk)
 			session.sendMu.Lock()
+			// Remember under sendMu: reattach snapshots the replay buffer while
+			// holding the same lock, so a chunk cannot land in the snapshot and
+			// then be sent again as live output.
+			session.remember(chunk)
 			// A stream interruption must not end the PTY: returning here would
 			// run the deferred cleanup and kill the shell. Output stays in the
 			// replay buffer until a viewer reconnects.

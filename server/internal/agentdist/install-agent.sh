@@ -20,15 +20,31 @@ fail() {
   exit "$code"
 }
 
+# A pid alone is not proof that the process is ours: after a reboot the pid
+# can belong to something else. Require /proc/<pid>/exe to name the agent
+# binary (with the "(deleted)" suffix when it was replaced while running).
+is_agent_pid() {
+  pid=$1
+  binary=$2
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+  case "$exe" in
+    "$binary"|"$binary (deleted)") return 0 ;;
+  esac
+  # Under an interpreter /proc/<pid>/exe names the interpreter, so also check
+  # argv[1] for the agent path.
+  arg=$(tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | sed -n '2p')
+  [ "$arg" = "$binary" ]
+}
+
 running_pid() {
   pid=$(cat "$1" 2>/dev/null || true)
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && is_agent_pid "$pid" "$2"; then
     echo "$pid"
   fi
 }
 
 stop_pid_file() {
-  pid=$(running_pid "$1")
+  pid=$(running_pid "$1" "$2")
   if [ -n "$pid" ]; then
     kill "$pid" 2>/dev/null || true
     i=0
@@ -43,7 +59,7 @@ stop_pid_file() {
 
 start_agent() {
   STARTED=no
-  PID=$(running_pid "$DIR/agent.pid")
+  PID=$(running_pid "$DIR/agent.pid" "$BIN")
   if [ -n "$PID" ]; then
     return 0
   fi
@@ -142,7 +158,7 @@ BIN="$DIR/gloski-agent"
 if [ -f "$BIN" ]; then HAD_BINARY=yes; fi
 if [ -f "$DIR/agent.json" ]; then HAD_CONFIG=yes; fi
 if [ -f "$BIN.sha256" ]; then HAD_SHA=yes; fi
-if [ -n "$(running_pid "$DIR/agent.pid")" ]; then
+if [ -n "$(running_pid "$DIR/agent.pid" "$BIN")" ]; then
   WAS_RUNNING=yes
 fi
 
@@ -191,15 +207,9 @@ if ! cmp -s "$DIR/agent.json.new" "$DIR/agent.json" 2>/dev/null; then
   fi
 fi
 
-# Remove an agent installed by an older Gloski, which lived directly in /tmp.
-if [ -f /tmp/gloski-agent.pid ] || [ -f /tmp/gloski-agent.env ]; then
-  stop_pid_file /tmp/gloski-agent.pid
-  rm -rf /tmp/gloski-agent /tmp/gloski-agent.env /tmp/gloski-agent.log /tmp/gloski-agent-data /tmp/gloski-agent.upload
-fi
-
 PHASE=replace
 if [ "$CHANGED" = 1 ]; then
-  stop_pid_file "$DIR/agent.pid"
+  stop_pid_file "$DIR/agent.pid" "$BIN"
   if [ -f "$BIN.upload" ]; then
     STAGE=$(mktemp "$DIR/.gloski-agent.XXXXXX") || fail 43 "cannot stage the agent binary in $DIR"
     cp "$BIN.upload" "$STAGE" || fail 43 "cannot stage the agent binary in $DIR"

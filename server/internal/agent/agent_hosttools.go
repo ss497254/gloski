@@ -83,7 +83,7 @@ func (w *Runtime) runServiceTool(op, name string) (string, error) {
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "systemctl", op, name).CombinedOutput()
 	if err != nil {
-		return "", commandError(err, output)
+		return "", hostToolError(ctx, err, output)
 	}
 	raw, err := json.Marshal(map[string]string{"unit": name, "op": op})
 	return string(raw), err
@@ -106,7 +106,7 @@ func (w *Runtime) listServices() (string, error) {
 	defer cancel2()
 	plain, fallbackErr := exec.CommandContext(ctx2, "systemctl", "list-units", "--type=service", "--all", "--no-pager", "--no-legend").Output()
 	if fallbackErr != nil {
-		return "", commandError(fallbackErr, plain)
+		return "", hostToolError(ctx2, fallbackErr, plain)
 	}
 	var rows []unitRow
 	for _, line := range strings.Split(string(plain), "\n") {
@@ -173,7 +173,7 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 		defer cancel()
 		output, err := exec.CommandContext(ctx, runtime, "ps", "-a", "--format", "json").Output()
 		if err != nil {
-			return "", commandError(err, output)
+			return "", hostToolError(ctx, err, output)
 		}
 		rows := parseContainers(output)
 		sort.SliceStable(rows, func(i, j int) bool {
@@ -191,7 +191,7 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 	defer cancel()
 	output, err := exec.CommandContext(ctx, runtime, op, name).CombinedOutput()
 	if err != nil {
-		return "", commandError(err, output)
+		return "", hostToolError(ctx, err, output)
 	}
 	raw, err := json.Marshal(map[string]string{"name": name, "op": op, "runtime": filepath.Base(runtime)})
 	return string(raw), err
@@ -238,6 +238,16 @@ func containerLabel(row map[string]any) string {
 		return text
 	}
 	return ""
+}
+
+// hostToolError reports a timed-out CLI call as a timeout. Killing the local
+// command does not undo a systemd or podman operation that already reached the
+// daemon, so "signal: killed" would be an actively misleading reason.
+func hostToolError(ctx context.Context, err error, output []byte) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("timed out after %s; the operation may still have completed", hostToolTimeout)
+	}
+	return commandError(err, output)
 }
 
 // commandError returns one short line describing a failed CLI call, including

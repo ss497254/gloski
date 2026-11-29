@@ -16,6 +16,9 @@ func dialMaster(ctx context.Context, raw string) (*grpc.ClientConn, error) {
 	raw = strings.TrimSpace(raw)
 	credentials := insecure.NewCredentials()
 	options := []grpc.DialOption{
+		// Without WithBlock, DialContext returns before the connection is
+		// established and the caller's 10s deadline does nothing.
+		grpc.WithBlock(),
 		grpc.WithTransportCredentials(credentials),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(32<<20), grpc.MaxCallSendMsgSize(32<<20)),
 		// Pings notice a dead path (sleeping laptop, dropped tunnel) within

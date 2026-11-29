@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ss497254/gloski/proto/agentv1"
 )
@@ -28,6 +30,20 @@ func TestHostToolValidatesBeforeRunning(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runHostTool(%q,%q,%q) error = %v, want %q", tc.kind, tc.op, tc.name, err, tc.want)
 		}
+	}
+}
+
+func TestHostToolTimeoutReportsPlainReason(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := hostToolError(ctx, errors.New("signal: killed"), []byte("signal: killed"))
+	if err == nil || !strings.Contains(err.Error(), "timed out after 20s") || strings.Contains(err.Error(), "signal: killed") {
+		t.Fatalf("timeout error = %v, want a plain timeout reason", err)
+	}
+	// A real failure still carries the command's own detail.
+	err = hostToolError(context.Background(), errors.New("exit status 1"), []byte("unit not found"))
+	if err == nil || !strings.Contains(err.Error(), "unit not found") {
+		t.Fatalf("ordinary failure = %v", err)
 	}
 }
 

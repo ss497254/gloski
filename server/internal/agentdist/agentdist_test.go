@@ -182,7 +182,9 @@ func TestInstallIdempotentAndUninstallCleansUp(t *testing.T) {
 	}
 
 	dir := filepath.Join(t.TempDir(), "gloski-agent")
-	fakeAgent := []byte("#!/bin/sh\n[ \"$1\" = \"-v\" ] && exit 0\nexec tail -f /dev/null\n")
+	// Stay in the interpreter: exec'ing another binary would make the process
+	// unrecognisable to the installer's /proc identity check.
+	fakeAgent := []byte("#!/bin/sh\n[ \"$1\" = \"-v\" ] && exit 0\nwhile :; do sleep 1; done\n")
 	dist := New(fstest.MapFS{"gloski-agent-linux-" + arch: {Data: fakeAgent}}, "")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -247,6 +249,64 @@ func TestInstallIdempotentAndUninstallCleansUp(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("uninstalled agent pid %d is still running", pid)
+}
+
+func TestInstallIgnoresStalePidOwnedByAnotherProcess(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	arch := runtime.GOARCH
+	if runtime.GOOS != "linux" || (arch != "amd64" && arch != "arm64" && arch != "arm") {
+		t.Skip("installer only supports Linux architectures")
+	}
+
+	dir := filepath.Join(t.TempDir(), "gloski")
+	fakeAgent := []byte("#!/bin/sh\n[ \"$1\" = \"-v\" ] && exit 0\nwhile :; do sleep 1; done\n")
+	dist := New(fstest.MapFS{"gloski-agent-linux-" + arch: {Data: fakeAgent}}, "")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gloski-agent.upload"), fakeAgent, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	unrelated := exec.Command("sleep", "30")
+	if err := unrelated.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stalePID := unrelated.Process.Pid
+	t.Cleanup(func() {
+		_ = syscall.Kill(stalePID, syscall.SIGKILL)
+		_, _ = unrelated.Process.Wait()
+	})
+	pidPath := filepath.Join(dir, "agent.pid")
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(stalePID)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptPath := filepath.Join(t.TempDir(), "install.sh")
+	if err := os.WriteFile(scriptPath, []byte(dist.InstallScript(InstallParams{Dir: dir})), 0600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command("sh", scriptPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("install failed: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "started=yes") {
+		t.Fatalf("install did not start a fresh agent: %s", output)
+	}
+	if err := syscall.Kill(stalePID, 0); err != nil {
+		t.Fatalf("install killed the unrelated process holding the stale pid: %v", err)
+	}
+	raw, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("agent pid file missing: %v", err)
+	}
+	newPID, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || newPID == stalePID {
+		t.Fatalf("agent pid file still points at the stale pid: %q, %v", raw, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(newPID, syscall.SIGKILL) })
 }
 
 func TestInstallScriptNamesPhases(t *testing.T) {
