@@ -10,11 +10,13 @@ import (
 	"github.com/ss497254/gloski/internal/master/agentstream"
 )
 
+// runJobRequest is the plain, one-off command form. Script runs and service
+// restarts go through their own endpoints, which apply params, timeouts, stop
+// commands and exclusive checks. Accepting script_id or run_kind here would let
+// a caller skip all of them.
 type runJobRequest struct {
 	Command      string `json:"command"`
 	CWD          string `json:"cwd"`
-	ScriptID     string `json:"script_id"`
-	RunKind      string `json:"run_kind"`
 	Detach       bool   `json:"detach"`
 	StopCommand  string `json:"stop_command"`
 	OnDisconnect string `json:"on_disconnect"`
@@ -44,10 +46,8 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		job *jobs.Job
 		err error
 	)
-	if request.ScriptID != "" || request.RunKind != "" || request.Detach || request.StopCommand != "" || request.OnDisconnect != "" {
+	if request.Detach || request.StopCommand != "" || request.OnDisconnect != "" {
 		job, err = d.agentService.RunJobWithOptions(r.Context(), deviceID, request.Command, request.CWD, agentstream.JobRunOptions{
-			ScriptID:     request.ScriptID,
-			RunKind:      request.RunKind,
 			Detach:       request.Detach,
 			StopCommand:  request.StopCommand,
 			OnDisconnect: request.OnDisconnect,

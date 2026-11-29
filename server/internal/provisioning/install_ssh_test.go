@@ -25,7 +25,9 @@ import (
 
 // A stand-in agent: answers -v like the real one and otherwise just stays
 // alive, which is all the install script needs from it.
-const fakeAgent = "#!/bin/sh\n[ \"$1\" = -v ] && exit 0\nexec sleep 300\n"
+// Stay inside the interpreter: the installer checks /proc/<pid>/exe and argv
+// for the agent path, so an exec to sleep would not count as a running agent.
+const fakeAgent = "#!/bin/sh\n[ \"$1\" = -v ] && exit 0\nwhile :; do sleep 1; done\n"
 
 type sshFixture struct {
 	installer *Installer

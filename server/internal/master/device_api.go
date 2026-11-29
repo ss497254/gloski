@@ -35,7 +35,12 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
 	if err := decoder.Decode(&value); err != nil {
-		httpapi.BadRequest(w, "invalid request body")
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			httpapi.Error(w, http.StatusRequestEntityTooLarge, "request body is too large")
+		} else {
+			httpapi.BadRequest(w, "invalid request body: "+err.Error())
+		}
 		return value, false
 	}
 	return value, true

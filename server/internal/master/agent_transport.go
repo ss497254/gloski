@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -128,22 +129,25 @@ func (t *Tower) serveGRPC(listener net.Listener, label string) {
 	logger.Info("Agent gRPC listening on %s", label)
 }
 
-func (t *Tower) agentGRPCURL() string {
+// agentGRPCURL returns the address remote agents should dial. It never guesses
+// 127.0.0.1: a wrong address written into a remote agent's config leaves that
+// device unable to connect, with no plain reason in the deployment record.
+func (t *Tower) agentGRPCURL() (string, error) {
 	if t.cfg.Master.AgentGRPCURL != "" {
-		return strings.TrimRight(t.cfg.Master.AgentGRPCURL, "/")
+		return strings.TrimRight(t.cfg.Master.AgentGRPCURL, "/"), nil
 	}
 	host := t.tailnetAgentHost()
 	if host == "" {
-		host = t.cfg.Master.AgentGRPCHost
+		host = strings.TrimSpace(t.cfg.Master.AgentGRPCHost)
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
+		return "", errors.New("cannot work out the master's address")
 	}
 	port := t.cfg.Master.AgentGRPCPort
 	if port <= 0 {
 		port = 9090
 	}
-	return fmt.Sprintf("http://%s", net.JoinHostPort(host, strconv.Itoa(port)))
+	return fmt.Sprintf("http://%s", net.JoinHostPort(host, strconv.Itoa(port))), nil
 }
 
 func (t *Tower) tailnetAgentHost() string {

@@ -86,7 +86,19 @@ func (d *deployHandlers) diagnoseTailscale(ctx context.Context, deployment *flee
 // diagnoseSSH walks the links the master controls: TCP, login, install and
 // process. It stops adding links once one of them fails.
 func (d *deployHandlers) diagnoseSSH(ctx context.Context, deployment *fleet.Deployment, result *diagnosis) {
-	target := d.deploymentTarget(deployment)
+	target, targetErr := d.deploymentTarget(deployment)
+	if targetErr != nil {
+		result.add(diagnosisStep{
+			Key:     "ssh",
+			Title:   "Master address",
+			Status:  diagCritical,
+			Summary: "The master cannot tell agents where to connect.",
+			Detail:  targetErr.Error(),
+			Advice:  "Set GLOSKI_MASTER_AGENT_GRPC_HOST or wait for Tailscale, then press Start agent.",
+		})
+		skipRemoteSteps(result, "the master's agent address is unknown")
+		return
+	}
 	// Validate here, not only inside Probe: it fills in the default SSH port
 	// and install directory that the step summaries also need.
 	if err := target.Validate(); err != nil {

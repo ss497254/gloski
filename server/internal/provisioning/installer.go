@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/ss497254/gloski/internal/agentdist"
 )
 
@@ -128,33 +130,46 @@ func (i *Installer) Install(ctx context.Context, target Target, force bool) (Res
 	if err := target.Validate(); err != nil {
 		return Result{}, err
 	}
-	params := agentdist.InstallParams{
-		Dir:       target.RemoteBase,
-		MasterURL: target.MasterURL,
-		JoinToken: target.JoinToken,
-		Name:      target.Name,
-		DeployID:  target.DeployID,
-		Force:     force,
+	// One SSH connection serves the config read, both install attempts and the
+	// upload. Opening a new connection per step cost up to four per install and
+	// made an install fail on a device that could only accept one session.
+	client, err := i.connect(ctx, target)
+	if err != nil {
+		return Result{}, err
 	}
-	params.ConfigJSON = i.mergedConfig(ctx, target, map[string]any{
+	defer client.Close()
+
+	configJSON, err := i.readMergedConfig(client, target, map[string]any{
 		"master_url": target.MasterURL,
 		"join_token": target.JoinToken,
 		"name":       target.Name,
 		"deploy_id":  target.DeployID,
 	})
+	if err != nil {
+		return Result{}, err
+	}
+	params := agentdist.InstallParams{
+		Dir:        target.RemoteBase,
+		MasterURL:  target.MasterURL,
+		JoinToken:  target.JoinToken,
+		Name:       target.Name,
+		DeployID:   target.DeployID,
+		Force:      force,
+		ConfigJSON: configJSON,
+	}
 	script := i.Dist.InstallScript(params)
 
-	output, err := i.runScript(ctx, target, script)
+	output, err := i.runCommandOn(client, "sh -s", strings.NewReader(script))
 	if arch := field(output, "GLOSKI_NEED_UPLOAD", "arch"); err != nil && arch != "" {
 		// The device lacks the current build. Copy it over and run again.
 		build := i.Dist.Build(arch)
 		if build == nil {
 			return Result{}, fmt.Errorf("the master has no agent build for linux/%s", arch)
 		}
-		if err := i.upload(ctx, target, build.Data); err != nil {
+		if err := i.uploadOn(client, target, build.Data); err != nil {
 			return Result{}, err
 		}
-		output, err = i.runScript(ctx, target, script)
+		output, err = i.runCommandOn(client, "sh -s", strings.NewReader(script))
 	}
 	if err != nil {
 		return Result{}, err
@@ -170,17 +185,22 @@ func (i *Installer) Install(ctx context.Context, target Target, force bool) (Res
 	return result, nil
 }
 
-// mergedConfig overlays the fields the master owns on the config already on
-// the device. Reinstalling must not wipe settings nobody asked us to change,
-// such as a custom agent port or heartbeat interval. A device we cannot read
-// simply gets the supplied fields.
-func (i *Installer) mergedConfig(ctx context.Context, target Target, supplied map[string]any) string {
+// readMergedConfig overlays the fields the master owns on the config already
+// on the device. A failed read or an unreadable file is an error: guessing that
+// there was no config would overwrite the operator's settings with defaults.
+func (i *Installer) readMergedConfig(client *ssh.Client, target Target, supplied map[string]any) (string, error) {
 	configPath := path.Join(target.RemoteBase, "agent.json")
-	output, err := i.runCommand(ctx, target, "cat "+quote(configPath)+" 2>/dev/null || true", nil)
+	// A missing file is fine; a cat that fails on an existing file is not.
+	command := fmt.Sprintf("if [ -f %s ]; then cat %s; fi", quote(configPath), quote(configPath))
+	output, err := i.runCommandOn(client, command, nil)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the existing agent config on %s: %w", target.Host, err)
+	}
 	existing := map[string]any{}
-	if err == nil && strings.TrimSpace(output) != "" {
-		// A corrupt file is treated as absent; the master's fields win.
-		_ = json.Unmarshal([]byte(output), &existing)
+	if text := strings.TrimSpace(output); text != "" {
+		if err := json.Unmarshal([]byte(text), &existing); err != nil {
+			return "", fmt.Errorf("the existing agent config on %s cannot be parsed: %w", target.Host, err)
+		}
 	}
 	agent, _ := existing["agent"].(map[string]any)
 	if agent == nil {
@@ -196,13 +216,13 @@ func (i *Installer) mergedConfig(ctx context.Context, target Target, supplied ma
 	}
 	merged, err := json.MarshalIndent(existing, "", "  ")
 	if err != nil {
-		merged, _ = json.Marshal(map[string]any{"agent": supplied})
+		return "", fmt.Errorf("cannot merge the agent config: %w", err)
 	}
-	return string(merged)
+	return string(merged), nil
 }
 
-// Stop stops the remote agent and its self-heal but leaves it installed. The
-// boolean reports whether a process was actually stopped.
+// Stop stops the remote agent but leaves it installed. The boolean reports
+// whether a process was actually stopped.
 func (i *Installer) Stop(ctx context.Context, target Target) (bool, error) {
 	return i.uninstall(ctx, target, true, "GLOSKI_STOPPED")
 }
@@ -230,10 +250,10 @@ func (i *Installer) uninstall(ctx context.Context, target Target, stopOnly bool,
 	}
 }
 
-func (i *Installer) upload(ctx context.Context, target Target, binary []byte) error {
+func (i *Installer) uploadOn(client *ssh.Client, target Target, binary []byte) error {
 	destination := path.Join(target.RemoteBase, "gloski-agent.upload")
 	command := fmt.Sprintf("mkdir -p %s && { cat > %s || { rm -f %s; exit 1; }; }", quote(target.RemoteBase), quote(destination), quote(destination))
-	if _, err := i.runCommand(ctx, target, command, bytes.NewReader(binary)); err != nil {
+	if _, err := i.runCommandOn(client, command, bytes.NewReader(binary)); err != nil {
 		return fmt.Errorf("failed to copy agent binary: %w", err)
 	}
 	return nil
@@ -249,7 +269,11 @@ func (i *Installer) runCommand(ctx context.Context, target Target, command strin
 		return "", err
 	}
 	defer client.Close()
+	return i.runCommandOn(client, command, stdin)
+}
 
+// runCommandOn runs one step on an already-open SSH connection.
+func (i *Installer) runCommandOn(client *ssh.Client, command string, stdin io.Reader) (string, error) {
 	session, err := client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("failed to open ssh session: %w", err)

@@ -64,15 +64,10 @@ func isAppRoute(clean string) bool {
 			return parts[1] != ""
 		case 3:
 			switch parts[2] {
-			case "files", "terminal", "jobs", "settings":
+			case "files", "terminal", "jobs", "settings", "services", "containers":
 				return true
 			}
 		}
-	case "fleet":
-		return len(parts) <= 2
-	case "servers":
-		// Legacy redirect with a wildcard remainder.
-		return len(parts) >= 2
 	case "settings", "scripts", "health", "logs":
 		return len(parts) == 1
 	}

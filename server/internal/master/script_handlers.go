@@ -181,27 +181,21 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 	}
 
 	// If a service was disabled, switched to a task, or had targets removed,
-	// cancel active service runs unconditionally (CancelJob marks offline jobs
-	// stopped so reconcileJobs stops them on reconnect).
+	// cancel active service runs unconditionally.
 	if existing.Kind == scripts.KindService {
 		kept := make(map[string]bool, len(sc.Targets))
 		for _, t := range sc.Targets {
 			kept[t.DeviceID] = true
 		}
 		stopAll := sc.Kind != scripts.KindService || !sc.Enabled
+		toStop := []scripts.Target{}
 		for _, target := range existing.Targets {
 			if (!stopAll && kept[target.DeviceID]) || target.CurrentJobID == "" {
 				continue
 			}
-			if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
-				(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
-				if h.reconciler != nil {
-					h.reconciler.cancelJobOnce(r.Context(), target.DeviceID, job.ID, "service disabled, converted, or target removed")
-				} else {
-					_ = h.agentService.CancelJob(r.Context(), target.DeviceID, job.ID, "service disabled, converted, or target removed")
-				}
-			}
+			toStop = append(toStop, target)
 		}
+		h.cancelTargetJobs(r.Context(), toStop, "service disabled, converted, or target removed")
 	}
 	if h.reconciler != nil {
 		h.reconciler.Wake()
@@ -216,20 +210,34 @@ func (h *scriptHandlers) handleDeleteScript(w http.ResponseWriter, r *http.Reque
 		writeScriptError(w, err)
 		return
 	}
-	for _, target := range sc.Targets {
-		if target.CurrentJobID != "" && h.agentService.Connected(target.DeviceID) {
-			if job, err := h.agentService.GetJob(target.CurrentJobID); err == nil &&
-				(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
-				_ = h.agentService.CancelJob(r.Context(), target.DeviceID, job.ID, "script deleted")
-			}
-		}
-	}
+	h.cancelTargetJobs(r.Context(), sc.Targets, "script deleted")
 	if err := h.scripts.Delete(sc.ID); err != nil {
 		writeScriptError(w, err)
 		return
 	}
 	h.emitChange(sc.ID, true)
 	httpapi.SuccessWithMessage(w, nil)
+}
+
+// cancelTargetJobs stops the active runs of the given targets. It deliberately
+// does not check whether a device is connected: CancelJob marks an offline job
+// stopped, so the reconciler stops it when the agent comes back. Gating on
+// Connected here is what left deleted scripts running on offline devices.
+func (h *scriptHandlers) cancelTargetJobs(ctx context.Context, targets []scripts.Target, reason string) {
+	for _, target := range targets {
+		if target.CurrentJobID == "" {
+			continue
+		}
+		job, err := h.agentService.GetJob(target.CurrentJobID)
+		if err != nil || (job.Status != jobs.JobPending && job.Status != jobs.JobRunning) {
+			continue
+		}
+		if h.reconciler != nil {
+			h.reconciler.cancelJobOnce(ctx, target.DeviceID, job.ID, reason)
+		} else {
+			_ = h.agentService.CancelJob(ctx, target.DeviceID, job.ID, reason)
+		}
+	}
 }
 
 func checkTaskConflict(scriptStore *scripts.Store, agentSvc *agentstream.Service, sc scripts.Script, deviceID string) string {

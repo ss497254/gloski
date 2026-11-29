@@ -83,11 +83,15 @@ func (d *dashboardHandlers) handleDashboard(w http.ResponseWriter, r *http.Reque
 			if since.IsZero() {
 				since = device.CreatedAt
 			}
+			detail := fmt.Sprintf("%s has not sent a heartbeat recently", device.Name)
+			if device.OfflineReason != "" {
+				detail = fmt.Sprintf("%s is offline: %s", device.Name, firstLine(device.OfflineReason, maxIssueDetail))
+			}
 			issues = append(issues, dashboardIssue{
 				ID:       "offline-" + device.ID,
 				Severity: "warning",
 				Title:    "Device offline",
-				Detail:   fmt.Sprintf("%s has not sent a heartbeat recently", device.Name),
+				Detail:   detail,
 				Advice:   "Open Diagnose to find the first broken link between the master and the agent.",
 				Action:   "/devices/" + device.ID,
 				DeviceID: device.ID,

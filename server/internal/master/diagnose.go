@@ -156,13 +156,17 @@ func (d *deployHandlers) diagnoseDevice(ctx context.Context, device *fleet.Devic
 	// Everything above was healthy, or could not be checked, yet the agent is
 	// not connected. This step names the remaining problem and what to do.
 	summary := "The agent has no live session with the master."
-	detail := fmt.Sprintf("The master listens for agents at %s.", d.agentGRPCURL())
+	detail := ""
+	advice := "Redeploy the device from the dashboard so the master can install and start its agent."
+	if masterURL, urlErr := d.agentGRPCURL(); urlErr == nil {
+		detail = fmt.Sprintf("The master listens for agents at %s.", masterURL)
+		advice = fmt.Sprintf("Check that %s can reach %s, then press Start agent.", device.Name, masterURL)
+	} else {
+		detail = urlErr.Error() + ". No agent can be installed until the master knows its own address."
+		advice = "Set GLOSKI_MASTER_AGENT_GRPC_HOST to an address devices can reach, or wait for Tailscale."
+	}
 	if !device.LastSeen.IsZero() {
 		detail += fmt.Sprintf(" The device was last seen %s.", time.Since(device.LastSeen).Round(time.Second))
-	}
-	advice := fmt.Sprintf("Check that %s can reach %s, then press Start agent.", device.Name, d.agentGRPCURL())
-	if deployment == nil {
-		advice = "Redeploy the device from the dashboard so the master can install and start its agent."
 	}
 	if rejection := d.agentService.Rejection(device.Name); rejection != "" {
 		summary = "The master refused the agent's connection."

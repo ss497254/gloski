@@ -27,6 +27,9 @@ const (
 	lifecycleGrace      = 45 * time.Second
 	lifecycleMinBackoff = time.Minute
 	lifecycleMaxBackoff = 15 * time.Minute
+	// agentConnectWait is how long a first install may take to produce a device
+	// and a live stream before the deployment is recorded as not connected.
+	agentConnectWait = 20 * time.Second
 )
 
 type lifecycle struct {
@@ -149,39 +152,83 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 	ctx, cancel := context.WithTimeout(t.ctx, timeout)
 	defer cancel()
 
-	result, err := t.installer.Install(ctx, t.deploymentTarget(deployment), force)
+	// Always release the busy flag, including when a recovered panic ends this
+	// goroutine early. Otherwise decide() never offers this device for repair
+	// again. The normal path reaches this same code at function exit.
+	defer func() {
+		now := time.Now()
+		l.mu.Lock()
+		state := l.states[deployment.ID]
+		if state == nil {
+			state = &deviceState{}
+			l.states[deployment.ID] = state
+		}
+		state.busy = false
+		// Back off whether or not the script succeeded: success only counts once
+		// the agent connects, which resets all of this.
+		state.failures++
+		backoff := lifecycleMinBackoff << min(state.failures-1, 8)
+		if backoff > lifecycleMaxBackoff {
+			backoff = lifecycleMaxBackoff
+		}
+		state.nextTry = now.Add(backoff)
+		state.offlineSince = now
+		l.mu.Unlock()
+	}()
+
+	statusAtStart := deployment.Status
+	target, targetErr := t.deploymentTarget(deployment)
+	var result provisioning.Result
+	var err error
+	if targetErr != nil {
+		err = targetErr
+	} else {
+		result, err = t.installer.Install(ctx, target, force)
+	}
 
 	message := ""
 	switch {
 	case err != nil:
 		message = err.Error()
+	case deployment.DeviceID == "":
+		// A first install has no device to watch yet. Success is only known
+		// once the new agent has enrolled and attached its stream.
+		deviceID, connected := l.waitForConnect(deployment.ID)
+		if connected {
+			deployment.DeviceID = deviceID
+		} else {
+			message = fmt.Sprintf("agent installed but not connected to the master after %s", agentConnectWait)
+			if rejected := t.agentService.Rejection(deployment.Name); rejected != "" {
+				message = "the master refused the agent: " + rejected
+			}
+		}
 	case automatic && !result.Started:
 		// The agent process is alive on the device yet has no connection.
-		message = fmt.Sprintf("the agent is running on the device but has not connected to the master at %s; check that the device can reach that address", t.agentGRPCURL())
+		masterURL, _ := t.agentGRPCURL()
+		message = fmt.Sprintf("the agent is running on the device but has not connected to the master at %s; check that the device can reach that address", masterURL)
 		if rejected := t.agentService.Rejection(deployment.Name); rejected != "" {
 			message = "the master refused the agent: " + rejected
 		}
 	}
 
-	now := time.Now()
-	l.mu.Lock()
-	state := l.states[deployment.ID]
-	if state == nil {
-		state = &deviceState{}
-		l.states[deployment.ID] = state
+	// A Stop clicked while the install was running wins. Do not overwrite it
+	// with "running" (or "failed"), and stop the agent the install just started.
+	// A Start from an already-stopped deployment is not a Stop race: it must be
+	// allowed to set the status to running.
+	current, statusErr := t.fleetSvc.GetDeployment(deployment.ID)
+	if statusErr == nil && current.Status == fleet.DeployStopped && statusAtStart != fleet.DeployStopped {
+		if err == nil && targetErr == nil {
+			stopCtx, stopCancel := context.WithTimeout(t.ctx, 30*time.Second)
+			if _, stopErr := t.installer.Stop(stopCtx, target); stopErr != nil {
+				logger.Warn("lifecycle: could not stop the agent installed on %s: %v", deployment.Name, stopErr)
+			}
+			stopCancel()
+		}
+		logger.Info("lifecycle: %s was stopped while installing; keeping it stopped", deployment.Name)
+		return result, nil
 	}
-	state.busy = false
-	// Back off whether or not the script succeeded: success only counts once
-	// the agent connects, which resets all of this.
-	state.failures++
-	backoff := lifecycleMinBackoff << min(state.failures-1, 8)
-	if backoff > lifecycleMaxBackoff {
-		backoff = lifecycleMaxBackoff
-	}
-	state.nextTry = now.Add(backoff)
-	state.offlineSince = now
-	l.mu.Unlock()
 
+	now := time.Now()
 	if message != "" {
 		logger.Warn("lifecycle: %s (%s): %s", deployment.Name, deployment.Host, message)
 		if statusErr := t.fleetSvc.SetDeploymentStatus(deployment.ID, fleet.DeployFailed, message); statusErr != nil {
@@ -202,6 +249,45 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 	return result, nil
 }
 
+// waitForConnect waits until a newly installed agent has registered (which
+// links the deployment to a device) and attached its stream, or the wait runs
+// out. It returns the device ID only when both have happened.
+func (l *lifecycle) waitForConnect(deploymentID string) (string, bool) {
+	deadline := time.Now().Add(agentConnectWait)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if id, ok := l.connectedDevice(deploymentID); ok {
+			return id, true
+		}
+		if !time.Now().Before(deadline) {
+			return "", false
+		}
+		select {
+		case <-ticker.C:
+		case <-l.tower.stop:
+			return "", false
+		}
+	}
+}
+
+func (l *lifecycle) connectedDevice(deploymentID string) (string, bool) {
+	deployments, err := l.tower.fleetSvc.ListDeployments()
+	if err != nil {
+		logger.Warn("lifecycle: cannot check the connection of %s: %v", deploymentID, err)
+		return "", false
+	}
+	for i := range deployments {
+		if deployments[i].ID != deploymentID || deployments[i].DeviceID == "" {
+			continue
+		}
+		if l.tower.agentService.Connected(deployments[i].DeviceID) {
+			return deployments[i].DeviceID, true
+		}
+	}
+	return "", false
+}
+
 // agentOutdated reports whether a connected agent runs a different build from
 // the one the master would install on that device.
 func (t *Tower) agentOutdated(deviceID string) bool {
@@ -213,7 +299,11 @@ func (t *Tower) agentOutdated(deviceID string) bool {
 	return build != nil && build.SHA256 != hash
 }
 
-func (t *Tower) deploymentTarget(deployment *fleet.Deployment) provisioning.Target {
+func (t *Tower) deploymentTarget(deployment *fleet.Deployment) (provisioning.Target, error) {
+	masterURL, err := t.agentGRPCURL()
+	if err != nil {
+		return provisioning.Target{}, err
+	}
 	return provisioning.Target{
 		Name:      deployment.Name,
 		Host:      deployment.Host,
@@ -222,10 +312,10 @@ func (t *Tower) deploymentTarget(deployment *fleet.Deployment) provisioning.Targ
 		AgentPort: deployment.AgentPort,
 		// Always the master's current address, which may have changed since
 		// the device was first deployed.
-		MasterURL: t.agentGRPCURL(),
+		MasterURL: masterURL,
 		JoinToken: t.fleetSvc.JoinToken(),
 		DeployID:  deployment.ID,
-	}
+	}, nil
 }
 
 // decide updates the state for one look at a device and returns why the

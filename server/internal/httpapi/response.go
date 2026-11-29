@@ -5,17 +5,9 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
-	"sync/atomic"
 
 	"github.com/ss497254/gloski/internal/logger"
 )
-
-var detailedErrors atomic.Bool
-
-// SetDetailedErrors configures whether detailed error messages are included in responses
-func SetDetailedErrors(enabled bool) {
-	detailedErrors.Store(enabled)
-}
 
 // Response represents a standard API response
 type Response struct {
@@ -68,13 +60,14 @@ func NotFound(w http.ResponseWriter, message string) {
 	Error(w, http.StatusNotFound, message)
 }
 
-// InternalError writes a 500 error response with context
-// Always logs the detailed error, but only includes it in response if DetailedErrors is enabled
+// InternalError writes a 500 error response with the plain reason. The detail
+// is always included: without it the dashboard can only show a generic
+// failure, and the operator has to read the master log to know what happened.
 func InternalError(w http.ResponseWriter, context string, detail string) {
 	logger.Error("%s: %s", context, detail)
 
 	message := context
-	if detailedErrors.Load() && detail != "" {
+	if detail != "" {
 		message = context + ": " + detail
 	}
 

@@ -76,6 +76,26 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 			httpapi.BadRequest(w, "the master device cannot be removed while its local agent is enabled")
 			return
 		}
+		// Remember every deployment for this device before deleting them, so
+		// no orphan row can reinstall the agent later and each SSH host key
+		// can be cleaned up once nothing uses it.
+		linked := []fleet.Deployment{}
+		if all, listErr := f.fleetSvc.ListDeployments(); listErr == nil {
+			for _, dep := range all {
+				if dep.DeviceID == deviceID {
+					linked = append(linked, dep)
+				}
+			}
+		}
+		forgetHosts := func() {
+			for _, dep := range linked {
+				f.forgetDeviceHostIfUnused(dep.Host, dep.SSHPort, dep.ID)
+			}
+			if len(linked) == 0 && device.Deploy != nil {
+				f.forgetDeviceHostIfUnused(device.Deploy.Host, device.Deploy.SSHPort, device.DeployID)
+			}
+		}
+
 		// Stop the agent before forgetting it. A removed device whose agent
 		// kept running would simply enrol again on its next reconnect.
 		uninstalledOnline := false
@@ -86,7 +106,6 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 		if !uninstalledOnline {
 			if target, err := f.deviceTarget(deviceID); err == nil {
 				// Offline or did not disconnect in time: clean it up over SSH.
-				deployID := device.DeployID
 				go routine.SafeWrap(func() {
 					if f.installer != nil {
 						ctx, cancel := context.WithTimeout(f.ctx, 60*time.Second)
@@ -95,16 +114,14 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 						}
 						cancel()
 					}
-					f.forgetDeviceHostIfUnused(target.Host, target.SSHPort, deployID)
+					forgetHosts()
 				})
 			}
-		} else if device.Deploy != nil {
-			f.forgetDeviceHostIfUnused(device.Deploy.Host, device.Deploy.SSHPort, device.DeployID)
+		} else {
+			forgetHosts()
 		}
-		if device.DeployID != "" {
-			if err := f.fleetSvc.DeleteDeployment(device.DeployID); err != nil {
-				logger.Warn("Failed to delete deployment for device %s: %v", deviceID, err)
-			}
+		if err := f.fleetSvc.DeleteDeploymentsForDevice(deviceID); err != nil {
+			logger.Warn("Failed to delete deployments for device %s: %v", deviceID, err)
 		}
 		if err := f.agentService.ForgetDevice(deviceID); err != nil {
 			logger.Warn("Failed to delete jobs for device %s: %v", deviceID, err)

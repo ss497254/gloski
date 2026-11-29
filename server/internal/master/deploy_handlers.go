@@ -22,6 +22,6 @@ type deployHandlers struct {
 	agentService  *agentstream.Service
 	dist          *agentdist.Dist
 	agentBinary   string
-	agentGRPCURL  func() string
+	agentGRPCURL  func() (string, error)
 	ctx           context.Context
 }

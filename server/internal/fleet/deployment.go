@@ -46,6 +46,75 @@ func NewDeploymentStore(db *database.Database) *DeploymentStore {
 	return &DeploymentStore{db: db.DB()}
 }
 
+// ReplaceByHostPort stores deployment, reusing an existing record for the same
+// SSH host and port. Two deployments for one machine would both be reinstalled
+// when it went offline, each with its own deploy ID. Reusing the row keeps the
+// ID and device link that the lifecycle and the enrolled device already use.
+func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	deployment.UpdatedAt = now
+	var oldID, deviceID string
+	err = tx.QueryRow(`
+		SELECT id, COALESCE(device_id, '')
+		FROM deployments WHERE host = ? AND ssh_port = ?
+		ORDER BY (device_id IS NOT NULL AND device_id <> '') DESC, created_at DESC LIMIT 1`,
+		deployment.Host, deployment.SSHPort).Scan(&oldID, &deviceID)
+	switch {
+	case err == nil:
+		deployment.ID = oldID
+		if deployment.DeviceID == "" {
+			deployment.DeviceID = deviceID
+		}
+		_, err = tx.Exec(`
+			UPDATE deployments SET name = ?, ssh_user = ?, agent_port = ?, master_url = ?,
+				status = ?, remote_pid = ?, device_id = ?, error = ?, updated_at = ?
+			WHERE id = ?`,
+			deployment.Name, nullable(deployment.User), deployment.AgentPort, deployment.MasterURL,
+			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
+			nullable(deployment.Error), deployment.UpdatedAt, deployment.ID,
+		)
+	case errors.Is(err, sql.ErrNoRows):
+		if deployment.CreatedAt.IsZero() {
+			deployment.CreatedAt = now
+		}
+		_, err = tx.Exec(`
+			INSERT INTO deployments
+				(id, name, host, ssh_user, ssh_port, agent_port, master_url, status,
+				 remote_pid, device_id, error, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			deployment.ID, deployment.Name, deployment.Host, deployment.User,
+			deployment.SSHPort, deployment.AgentPort, deployment.MasterURL,
+			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
+			nullable(deployment.Error), deployment.CreatedAt, deployment.UpdatedAt,
+		)
+	default:
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	// Drop duplicates left behind by earlier versions so only one row can
+	// drive the lifecycle for this host.
+	if _, err := tx.Exec(`DELETE FROM deployments WHERE host = ? AND ssh_port = ? AND id <> ?`,
+		deployment.Host, deployment.SSHPort, deployment.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteForDevice removes every deployment linked to a device, not just the
+// one currently stored on the device row.
+func (r *DeploymentStore) DeleteForDevice(deviceID string) error {
+	_, err := r.db.Exec(`DELETE FROM deployments WHERE device_id = ?`, deviceID)
+	return err
+}
+
 // Create inserts a new deployment.
 func (r *DeploymentStore) Create(deployment *Deployment) error {
 	now := time.Now().UTC()

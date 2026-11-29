@@ -70,8 +70,13 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Agents speak gRPC. Derive the endpoint the master advertises instead of
-	// using the browser origin, which points at the HTTP dashboard.
-	masterURL := d.agentGRPCURL()
+	// using the browser origin, which points at the HTTP dashboard. An address
+	// we cannot work out is an error, never 127.0.0.1 on a remote device.
+	masterURL, err := d.agentGRPCURL()
+	if err != nil {
+		httpapi.BadRequest(w, err.Error())
+		return
+	}
 
 	target := provisioning.Target{
 		Name:      strings.TrimSpace(request.Name),
@@ -101,7 +106,7 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := d.fleetSvc.CreateDeployment(deployment); err != nil {
+	if err := d.fleetSvc.ReplaceDeployment(deployment); err != nil {
 		httpapi.InternalError(w, "failed to record deployment", err.Error())
 		return
 	}
@@ -171,14 +176,22 @@ func (d *deployHandlers) installNow(w http.ResponseWriter, r *http.Request, trus
 		kind = actions.KindTrustHost
 	}
 	result, err := d.installDevice(r.Context(), device, trustHost)
+	to := fleet.DeployRunning
+	if err == nil {
+		// A Stop that landed during the install keeps its status; report what
+		// really happened instead of claiming the agent is running.
+		if updated, getErr := d.fleetSvc.Get(device.ID); getErr == nil && updated.Deploy != nil {
+			to = updated.Deploy.Status
+		}
+	}
 	d.recordAction(device.ID, actions.Action{
-		Kind: kind, Target: "agent", From: from, To: fleet.DeployRunning, Undoable: !trustHost,
+		Kind: kind, Target: "agent", From: from, To: to, Undoable: !trustHost,
 	}, err)
 	if err != nil {
 		httpapi.InternalError(w, "failed to install the agent", err.Error())
 		return
 	}
-	httpapi.SuccessWithMessage(w, map[string]interface{}{"pid": result.PID, "status": fleet.DeployRunning})
+	httpapi.SuccessWithMessage(w, map[string]interface{}{"pid": result.PID, "status": to})
 }
 
 // installDevice does the work for start, restart, trust-host and undo. The
@@ -236,8 +249,14 @@ func (d *deployHandlers) stopDevice(ctx context.Context, device *fleet.Device) (
 		var err error
 		stopped, err = d.installer.Stop(stopCtx, target)
 		if err != nil {
-			_ = d.fleetSvc.SetDeploymentStatus(target.DeployID, fleet.DeployFailed, err.Error())
-			return false, fmt.Errorf("failed to stop agent: %w", err)
+			// The owner asked it to stop. If SSH cannot reach a powered-off
+			// device, keep the stopped status so the lifecycle does not start
+			// reinstalling it; report the SSH failure to the person instead.
+			if statusErr := d.fleetSvc.SetDeploymentStopped(target.DeployID); statusErr != nil {
+				logger.Warn("Failed to keep deployment %s stopped: %v", target.DeployID, statusErr)
+			}
+			_ = d.fleetSvc.SetOffline(device.ID, "stopped by owner; the agent could not be reached over SSH", time.Now().UTC())
+			return false, fmt.Errorf("agent could not be reached to stop it: %w", err)
 		}
 	}
 	if targetErr == nil {
@@ -287,17 +306,21 @@ func (d *deployHandlers) deviceTarget(deviceID string) (provisioning.Target, err
 	}, nil
 }
 
-func (d *deployHandlers) deploymentTarget(deployment *fleet.Deployment) provisioning.Target {
+func (d *deployHandlers) deploymentTarget(deployment *fleet.Deployment) (provisioning.Target, error) {
+	masterURL, err := d.agentGRPCURL()
+	if err != nil {
+		return provisioning.Target{}, err
+	}
 	return provisioning.Target{
 		Name:      deployment.Name,
 		Host:      deployment.Host,
 		User:      deployment.User,
 		SSHPort:   deployment.SSHPort,
 		AgentPort: deployment.AgentPort,
-		MasterURL: d.agentGRPCURL(),
+		MasterURL: masterURL,
 		JoinToken: d.fleetSvc.JoinToken(),
 		DeployID:  deployment.ID,
-	}
+	}, nil
 }
 
 func (t *Tower) deviceTarget(deviceID string) (provisioning.Target, error) {

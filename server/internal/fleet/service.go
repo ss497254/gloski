@@ -273,6 +273,16 @@ func (r *Registry) CreateDeployment(deployment *Deployment) error {
 	return r.deployments.Create(deployment)
 }
 
+// ReplaceDeployment stores a deployment, replacing any existing record for the
+// same host and SSH port.
+func (r *Registry) ReplaceDeployment(deployment *Deployment) error {
+	err := r.deployments.ReplaceByHostPort(deployment)
+	if err == nil {
+		r.changed()
+	}
+	return err
+}
+
 // GetDeployment returns a deployment by ID.
 func (r *Registry) GetDeployment(id string) (*Deployment, error) {
 	return r.deployments.Get(id)
@@ -312,7 +322,21 @@ func (r *Registry) SetDeploymentStopped(id string) error {
 
 // DeleteDeployment removes a deployment record.
 func (r *Registry) DeleteDeployment(id string) error {
-	return r.deployments.Delete(id)
+	err := r.deployments.Delete(id)
+	if err == nil {
+		r.changed()
+	}
+	return err
+}
+
+// DeleteDeploymentsForDevice removes every deployment linked to a device, so
+// an orphan row cannot reinstall the agent after the device was forgotten.
+func (r *Registry) DeleteDeploymentsForDevice(deviceID string) error {
+	err := r.deployments.DeleteForDevice(deviceID)
+	if err == nil {
+		r.changed()
+	}
+	return err
 }
 
 // HeartbeatInterval returns the advertised interval in seconds.

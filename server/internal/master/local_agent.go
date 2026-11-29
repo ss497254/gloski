@@ -2,10 +2,13 @@ package master
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -28,6 +31,10 @@ func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
 	if name == "" {
 		name = t.name
 	}
+	pidPath := filepath.Join(cfg.DataDir, "local-agent.pid")
+	// A master killed without a clean shutdown can leave its agent running.
+	// It dials the same socket and the two evict each other every few seconds.
+	killLeftoverAgent(pidPath, binary)
 	agent := &localAgent{
 		binary:    binary,
 		masterURL: "unix://" + t.agentSocketPath,
@@ -37,6 +44,7 @@ func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
 		shell:     cfg.Shell,
 		dataDir:   filepath.Join(cfg.DataDir, "local-agent"),
 		logPath:   filepath.Join(cfg.DataDir, "local-agent.log"),
+		pidPath:   pidPath,
 		done:      make(chan struct{}),
 		stopCh:    make(chan struct{}),
 		health: func() bool {
@@ -66,6 +74,7 @@ type localAgent struct {
 	shell     string
 	dataDir   string
 	logPath   string
+	pidPath   string
 	health    func() bool
 
 	mu       sync.Mutex
@@ -91,6 +100,7 @@ func (l *localAgent) run() {
 		stopPermanently := l.supervise(command, exited)
 		_ = logFile.Close()
 		l.clearCommand()
+		l.clearPidFile()
 		if stopPermanently {
 			return
 		}
@@ -121,12 +131,17 @@ func (l *localAgent) startProcess() (*exec.Cmd, io.Closer, <-chan error, error) 
 	command.Stdout = logFile
 	command.Stderr = logFile
 	command.Stdin = nil
+	setParentDeathSignal(command)
 
 	logger.Info("local agent: starting %s (binary=%s)", l.name, l.binary)
 	if err := command.Start(); err != nil {
 		logger.Error("local agent: failed to start: %v", err)
 		_ = logFile.Close()
+		l.clearPidFile()
 		return nil, nil, nil, err
+	}
+	if err := l.writePidFile(command.Process.Pid); err != nil {
+		logger.Warn("local agent: could not record pid %d: %v", command.Process.Pid, err)
 	}
 	logger.Info("local agent: started pid=%d", command.Process.Pid)
 
@@ -229,6 +244,63 @@ func (l *localAgent) terminate(command *exec.Cmd, exited <-chan error) {
 		case <-time.After(agentKillWait):
 		}
 	}
+}
+
+func (l *localAgent) writePidFile(pid int) error {
+	if l.pidPath == "" {
+		return nil
+	}
+	tmp := l.pidPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(pid)+"\n"), 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, l.pidPath)
+}
+
+func (l *localAgent) clearPidFile() {
+	if l.pidPath != "" {
+		_ = os.Remove(l.pidPath)
+	}
+}
+
+// killLeftoverAgent kills an agent left behind by a master that exited without
+// cleaning up. The pid is only trusted when /proc shows it is this agent
+// binary, so a reused pid belonging to another process is never killed.
+func killLeftoverAgent(pidPath, binary string) {
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		return
+	}
+	if absolute, absErr := filepath.Abs(binary); absErr == nil {
+		binary = absolute
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 || pid == os.Getpid() {
+		_ = os.Remove(pidPath)
+		return
+	}
+	exe, linkErr := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if linkErr != nil || strings.TrimSuffix(exe, " (deleted)") != binary {
+		_ = os.Remove(pidPath)
+		return
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return
+	}
+	logger.Info("local agent: stopping leftover agent pid=%d", pid)
+	_ = process.Signal(syscall.SIGTERM)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := process.Signal(syscall.Signal(0)); err != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := process.Signal(syscall.Signal(0)); err == nil {
+		_ = process.Kill()
+	}
+	_ = os.Remove(pidPath)
 }
 
 func (l *localAgent) stop() {
