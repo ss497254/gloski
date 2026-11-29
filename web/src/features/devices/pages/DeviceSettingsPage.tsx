@@ -17,7 +17,7 @@ import { useDeviceActions } from '../hooks/useDeviceActions'
 export function DeviceSettingsPage() {
   const { deviceId } = useParams<{ deviceId: string }>()
   const navigate = useNavigate()
-  const { mode, devices, refresh } = useTower()
+  const { devices, refresh } = useTower()
   const device = devices.find((item) => item.id === deviceId)
   const { run, busy } = useDeviceActions(device, () => navigate('/devices'))
 
@@ -32,12 +32,8 @@ export function DeviceSettingsPage() {
     setGrace(String(device.disconnect_grace_sec ?? 60))
   }, [device?.id, device?.on_disconnect, device?.disconnect_grace_sec]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (mode === 'standalone' || !device) {
-    return (
-      <div className="p-6 text-sm text-muted-foreground">
-        {mode === 'standalone' ? 'Not connected to a control tower.' : 'Device not found.'}
-      </div>
-    )
+  if (!device) {
+    return <div className="p-6 text-sm text-muted-foreground">Device not found.</div>
   }
 
   const online = device.status === 'online'

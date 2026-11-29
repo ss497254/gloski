@@ -141,20 +141,6 @@ export function DashboardPage() {
     )
   }
 
-  if (mode === 'standalone') {
-    return (
-      <PageLayout title="Dashboard" description="No control tower detected">
-        <Card className="gap-0 py-0">
-          <EmptyState
-            icon={Server}
-            title="Master not available"
-            description="Open the dashboard served by the Gloski master to manage devices on this tailnet."
-          />
-        </Card>
-      </PageLayout>
-    )
-  }
-
   const online = summary?.online ?? devices.filter((device) => device.status === 'online').length
   const issues = summary?.issues ?? []
   const masterHasProblem = health?.status === 'warning' || health?.status === 'critical'
@@ -241,9 +227,9 @@ export function DashboardPage() {
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <StatusMark tone={tone} />
-                    <div className="min-w-0">
-                      <span className="font-medium text-foreground">{issue.title}</span>
-                      <span className="ml-2 text-muted-foreground truncate">{issue.detail}</span>
+                    <div className="min-w-0 sm:flex sm:items-baseline sm:gap-2">
+                      <span className="block truncate font-medium text-foreground sm:shrink-0">{issue.title}</span>
+                      <span className="block truncate text-muted-foreground">{issue.detail}</span>
                     </div>
                   </div>
                   <span className="shrink-0 text-muted-foreground">Open →</span>

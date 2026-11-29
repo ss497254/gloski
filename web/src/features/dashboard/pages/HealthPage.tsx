@@ -1,9 +1,8 @@
-import { EmptyState, PageLayout } from '@/shared/components'
+import { PageLayout } from '@/shared/components'
 import { useDashboardSummary, useMasterHealth, useTower } from '@/shared/tower'
 import { Button } from '@/ui/button'
-import { Card } from '@/ui/card'
 import { Skeleton } from '@/ui/skeleton'
-import { Copy, RefreshCw, Server } from 'lucide-react'
+import { Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { FleetCheckMatrix, FleetHealth, MasterHealthSettings } from '../components'
@@ -44,24 +43,10 @@ export function HealthPage() {
     }
   }
 
-  if (mode === 'standalone') {
-    return (
-      <PageLayout title="Health & Diagnostics" description="No control tower detected">
-        <Card className="gap-0 py-0">
-          <EmptyState
-            icon={Server}
-            title="Master not available"
-            description="Open the dashboard served by the Gloski master to inspect fleet diagnostics."
-          />
-        </Card>
-      </PageLayout>
-    )
-  }
-
   return (
     <PageLayout
       title="Health & Diagnostics"
-      description="Master self-test and per-device check matrix"
+      description="Fleet checks per device, then the master self-test"
       actions={
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => void copyReport()} disabled={!summary}>
@@ -76,8 +61,6 @@ export function HealthPage() {
       }
     >
       <div className="space-y-6">
-        <MasterHealthSettings embedded />
-
         {loading && !summary ? (
           <Skeleton className="h-40 w-full" />
         ) : (
@@ -92,6 +75,8 @@ export function HealthPage() {
             </>
           )
         )}
+
+        <MasterHealthSettings embedded />
       </div>
     </PageLayout>
   )

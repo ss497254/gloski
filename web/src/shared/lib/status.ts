@@ -33,6 +33,15 @@ export function statusTone(status: string): StatusTone {
 }
 
 /** Tinted icon container used by stat cards and summary tiles. */
+/** Solid fills for small status marks (matrix blocks, legend dots) that must be readable at a glance. */
+export const toneSolid: Record<StatusTone, string> = {
+  success: 'bg-success',
+  warning: 'bg-warning',
+  info: 'bg-info',
+  destructive: 'bg-destructive',
+  muted: 'bg-muted-foreground/40',
+}
+
 export const toneSurface: Record<StatusTone, string> = {
   success: 'bg-success/12 text-success',
   warning: 'bg-warning/15 text-warning',

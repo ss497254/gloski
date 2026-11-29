@@ -1,6 +1,6 @@
 import { devicePath } from '@/app/navigation'
 import { StatusMark } from '@/shared/components'
-import { toneSurface } from '@/shared/lib/status'
+import { toneSolid } from '@/shared/lib/status'
 import { cn, formatRelativeTime } from '@/shared/lib/utils'
 import type { DashboardIssue, DashboardSummary } from '@/shared/tower/types'
 import { Badge } from '@/ui/badge'
@@ -52,7 +52,7 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
             ] as const
           ).map(([key, label, tone]) => (
             <span key={key} className="flex items-center gap-1.5">
-              <span className={cn('size-2 rounded-full', toneSurface[tone])} />
+              <span className={cn('size-2 rounded-full', toneSolid[tone])} />
               <span className="tabular-nums text-foreground/80">{summary.verdict?.[key] ?? 0}</span>
               {label}
             </span>
@@ -94,7 +94,7 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
                   title="Copy this item"
                   aria-label={`Copy ${issue.title}`}
                   onClick={() => void copyIssue(issue)}
-                  className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="shrink-0 rounded p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:p-1"
                 >
                   <Copy className="size-3.5" />
                 </button>

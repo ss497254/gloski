@@ -1,5 +1,5 @@
 import { devicePath } from '@/app/navigation'
-import { StatusDot, StatusMark, toneSurface } from '@/shared/components'
+import { StatusDot, StatusMark, toneSolid } from '@/shared/components'
 import { statusTone } from '@/shared/lib/status'
 import { cn, formatDateTime } from '@/shared/lib/utils'
 import type { CheckBlock, CheckMatrix, CheckMatrixRow } from '@/shared/tower'
@@ -123,8 +123,8 @@ function FragmentRow({
                       aria-expanded={open === blockKey}
                       onClick={() => onToggle(blockKey)}
                       className={cn(
-                        'size-3 rounded-sm transition-transform hover:scale-125',
-                        toneSurface[tone],
+                        'size-6 rounded-sm transition-transform hover:scale-125 sm:size-3.5',
+                        toneSolid[tone],
                         block.stale && 'opacity-50',
                         open === blockKey && 'ring-1 ring-foreground'
                       )}
@@ -163,7 +163,7 @@ function FragmentRow({
                     title="Copy this check"
                     aria-label={`Copy ${block.check_id} on ${row.device_name}`}
                     onClick={() => void copyBlock(row, block)}
-                    className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    className="shrink-0 rounded p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:p-1"
                   >
                     <Copy className="size-3.5" />
                   </button>

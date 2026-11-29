@@ -273,7 +273,7 @@ export const MetricsChart = memo(function MetricsChart({
   const colorClass = neutralTone ? 'text-foreground' : getColorClass(liveValue, max)
 
   return (
-    <Card className={cn('gap-0 p-4', className)}>
+    <Card className={cn('min-w-0 gap-0 p-4', className)}>
       {/* Header */}
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -306,7 +306,7 @@ export const MetricsChart = memo(function MetricsChart({
       {headerExtra && <div className="mb-3">{headerExtra}</div>}
 
       {/* Chart */}
-      <div className="h-40 w-full" role="img" aria-label={`${title} chart showing ${displayValue}`}>
+      <div className="h-28 w-full sm:h-40" role="img" aria-label={`${title} chart showing ${displayValue}`}>
         {loading ? (
           <div className="h-full w-full animate-pulse rounded-lg bg-muted" />
         ) : data.length === 0 ? (

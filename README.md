@@ -6,7 +6,7 @@ including itself.
 
 ## Quick start
 
-Prerequisites: Go 1.24+, Bun.
+Prerequisites: Go 1.26+, Bun.
 
 ```bash
 make build
@@ -21,9 +21,9 @@ See [Control Tower](docs/tower.md) for setup and configuration.
 
 ## What it does
 
-- **Dashboard** — device summary, issues, and recent tasks
-- **Device overview** — CPU, memory, network, disks, and top processes
-- **Device tools** — files, terminal, and ad-hoc jobs on any device
+- **Dashboard & health** — device launchpad, conditional attention alerts, master self-test, and fleet check matrix
+- **Device overview** — live stats, 1-hour metric history charts, disks, network interfaces, and top processes
+- **Device tools** — files, terminal, ad-hoc jobs, saved scripts, schedules, and managed services on any device
 - **Lifecycle** — deploy, stop, and restart agents from the dashboard
 - **Stateless agents** — no agent-side database or credential files; the master
   holds all state

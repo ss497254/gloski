@@ -15,6 +15,7 @@ import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs'
 import { Activity, Cpu, HardDrive, MemoryStick, Network, Server } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { TopProcesses } from './TopProcesses'
 
 const toneText: Record<StatusTone, string> = {
   success: 'text-success',
@@ -170,7 +171,7 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
       </div>
 
       {/* Single unified view per metric: live value + details + history chart */}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <MetricsChart
           title="CPU Usage"
           icon={<Cpu className="size-3.5" />}
@@ -305,6 +306,8 @@ export function BtopView({ device, stats, liveSamples = [], connected, history =
           subtitle={`total ${formatBytes(stats.network.total_tx)}`}
         />
       </div>
+
+      <TopProcesses online={online} />
 
       {/* Dedicated Disks & Filesystems breakdown */}
       <Card className="gap-0 overflow-hidden py-0">

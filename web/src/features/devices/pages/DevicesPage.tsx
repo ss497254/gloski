@@ -34,7 +34,6 @@ import {
   MoreHorizontal,
   Play,
   Plus,
-  Radar,
   RefreshCw,
   RotateCw,
   Square,
@@ -368,20 +367,6 @@ export function DevicesPage() {
           {[0, 1, 2].map((index) => (
             <Skeleton key={index} className="mb-2 h-12 w-full last:mb-0" />
           ))}
-        </Card>
-      </PageLayout>
-    )
-  }
-
-  if (mode === 'standalone') {
-    return (
-      <PageLayout title="Devices" description="Waiting for the control tower">
-        <Card className="gap-0 py-0">
-          <EmptyState
-            icon={Radar}
-            title="No control tower detected"
-            description="Open the dashboard served by the Gloski master to manage this tailnet's devices."
-          />
         </Card>
       </PageLayout>
     )

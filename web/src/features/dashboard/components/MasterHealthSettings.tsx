@@ -6,7 +6,7 @@ import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Spinner } from '@/ui/spinner'
-import { AlertTriangle, CheckCircle2, CircleDashed, Copy, RefreshCw, XCircle } from 'lucide-react'
+import { ChevronDown, AlertTriangle, CheckCircle2, CircleDashed, Copy, RefreshCw, XCircle } from 'lucide-react'
 import { useEffect } from 'react'
 import { toast } from 'sonner'
 import { groupSections, sectionSummary, sectionTone } from './master-health-utils'
@@ -142,16 +142,23 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
         <div className="space-y-3">
           {groupSections(result.lines).map((section) => (
             <Card key={section.name} className="gap-0 overflow-hidden py-0">
-              <header className="flex items-center gap-2 border-b border-border px-4 py-2.5">
-                <StatusMark tone={sectionTone(section.lines)} />
-                <h3 className="text-sm font-medium text-foreground">{section.name}</h3>
-                <span className="ml-auto text-[11px] text-muted-foreground">{sectionSummary(section.lines)}</span>
-              </header>
-              <ul className="divide-y divide-border/70">
-                {section.lines.map((line) => (
-                  <Line key={line.key} line={line} />
-                ))}
-              </ul>
+              {/* Sections that need attention start open; passing ones stay one line until asked for. */}
+              <details
+                className="group"
+                open={['destructive', 'warning'].includes(sectionTone(section.lines)) || undefined}
+              >
+                <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 hover:bg-accent/30 [&::-webkit-details-marker]:hidden">
+                  <StatusMark tone={sectionTone(section.lines)} />
+                  <h3 className="text-sm font-medium text-foreground">{section.name}</h3>
+                  <span className="ml-auto text-[11px] text-muted-foreground">{sectionSummary(section.lines)}</span>
+                  <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+                </summary>
+                <ul className="divide-y divide-border/70 border-t border-border">
+                  {section.lines.map((line) => (
+                    <Line key={line.key} line={line} />
+                  ))}
+                </ul>
+              </details>
             </Card>
           ))}
         </div>

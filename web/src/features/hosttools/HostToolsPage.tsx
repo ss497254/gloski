@@ -13,7 +13,7 @@ import {
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
-import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
+import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -99,12 +99,51 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
 
 function Unavailable({ reason, kind }: { reason: string; kind: string }) {
   return (
-    <Card className="border-destructive/40 p-6 text-sm text-muted-foreground">
-      <span className="inline-flex items-center gap-2 text-destructive">
-        <AlertCircle className="h-4 w-4" />
-        Device is offline — {kind} cannot be read.
+    <Card className="p-6 text-sm text-muted-foreground">
+      <span className="inline-flex items-center gap-2 font-medium text-foreground">
+        <AlertCircle className="h-4 w-4 text-warning" />
+        The device is offline, so {kind.toLowerCase()} cannot be read.
       </span>
       {reason && <p className="mt-2 break-words">{reason}</p>}
+    </Card>
+  )
+}
+
+/**
+ * Some devices simply do not have the tool: containers and minimal images have no systemd,
+ * and many hosts have no Podman. That is a fact about the device, not a failure, so it is
+ * shown as a plain note instead of a red error.
+ */
+function missingTool(error: string): { title: string; detail: string } | null {
+  const lower = error.toLowerCase()
+  if (
+    lower.includes('not been booted with systemd') ||
+    (lower.includes('systemctl') && toolNotFound(lower))
+  ) {
+    return {
+      title: 'This device does not use systemd',
+      detail: 'There are no systemd units to manage here. Services you run through Gloski are on the Jobs tab.',
+    }
+  }
+  if (lower.includes('podman') && (lower.includes('not installed') || toolNotFound(lower))) {
+    return {
+      title: 'Podman is not installed on this device',
+      detail: 'Install Podman on the device and its containers will be listed here.',
+    }
+  }
+  return null
+}
+
+function toolNotFound(error: string): boolean {
+  return error.includes('not found') || error.includes('command not found') || error.includes('executable file')
+}
+
+function NotAvailable({ title, detail }: { title: string; detail: string }) {
+  return (
+    <Card className="items-center gap-1.5 border-dashed px-6 py-10 text-center">
+      <Info className="mb-1 h-5 w-5 text-muted-foreground" />
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="max-w-md text-sm text-muted-foreground">{detail}</p>
     </Card>
   )
 }
@@ -122,6 +161,7 @@ export function ServicesPage() {
   const enabled = mode === 'tower' && device?.status === 'online'
   const load = useCallback(() => listDeviceServices(deviceId ?? ''), [deviceId])
   const { items, loading, error, busyKey, refresh, run } = useHostTools<SystemdUnit>(load, enabled)
+  const missing = error ? missingTool(error) : null
 
   return (
     <PageLayout
@@ -134,7 +174,7 @@ export function ServicesPage() {
         </Button>
       }
     >
-      {error && (
+      {error && !missing && (
         <Card className="mb-4 border-destructive/40 p-3 text-sm text-destructive">
           <span className="inline-flex items-center gap-2">
             <AlertCircle className="h-4 w-4" /> {error}
@@ -143,10 +183,12 @@ export function ServicesPage() {
       )}
       {mode === 'tower' && device && !enabled ? (
         <Unavailable reason={offlineReason(device)} kind="Systemd units" />
-      ) : loading && items.length === 0 ? (
+      ) : missing ? (
+        <NotAvailable {...missing} />
+      ) : error && items.length === 0 ? null : loading && items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">Loading systemd units…</Card>
       ) : items.length === 0 ? (
-        <Card className="p-6 text-sm text-muted-foreground">No systemd units reported.</Card>
+        <Card className="p-6 text-sm text-muted-foreground">No systemd units on this device.</Card>
       ) : (
         <Card className="divide-y divide-border">
           {items.map((unit) => (
@@ -189,6 +231,7 @@ export function ContainersPage() {
   const enabled = mode === 'tower' && device?.status === 'online'
   const load = useCallback(() => listDeviceContainers(deviceId ?? ''), [deviceId])
   const { items, loading, error, busyKey, refresh, run } = useHostTools<ContainerInfo>(load, enabled)
+  const missing = error ? missingTool(error) : null
 
   return (
     <PageLayout
@@ -201,7 +244,7 @@ export function ContainersPage() {
         </Button>
       }
     >
-      {error && (
+      {error && !missing && (
         <Card className="mb-4 border-destructive/40 p-3 text-sm text-destructive">
           <span className="inline-flex items-center gap-2">
             <AlertCircle className="h-4 w-4" /> {error}
@@ -210,10 +253,12 @@ export function ContainersPage() {
       )}
       {mode === 'tower' && device && !enabled ? (
         <Unavailable reason={offlineReason(device)} kind="Containers" />
-      ) : loading && items.length === 0 ? (
+      ) : missing ? (
+        <NotAvailable {...missing} />
+      ) : error && items.length === 0 ? null : loading && items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">Loading containers…</Card>
       ) : items.length === 0 ? (
-        <Card className="p-6 text-sm text-muted-foreground">No containers found (or podman is not installed).</Card>
+        <Card className="p-6 text-sm text-muted-foreground">No containers on this device yet.</Card>
       ) : (
         <Card className="divide-y divide-border">
           {items.map((container, index) => {

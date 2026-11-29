@@ -12,7 +12,7 @@ stateless `gloski-agent` runs on each device and holds one bidirectional gRPC
 stream to the master. Through it you run jobs, open terminals, browse and
 transfer files, and view processes and stats on every device.
 
-- Backend: Go 1.24+, module `github.com/ss497254/gloski`, in `server/`.
+- Backend: Go 1.26+, module `github.com/ss497254/gloski`, in `server/`.
   Binaries: `cmd/gloski` (master) and `cmd/gloski-agent`.
 - Protocol: `server/proto/agentv1/agent.proto`, generated code is checked in.
   The master's own device uses a unix socket (`<data_dir>/agent.sock`); remote
@@ -102,7 +102,7 @@ in `docs/wip/goals.md`.
   (`httpapi.SameOrigin`). Behind a proxy that does not forward `Host` this can
   return 403; set `GLOSKI_ALLOWED_ORIGINS=*` to turn the check off.
 
-## Current state (2026-11-19)
+## Current state (2026-11-28)
 
 `main` has local commits not yet pushed to `origin/main`.
 
@@ -115,17 +115,25 @@ both refuse a protected root and anything below it, except under `/tmp`.
 File contents no longer travel on the gRPC stream. A download or upload sends a
 `FileTransfer` with a one-time id, and the agent makes one HTTP request to
 `/agent/transfer/{id}` on the same agent port (unix socket for the local agent).
-`ProtocolVersion` is 6 (detached services, PID/disconnect policy, live policy
-updates, and on-demand stats stream control); agents built before this change
-are refused and reinstalled by the lifecycle. Listing, stat, rename, delete and
-the editor's small text reads stay on gRPC.
+Incompatible `ProtocolVersion` agents are refused and reinstalled by the
+lifecycle. Listing, stat, rename, delete and the editor's small text reads stay
+on gRPC.
 
 Job logs are capped at 10 MB each and a daily maintenance pass runs job/check/metric
 pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`).
-Master-managed scripts (`once`, `schedule`, and `service` with configurable
-`kill_on_agent_exit`, per-device `on_disconnect` policy, backoff, and crash-loop
-protection) are in (`server/internal/scripts/`, `/scripts`), along with live
-job-log polling and plain offline reasons (`offline_since`, `offline_reason`).
+Master-managed scripts (`task` with optional `schedule`, and `service` with
+configurable `kill_on_agent_exit`, per-device `on_disconnect` policy, backoff,
+and crash-loop protection) are in (`server/internal/scripts/`, `/scripts`),
+along with live job-log WebSocket deltas (`job.log`), tail-first HTTP log
+pagination, and plain offline reasons (`offline_since`, `offline_reason`).
+
+Hot paths were trimmed on 2026-11-29 (not yet committed). Heartbeats only touch
+memory on the master: `fleet.Registry` keeps live stats and saves them to the
+device row once a minute and on disconnect, and the metric throttle is an
+in-memory map. The agent reads host stats once per heartbeat (no background
+collector) and gathers job output into chunks of up to 32 KB or 100 ms. The
+process list reads one `/proc` file per process and fills owner and command
+only for the rows returned. Migration 18 tunes the job indexes.
 
 The master-owned agent lifecycle is built (`7b936a3`), and the protocol changes
 from `7f86d0a` and `ab0abad` are in. Agents built before those commits must be
@@ -151,32 +159,91 @@ make build            # master (agents for 3 architectures embedded) and fronten
 make proto            # regenerate server/proto/agentv1/*.pb.go
 cd server && go test ./...
 cd server && go test -race ./internal/...
-cd web && bun run type-check && bun test && bun run build
+cd web && bun run type-check && bun run test && bun run build
+make ui-check         # after `make build`: every page at desktop and phone size in headless Chromium
 ```
 
 Run `gofmt` on changed Go files. Verify changes against a live master and agent,
 not only unit tests; the earlier batches found real bugs that way.
 
-Before committing, run `/review` in OpenCode (or `scripts/review-checks.sh`
-directly). The read-only `reviewer` subagent in `.opencode/agents/reviewer.md`
-checks the recurring rules above; fix High findings before committing. When a
-mistake recurs, add it to that checklist instead of relying on memory. A
-`pre-commit` hook in `scripts/hooks/` enforces this: it runs the mechanical
-checks and the reviewer agent, and blocks on a failed check or `VERDICT:
-BLOCK`. Enable it per clone with `scripts/install-git-hooks.sh`.
+Before committing, run the `review-changes` skill (or `scripts/review-checks.sh`
+alone for the mechanical part). Its checklist,
+`.agents/skills/review-changes/checklist.md`, holds the recurring rules above;
+fix High findings before committing. When a mistake recurs, add it to that
+checklist instead of relying on memory. A `pre-commit` hook in `scripts/hooks/`
+enforces this: it runs the mechanical checks and then the read-only `reviewer`
+agent of whichever harness is installed (OpenCode first, then Claude Code;
+`GLOSKI_REVIEWER=opencode|claude|none` picks one), and blocks on a failed check
+or `VERDICT: BLOCK`. Enable it per clone with `scripts/install-git-hooks.sh`.
 
-API calls are correlated with `X-Request-ID`: the dashboard console and the
-master's `api id=...` log line share the id. Bodies in logs are capped, JSON
-only and redacted; file contents and uploads are never logged. Set
-`GLOSKI_LOG_LEVEL=debug` to include read requests.
+### Skills
 
-Live test recipe:
+Procedures for the recurring kinds of work are in `.agents/skills/`, one folder
+per skill, in the open Agent Skills format. This is the only copy:
+`.claude/skills` is a symlink to it, and the files in `.claude/agents/`,
+`.opencode/agents/` and `.opencode/commands/` are thin pointers. If your harness
+does not load skills by itself, open the `SKILL.md` and follow it. Keep project
+facts in this file and `docs/`; a skill is only the steps.
 
-- Run `bin/gloski` with `GLOSKI_DATA_DIR` set to a scratch directory,
+| Skill | Use it when |
+|---|---|
+| `verify` | you changed code and need the build, test and format checks |
+| `live-test` | the change touches transport, lifecycle, jobs, files, terminal or deploy |
+| `review-changes` | before every commit |
+| `commit` | the owner asked for a commit |
+| `trace-request` | an action failed, hung or did nothing and you need the logs for it |
+| `change-protocol` | editing `agent.proto` or adding a master-to-agent command |
+| `add-endpoint` | adding or changing an HTTP route and its dashboard client |
+| `change-schema` | adding a SQLite migration |
+| `change-ui` | adding or changing a page, component or shadcn primitive |
+| `ui-test` | you need to see or operate the dashboard in a real browser |
+| `fix-bug` | something is broken, flaky or hanging |
+| `plan-feature` | a larger change needs a design and a written plan first |
+| `wrap-up` | finishing a task or session, so the next agent can continue |
+
+Anything a skill runs is a script in `scripts/` or a `make` target, so it works
+from any harness and by hand. When a procedure changes, change the skill.
+
+Logging and tracing (built 2026-11-29, not yet committed; plan in
+`docs/wip/logging-plan.md`). The owner chose logs stored inside Gloski, no
+external service, and "actions and failures" at the default level.
+
+- Everything logs through `log/slog`, set up in `internal/logger`. Reuse
+  libraries rather than writing logging code: `veqryn/slog-context` adds
+  context attributes, `lumberjack` rotates files.
+- `X-Request-ID` is the trace ID. It is on the master's `api` line, on each
+  command sent to an agent (`MasterMessage.trace_id`) and on the agent's lines
+  for that command. `GET /api/logs?trace=<id>` shows one click end to end.
+- Agents send their log lines to the master every 2 seconds; all lines are in
+  `<data_dir>/logs.db` (7 days, 500,000 lines, not backed up).
+- New code logs with `slog.InfoContext(ctx, "message", "key", value)` using
+  the keys in `internal/logger`, and passes the request context to anything
+  that talks to an agent. Reads and polling are debug; actions and failures
+  are info or above.
+- Bodies in logs are capped, JSON only and redacted; file contents and uploads
+  are never logged. Set `GLOSKI_LOG_LEVEL=debug` to include read requests.
+- The Logs page is `/logs` (`web/src/features/logviewer/`; the folder is not
+  named `logs` because `web/.gitignore` ignores that name, which also hides it
+  from Tailwind). It reads `GET /api/logs`, keeps its filters in the URL and
+  uses TanStack Virtual for the list.
+- Still to do: pushing the master's live log level to agents, and links from
+  other pages (a failed job, a device) into `/logs`.
+
+Live test recipe (the `live-test` skill has the full steps):
+
+- `scripts/live.sh up` starts a scratch master with its own data directory on
+  port 18080 (agent port 19090) and waits for its local device to be online.
+  `scripts/live.sh agent <name>` adds an agent, `scripts/live.sh sshd` starts
+  the test SSH server to deploy to, and `scripts/live.sh down` stops and
+  removes everything.
+- `scripts/ui.sh <path> [--phone] [step...]` opens one page of that scratch
+  master in headless Chromium, clicks and types, and writes a screenshot, the
+  page text and failed API calls (with trace IDs) to `web/.ui-check/`.
+- By hand: run `bin/gloski` with `GLOSKI_DATA_DIR` set to a scratch directory,
   `GLOSKI_PORT=18080` and `GLOSKI_MASTER_AGENT_GRPC_HOST=127.0.0.1`. Without the
-  last one the agent port only opens on Tailscale addresses.
-- Start extra agents with `GLOSKI_AGENT_MASTER_URL=http://127.0.0.1:<port>` and
-  the join token from `<data_dir>/master-join-token`.
+  last one the agent port only opens on Tailscale addresses. Start extra agents
+  with `GLOSKI_AGENT_MASTER_URL=http://127.0.0.1:<port>` and the join token
+  from `<data_dir>/master-join-token`.
 
 Pitfalls already hit:
 
@@ -198,4 +265,4 @@ These are facts about one machine, not requirements of the project.
 - `python3` is not installed; script with awk, perl or bun.
 - There is no SSH server and Tailscale is not running. Use the local test SSH
   server in `server/internal/provisioning/sshtest/sshd` to deploy agents
-  locally.
+  locally (`scripts/live.sh sshd`).

@@ -53,7 +53,7 @@ function statusVariant(status: string): 'success' | 'warning' | 'info' | 'destru
 }
 
 export function ScriptsPage() {
-  const { mode, devices } = useTower()
+  const { devices } = useTower()
   const { scripts, loading, error, refresh } = useScriptLibrary()
   const [filter, setFilter] = useState<'all' | 'service' | 'scheduled' | 'task'>('all')
   const [query, setQuery] = useState('')
@@ -142,20 +142,6 @@ export function ScriptsPage() {
         toast.success(`Running on ${results.length} device(s)`)
       }
     })
-  }
-
-  if (mode === 'standalone') {
-    return (
-      <PageLayout title="Scripts" description="Waiting for the control tower">
-        <Card className="gap-0 py-0">
-          <EmptyState
-            icon={ScrollText}
-            title="No control tower detected"
-            description="Open the dashboard served by the Gloski master to manage fleet scripts and services."
-          />
-        </Card>
-      </PageLayout>
-    )
   }
 
   return (
@@ -267,8 +253,8 @@ export function ScriptsPage() {
 
             return (
               <Card key={script.id}>
-                <CardHeader className="pb-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                <CardHeader className="px-4 pb-3 sm:px-6">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 space-y-1">
                       <CardTitle className="flex flex-wrap items-center gap-2 text-base">
                         <span>{script.name}</span>
@@ -327,7 +313,7 @@ export function ScriptsPage() {
                   </div>
                 </CardHeader>
 
-                <CardContent className="space-y-2">
+                <CardContent className="space-y-2 px-4 sm:px-6">
                   {script.targets.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No devices assigned.</p>
                   ) : (
