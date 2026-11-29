@@ -164,11 +164,9 @@ function Brand({ collapsed }: { collapsed: boolean }) {
       ? connected
         ? info?.name || 'Live'
         : 'Reconnecting…'
-      : mode === 'standalone'
-        ? 'Standalone'
-        : error
-          ? 'Master unreachable'
-          : 'Connecting…'
+      : error
+        ? 'Master unreachable'
+        : 'Connecting…'
 
   return (
     <NavLink to="/" className="flex items-center gap-2.5 min-w-0">

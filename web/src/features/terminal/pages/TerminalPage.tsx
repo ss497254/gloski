@@ -13,6 +13,8 @@ import { Plus, RefreshCw, Terminal as TerminalIcon, WifiOff, X } from 'lucide-re
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
+import { TouchKeys } from '../components/TouchKeys'
+import { ctrlByte } from '../lib/ctrl-key'
 
 interface TerminalTab {
   id: string
@@ -110,6 +112,13 @@ export function TerminalPage() {
   const terminalRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const instancesRef = useRef<Map<string, TerminalInstance>>(new Map())
   const viewportRef = useRef<HTMLDivElement>(null)
+  // Sticky Ctrl from the touch key row: the next typed letter is sent as Ctrl+letter.
+  const [ctrlArmed, setCtrlArmed] = useState(false)
+  const ctrlArmedRef = useRef(false)
+  const armCtrl = useCallback((armed: boolean) => {
+    ctrlArmedRef.current = armed
+    setCtrlArmed(armed)
+  }, [])
   const refreshRef = useRef<() => void>(() => {})
   const seenRemote = useRef<Set<string>>(new Set())
   const tabsRef = useRef<TerminalTab[]>([])
@@ -216,11 +225,30 @@ export function TerminalPage() {
       fitAddon.fit()
 
       const connection = attachConnection(tab, term)
-      term.onData((data) => instancesRef.current.get(tabId)?.connection?.write(data))
+      term.onData((data) => {
+        // Ctrl stays armed until a key it can combine with arrives.
+        const combined = ctrlArmedRef.current ? ctrlByte(data) : null
+        if (combined !== null) armCtrl(false)
+        instancesRef.current.get(tabId)?.connection?.write(combined ?? data)
+      })
       term.onResize(({ cols, rows }) => instancesRef.current.get(tabId)?.connection?.resize(cols, rows))
       instancesRef.current.set(tabId, { terminal: term, fitAddon, connection })
     },
-    [attachConnection]
+    [attachConnection, armCtrl]
+  )
+
+  const sendTouchKey = useCallback(
+    (seq: string, cursor?: 'A' | 'B' | 'C' | 'D') => {
+      const instance = instancesRef.current.get(activeTab)
+      if (!instance) return
+      // Full-screen programs such as vim and less switch arrows to "application" sequences.
+      const combined = ctrlArmedRef.current ? ctrlByte(seq) : null
+      const plain = cursor && instance.terminal.modes.applicationCursorKeysMode ? `\x1bO${cursor}` : seq
+      instance.connection?.write(combined ?? plain)
+      if (combined !== null) armCtrl(false)
+      instance.terminal.focus()
+    },
+    [activeTab, armCtrl]
   )
 
   const reconnectTab = useCallback(
@@ -414,7 +442,7 @@ export function TerminalPage() {
                 <button
                   type="button"
                   onClick={(event) => void closeTab(tab.id, event)}
-                  className="mr-1 p-1 rounded transition-colors hover:bg-muted-foreground/20 hover:text-foreground"
+                  className="mr-1 rounded p-2 transition-colors hover:bg-muted-foreground/20 hover:text-foreground md:p-1"
                   aria-label={`Close ${tab.title}`}
                   title="Close for everyone"
                 >
@@ -473,6 +501,10 @@ export function TerminalPage() {
           ))
         )}
       </div>
+
+      {tabs.length > 0 && (
+        <TouchKeys ctrlArmed={ctrlArmed} onToggleCtrl={() => armCtrl(!ctrlArmedRef.current)} onSend={sendTouchKey} />
+      )}
     </div>
   )
 }

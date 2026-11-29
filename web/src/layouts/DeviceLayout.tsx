@@ -9,7 +9,7 @@ import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/ui/dropdown-menu'
 import { Check, ChevronsUpDown, Loader2, Play, ShieldAlert, Stethoscope } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom'
 
 function DeviceWorkspaceHeader() {
@@ -20,10 +20,17 @@ function DeviceWorkspaceHeader() {
   const device = devices.find((d) => d.id === deviceId)
   const { run, busy } = useDeviceActions(device, () => navigate('/devices'))
   const [diagnoseOpen, setDiagnoseOpen] = useState(false)
+  const tabsRef = useRef<HTMLElement>(null)
+  const activeTab = deviceTabFromPath(location.pathname)
+
+  // On a narrow screen the tab row scrolls; keep the current tab in view after a jump from elsewhere.
+  useEffect(() => {
+    tabsRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeTab, deviceId])
 
   if (!device) return null
 
-  const currentTab = deviceTabFromPath(location.pathname)
+  const currentTab = activeTab
   const online = device.status === 'online'
   const stopped = device.deployment?.status === 'stopped'
   const statusKey = online ? 'online' : stopped ? 'stopped' : 'offline'
@@ -87,7 +94,7 @@ function DeviceWorkspaceHeader() {
             <span className="hidden lg:inline text-xs text-muted-foreground truncate">
               {[
                 device.platform || undefined,
-                device.stats?.uptime ? `up ${formatUptime(device.stats.uptime)}` : undefined,
+                online && device.stats?.uptime ? `up ${formatUptime(device.stats.uptime)}` : undefined,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -121,10 +128,11 @@ function DeviceWorkspaceHeader() {
           )}
         </div>
 
-        {/* Equal-width Workspace Tab Bar */}
+        {/* One row of tabs; scrolls sideways on narrow screens instead of wrapping or truncating */}
         <nav
+          ref={tabsRef}
           aria-label="Device sections"
-          className="grid grid-cols-5 w-full sm:inline-grid sm:w-auto sm:min-w-[32rem] -mb-px"
+          className="-mb-px flex overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {deviceNavItems.map((tab) => (
             <NavLink
@@ -133,7 +141,7 @@ function DeviceWorkspaceHeader() {
               end={tab.id === 'overview'}
               className={({ isActive }) =>
                 cn(
-                  'inline-flex items-center justify-center gap-1.5 border-b-2 px-2 py-2 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors',
+                  'inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium whitespace-nowrap transition-colors',
                   isActive
                     ? 'border-primary text-foreground'
                     : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border'
@@ -141,7 +149,7 @@ function DeviceWorkspaceHeader() {
               }
             >
               <tab.icon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{tab.name}</span>
+              {tab.name}
             </NavLink>
           ))}
         </nav>

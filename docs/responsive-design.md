@@ -60,3 +60,25 @@ desktop here.
 
 Check layouts in browser DevTools at `375px` (small phone), `430px` (large
 phone), `768px` (tablet), `1024px` (small laptop), and `1440px` (desktop).
+
+## Phone rules that are easy to break
+
+- **Full height uses `h-dvh`, not `h-screen`.** On phone browsers `100vh`
+  includes the area behind the address bar, which hides the bottom of the app.
+  The viewport meta also sets `interactive-widget=resizes-content` so the
+  layout shrinks when the on-screen keyboard opens (Android Chrome; iOS Safari
+  ignores it).
+- **Form fields are 16px on phones.** A global rule in `index.css` forces
+  `input`, `textarea` and `select` to 16px below `md`, because iOS Safari
+  zooms the page when a focused field's text is smaller.
+- **Rows of tabs scroll sideways.** The device tab bar is one row with
+  `overflow-x-auto` and keeps the current tab in view; do not truncate labels
+  or wrap to a second row.
+- **Cards stack their actions under the text.** Script and job rows use
+  `flex-col` by default and switch to a row at `sm:`, so buttons never squeeze
+  the command text.
+- **Tap targets are larger on phones.** Small marks that are also buttons
+  (check-matrix blocks, copy icons, tab close buttons) grow below `sm:`/`md:`.
+- **Touch-only controls use `[@media(pointer:coarse)]`.** The terminal key
+  row is shown by pointer type, not by width, so a tablet gets it and a narrow
+  desktop window does not.

@@ -17,16 +17,14 @@ export function AppLayout() {
       ? connected
         ? info?.name || 'Live'
         : 'Reconnecting…'
-      : mode === 'standalone'
-        ? 'Standalone'
-        : error
-          ? 'Master unreachable'
-          : 'Connecting…'
+      : error
+        ? 'Master unreachable'
+        : 'Connecting…'
 
   return (
     <TooltipProvider delayDuration={0}>
       <NavigationProgress />
-      <div className="h-screen flex flex-col md:flex-row bg-background">
+      <div className="h-dvh flex flex-col md:flex-row bg-background">
         {/* Mobile Header */}
         <header className="md:hidden flex items-center justify-between px-4 py-3 border-b bg-background shrink-0">
           <div className="flex items-center gap-2.5">
