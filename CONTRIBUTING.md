@@ -4,7 +4,7 @@ This guide will help you get started with developing Gloski.
 
 ## Prerequisites
 
-- **Go 1.24+** - for the server and agent
+- **Go 1.26+** - for the server and agent
 - **Bun** - for the frontend
 - **Git** - for version control
 
@@ -146,7 +146,8 @@ branches, pull requests or force-pushes. Do not push unless the owner asks.
 1. Make the change on `main`.
 2. Run the backend and frontend checks below.
 3. Commit with a clear message. The `pre-commit` hook runs
-   `scripts/review-checks.sh` and then the read-only `reviewer` subagent; it
+   `scripts/review-checks.sh` and then the read-only `reviewer` agent of the
+   installed harness (OpenCode or Claude Code); it
    fails the commit on a check failure or a `VERDICT: BLOCK`. Enable it once
    per clone with `scripts/install-git-hooks.sh` (or `make install-hooks`). For
    an emergency, `GLOSKI_SKIP_REVIEW=1 git commit ...` bypasses it; say why
@@ -154,10 +155,29 @@ branches, pull requests or force-pushes. Do not push unless the owner asks.
 4. Keep `main` buildable after every commit. Split unrelated work into
    separate commits.
 
-You can also run `/review` in OpenCode at any time, or
-`scripts/review-checks.sh` on its own. The reviewer's checklist lives in
-`.opencode/agents/reviewer.md`. When the same kind of mistake shows up twice,
-add a rule there so the next review catches it.
+You can also run the `review-changes` skill at any time (`/review` in OpenCode,
+`/review-changes` in Claude Code), or `scripts/review-checks.sh` on its own.
+The reviewer's checklist lives in `.agents/skills/review-changes/checklist.md`.
+When the same kind of mistake shows up twice, add a rule there so the next
+review catches it.
+
+### Working with coding agents
+
+`AGENTS.md` is the shared memory every agent reads first (`CLAUDE.md` only
+imports it). The procedures for recurring work — verifying, live testing,
+reviewing, committing, tracing a request, changing the protocol, an endpoint,
+the schema or the UI — are skills in `.agents/skills/`. They are written once
+and shared by every harness; see `.agents/skills/README.md`. Each skill runs
+plain scripts from `scripts/`, so the same steps work by hand:
+
+```bash
+scripts/review-checks.sh        # all mechanical checks, read-only
+scripts/live.sh up              # scratch master + local agent on port 18080
+scripts/live.sh agent second    # one more agent
+scripts/live.sh sshd            # test SSH server to deploy to
+scripts/ui.sh /devices          # open a page in headless Chromium: screenshot, text, errors
+scripts/live.sh down            # stop and remove everything
+```
 
 ### When another agent shares the clone
 

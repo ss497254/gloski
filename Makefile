@@ -1,4 +1,4 @@
-.PHONY: proto dev-server dev-web dev-agent build-server build-agent build-agents build-web build clean install install-agent test lint format format-check help
+.PHONY: ui-check proto dev-server dev-web dev-agent build-server build-agent build-agents build-web build clean install install-agent test lint format format-check help
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 BUILD_TIME ?= $(shell date -u '+%Y-%m-%d_%H:%M:%S')
@@ -80,6 +80,9 @@ proto: ## Regenerate gRPC code from agent.proto
 # Testing
 test: ## Run tests
 	cd server && go test -v ./...
+
+ui-check: ## Walk every dashboard page at desktop and phone size against a scratch master (run `make build` first)
+	./scripts/ui-check.sh
 
 test-coverage: ## Run tests with coverage
 	cd server && go test -coverprofile=coverage.out ./...

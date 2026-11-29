@@ -37,8 +37,9 @@ config.json
 # Logs
 *.log
 logs/
-# Keep the reusable OpenCode reviewer and its command in the repo; the rest of
-# .opencode (node_modules, plans, local package files) stays local.
+# Keep the thin OpenCode reviewer and commands in the repo (they point at the
+# shared skills in .agents/skills/); the rest of .opencode (node_modules,
+# plans, local package files) stays local.
 .opencode/*
 !.opencode/agents/
 !.opencode/commands/
@@ -48,3 +49,6 @@ server/internal/agentdist/builds/gloski-agent-*
 
 # Local work-in-progress plans and reference notes
 docs/wip/
+
+# Screenshots from scripts/ui-check.sh
+web/.ui-check/
