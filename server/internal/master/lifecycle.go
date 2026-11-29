@@ -78,12 +78,10 @@ func (l *lifecycle) tick(now time.Time) {
 		if deployment.Status == fleet.DeployStopped {
 			continue // stopped on purpose; leave it alone
 		}
-		if deployment.DeviceID == "" {
-			// Never connected: a first install that failed. The person who
-			// asked for it sees the error and decides; do not retry forever.
-			continue
-		}
-
+		// A first install whose agent never enrolled has an empty DeviceID.
+		// It goes through the same grace/backoff path as any other offline
+		// device: one general repair, not a permanent "failed" state that
+		// needs a person to click again.
 		connected := deployment.DeviceID != "" && t.agentService.Connected(deployment.DeviceID)
 
 		l.mu.Lock()

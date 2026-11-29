@@ -62,7 +62,7 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
   const [busyKey, setBusyKey] = useState('')
 
   const refresh = useCallback(
-    async (showSpinner = false) => {
+    async (showSpinner = false, throwOnError = false) => {
       if (!enabled) return
       if (showSpinner) setLoading(true)
       try {
@@ -70,6 +70,7 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
         setError('')
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load')
+        if (throwOnError) throw err
       } finally {
         setLoading(false)
       }
@@ -85,7 +86,9 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
     setBusyKey(key)
     try {
       await action()
-      await refresh()
+      // A failed follow-up load is not "Done": the page shows the old list
+      // and an error card, so the success toast must not fire.
+      await refresh(false, true)
       toast.success('Done')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Action failed')

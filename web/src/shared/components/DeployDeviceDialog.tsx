@@ -1,4 +1,5 @@
 import { deployDevice, getDeployment, listTailnetPeers } from '@/shared/tower/client'
+import { useTowerOptional } from '@/shared/tower/TowerContext'
 import type { Deployment, TailnetNode } from '@/shared/tower/types'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
@@ -14,7 +15,9 @@ import { toast } from 'sonner'
 const DEFAULT_SSH_PORT = '22'
 const POLL_INITIAL_DELAY_MS = 700
 const POLL_INTERVAL_MS = 1000
-const POLL_MAX_ATTEMPTS = 150
+// One minute of grace on top of the master's deploy timeout: a slow install
+// must not be reported as failed while the master is still working on it.
+const POLL_GRACE_SEC = 60
 
 interface DeployDeviceDialogProps {
   open: boolean
@@ -53,6 +56,7 @@ function statusLabel(status: Deployment['status']): string {
 }
 
 export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDeviceDialogProps) {
+  const tower = useTowerOptional()
   const [peers, setPeers] = useState<TailnetNode[]>([])
   const [peersAvailable, setPeersAvailable] = useState(false)
   const [peersError, setPeersError] = useState<string | null>(null)
@@ -74,10 +78,12 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
   const userRef = useRef(form.user)
   const onDeployedRef = useRef(onDeployed)
   const onOpenChangeRef = useRef(onOpenChange)
+  const deployTimeoutRef = useRef(tower?.info?.deploy_timeout ?? 120)
   useEffect(() => {
     userRef.current = form.user
     onDeployedRef.current = onDeployed
     onOpenChangeRef.current = onOpenChange
+    if (tower?.info?.deploy_timeout) deployTimeoutRef.current = tower.info.deploy_timeout
   })
 
   useEffect(() => {
@@ -127,6 +133,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let attempts = 0
+    const maxAttempts = Math.ceil((deployTimeoutRef.current + POLL_GRACE_SEC) * 1000 / POLL_INTERVAL_MS)
 
     const poll = async () => {
       try {
@@ -146,7 +153,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
           return
         }
         attempts += 1
-        if (attempts > POLL_MAX_ATTEMPTS) {
+        if (attempts > maxAttempts) {
           setError('Deployment timed out waiting for the agent. Check the master logs.')
           setStatus('failed')
           return
@@ -156,7 +163,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
         if (cancelled) return
         // A single failed poll is not a failed deployment; keep following it.
         attempts += 1
-        if (attempts > POLL_MAX_ATTEMPTS) {
+        if (attempts > maxAttempts) {
           setError(err instanceof Error ? err.message : 'Failed to read deployment status')
           setStatus('failed')
           return

@@ -110,7 +110,8 @@ export function ScriptsPage() {
     label: string,
     busyId: string,
     params?: Record<string, string>
-  ) => {
+  ): Promise<boolean> => {
+    let started = false
     await runAction(busyId, async () => {
       const results = await runScript(targetScript.id, { device_ids: targetIds, params })
       if (targetIds.length === 1) {
@@ -127,10 +128,12 @@ export function ScriptsPage() {
           toast.error(first.error || `Failed to run on ${label}`)
           return
         }
+        started = true
         toast.success(`Triggered on ${label}`)
         return
       }
       const runningCount = results.filter((r) => r.status === 'running').length
+      started = runningCount > 0
       const failed = results.filter((r) => r.status !== 'running')
       if (failed.length > 0) {
         const details = failed
@@ -143,6 +146,7 @@ export function ScriptsPage() {
         toast.success(`Running on ${results.length} device(s)`)
       }
     })
+    return started
   }
 
   return (
@@ -513,8 +517,8 @@ export function ScriptsPage() {
         targetLabel={runModal.targetLabel}
         onConfirm={async (params) => {
           const targetScript = runModal.script
-          if (!targetScript) return
-          await executeScriptRun(targetScript, runModal.deviceIds, runModal.targetLabel, runModal.busyId, params)
+          if (!targetScript) return false
+          return executeScriptRun(targetScript, runModal.deviceIds, runModal.targetLabel, runModal.busyId, params)
         }}
       />
     </PageLayout>

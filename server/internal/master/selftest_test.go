@@ -61,8 +61,8 @@ func TestSelfTestEndpoint(t *testing.T) {
 			t.Fatalf("missing self-test line %q (%+v)", key, keys)
 		}
 	}
-	if keys["backups"].Status != diagSkipped || keys["log"].Status != diagSkipped {
-		t.Fatalf("not-yet-applicable checks must be skipped: %+v", keys)
+	if keys["backups"].Status != diagSkipped || keys["log"].Status != diagOK {
+		t.Fatalf("fresh-master checks are wrong: backups=%s log=%s", keys["backups"].Status, keys["log"].Status)
 	}
 	if keys["database"].Status != diagOK || keys["data-dir"].Status != diagOK || keys["join-token"].Status != diagOK {
 		t.Fatalf("a fresh master should pass its basic checks: %+v", keys)

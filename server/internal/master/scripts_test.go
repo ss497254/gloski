@@ -330,6 +330,80 @@ func TestDisabledServiceAndRestartingState(t *testing.T) {
 	}
 }
 
+func TestReconcilerMissingJobDoesNotLaunchDuplicateService(t *testing.T) {
+	tower := newRoutesTower(t)
+	dev := seedOfflineDevice(t, tower, "missing-job", "offline")
+
+	sc, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:          "web",
+		Kind:          scripts.KindService,
+		Command:       "sleep 10",
+		Enabled:       true,
+		RestartPolicy: scripts.RestartAlways,
+		DeviceIDs:     []string{dev.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A live stream is needed: the reconciler leaves disconnected devices alone.
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithCancel(context.Background())
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-missing-job",
+		Payload: &agentv1.AgentMessage_Register{Register: &agentv1.RegisterRequest{
+			JoinToken: tower.JoinToken(),
+			Name:      "missing-job",
+			Hostname:  "missing-job",
+			Platform:  "linux/amd64",
+			Version:   "test",
+			Protocol:  agentv1.ProtocolVersion,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 10", "", sc.ID, "service", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.scriptStore.UpdateTargetRuntime(sc.ID, dev.ID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &job.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.scriptStore.SetTargetDesiredState(sc.ID, dev.ID, scripts.DesiredRunning, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.agentService.Jobs().Delete(job.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	target := scripts.Target{ScriptID: sc.ID, DeviceID: dev.ID, DesiredState: scripts.DesiredRunning, Status: scripts.TargetRunning, CurrentJobID: job.ID}
+	tower.reconciler.reconcileTarget(time.Now().UTC(), *sc, target)
+
+	after, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != scripts.TargetRunning || after.CurrentJobID != job.ID {
+		t.Fatalf("missing job caused a second service: %+v", after)
+	}
+}
+
 func TestReconcilerRestartingWaitsForOldJob(t *testing.T) {
 	tower := newRoutesTower(t)
 	dev := seedOfflineDevice(t, tower, "restart-box", "offline")

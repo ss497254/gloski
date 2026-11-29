@@ -317,10 +317,10 @@ export function useJobRunner() {
     if (next !== 'once') setShowOptions(true)
   }
 
-  const confirmPendingRun = async (params: Record<string, string>) => {
-    if (!pendingRun) return
+  const confirmPendingRun = async (params: Record<string, string>): Promise<boolean> => {
+    if (!pendingRun) return false
     try {
-      await executeSavedTaskRun(pendingRun.script, {
+      return await executeSavedTaskRun(pendingRun.script, {
         params,
         commandOverride: pendingRun.commandOverride,
         cwdOverride: pendingRun.cwdOverride,
@@ -328,6 +328,7 @@ export function useJobRunner() {
       })
     } catch (err) {
       toast.error(errorText(err, 'Failed to run script'))
+      return false
     }
   }
 

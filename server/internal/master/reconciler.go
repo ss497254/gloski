@@ -148,37 +148,43 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 
 	if target.CurrentJobID != "" {
 		job, err := r.agentService.GetJob(target.CurrentJobID)
-		if err == nil {
-			if job.Status == jobs.JobPending || job.Status == jobs.JobRunning {
-				// If a restart is in progress, keep waiting for the old job to
-				// exit instead of flipping status back to running or starting a
-				// duplicate process.
-				if target.Status == scripts.TargetRestarting {
-					r.cancelJobOnce(context.Background(), target.DeviceID, job.ID, "service restarted")
-					return
-				}
-				if target.Status != scripts.TargetRunning {
-					var nilTime *time.Time
-					_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
-						Status:        scripts.TargetRunning,
-						NextRestartAt: &nilTime,
-					})
-				}
-				return
-			}
-
-			// Old job finished while waiting for a restart -> launch replacement now.
+		if err != nil {
+			// The target still points at a job we can no longer see. The
+			// process may be alive (its row was deleted by hand), so starting
+			// a replacement would run the service twice. Leave it alone and
+			// say why in the log; an explicit restart is the repair.
+			logger.Warn("reconciler: service %s on %s points at missing job %s: %v", sc.ID, target.DeviceID, target.CurrentJobID, err)
+			return
+		}
+		if job.Status == jobs.JobPending || job.Status == jobs.JobRunning {
+			// If a restart is in progress, keep waiting for the old job to
+			// exit instead of flipping status back to running or starting a
+			// duplicate process.
 			if target.Status == scripts.TargetRestarting {
-				r.launchService(now, sc, target)
+				r.cancelJobOnce(context.Background(), target.DeviceID, job.ID, "service restarted")
 				return
 			}
+			if target.Status != scripts.TargetRunning {
+				var nilTime *time.Time
+				_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+					Status:        scripts.TargetRunning,
+					NextRestartAt: &nilTime,
+				})
+			}
+			return
+		}
 
-			// The running job just ended; decide whether to stop, back off, or
-			// mark crash-loop before launching any replacement.
-			if target.Status == scripts.TargetRunning {
-				r.handleEndedServiceJob(now, sc, target, job)
-				return
-			}
+		// Old job finished while waiting for a restart -> launch replacement now.
+		if target.Status == scripts.TargetRestarting {
+			r.launchService(now, sc, target)
+			return
+		}
+
+		// The running job just ended; decide whether to stop, back off, or
+		// mark crash-loop before launching any replacement.
+		if target.Status == scripts.TargetRunning {
+			r.handleEndedServiceJob(now, sc, target, job)
+			return
 		}
 	}
 

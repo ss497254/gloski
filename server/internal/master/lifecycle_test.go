@@ -1,9 +1,69 @@
 package master
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/ss497254/gloski/internal/config"
+	"github.com/ss497254/gloski/internal/fleet"
 )
+
+func TestInstallReleasesBusyAfterPanic(t *testing.T) {
+	state := &deviceState{busy: true}
+	l := &lifecycle{
+		tower:  &Tower{ctx: context.Background(), cfg: &config.Config{}},
+		states: map[string]*deviceState{"d1": state},
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected the install to panic")
+			}
+		}()
+		// No tailnet client makes deploymentTarget panic. The lifecycle's
+		// defer must still release the device for a later repair attempt.
+		_, _ = l.install(&fleet.Deployment{ID: "d1"}, false, false)
+	}()
+	if state.busy {
+		t.Fatal("busy flag stayed set after a recovered panic")
+	}
+	if state.nextTry.IsZero() {
+		t.Fatal("no backoff was set after a recovered panic")
+	}
+}
+
+func TestLifecycleRetriesFirstInstallThatNeverEnrolled(t *testing.T) {
+	tower := newRoutesTower(t)
+	dep := fleet.Deployment{
+		ID:      "no-enroll",
+		Name:    "no-enroll",
+		Host:    "127.0.0.1",
+		User:    "root",
+		SSHPort: 1, // nothing listens here; the install fails quickly
+		Status:  fleet.DeployFailed,
+	}
+	if err := tower.fleetSvc.CreateDeployment(&dep); err != nil {
+		t.Fatal(err)
+	}
+	l := newLifecycle(tower)
+	start := time.Now().UTC()
+	l.tick(start)                         // grace period begins
+	l.tick(start.Add(2 * lifecycleGrace)) // now eligible for a repair
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		l.mu.Lock()
+		state := l.states[dep.ID]
+		attempted := state != nil && state.failures > 0
+		l.mu.Unlock()
+		if attempted {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("a first install with no device ID was never retried")
+}
 
 func TestLifecycleDecide(t *testing.T) {
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)

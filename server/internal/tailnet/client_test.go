@@ -7,6 +7,20 @@ import (
 	"testing"
 )
 
+func TestAvailableRequiresSocketOrDirectURL(t *testing.T) {
+	// Socket mode always sets baseURL whether or not a socket was found.
+	// That baseURL must not be mistaken for an available tailscaled API.
+	if (&Client{baseURL: "http://" + apiHost}).Available() {
+		t.Fatal("a socket-mode client with no socket reported as available")
+	}
+	if !New("/run/tailscale/tailscaled.sock").Available() {
+		t.Fatal("a configured socket was not reported as available")
+	}
+	if !New("http://127.0.0.1:1").Available() {
+		t.Fatal("a direct API URL was not reported as available")
+	}
+}
+
 func TestStatusParsesPeersAndSelf(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/localapi/v0/status" {

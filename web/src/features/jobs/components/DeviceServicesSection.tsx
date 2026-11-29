@@ -239,12 +239,14 @@ export function DeviceServicesSection() {
         deviceIds={[deviceId]}
         targetLabel="this device"
         onConfirm={async (params) => {
-          if (!runModalScript) return
+          if (!runModalScript) return false
           const target = runModalScript
+          let started = false
           await act(`${target.id}-run`, async () => {
             const results = await runScript(target.id, { device_ids: [deviceId], params })
-            reportRunResult(results, target.name, { onStarted: selectJob })
+            started = reportRunResult(results, target.name, { onStarted: selectJob })
           })
+          return started
         }}
       />
     </Card>

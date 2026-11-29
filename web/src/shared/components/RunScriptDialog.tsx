@@ -14,7 +14,8 @@ interface RunScriptDialogProps {
   deviceIds: string[]
   targetLabel: string
   commandOverride?: string
-  onConfirm: (params: Record<string, string>) => Promise<void>
+  /** Returns whether the run was accepted; the dialog stays open on false so parameters can be corrected. */
+  onConfirm: (params: Record<string, string>) => Promise<boolean>
 }
 
 export function RunScriptDialog({
@@ -49,8 +50,7 @@ export function RunScriptDialog({
     if (missingRequired) return
     setRunning(true)
     try {
-      await onConfirm(values)
-      onOpenChange(false)
+      if (await onConfirm(values)) onOpenChange(false)
     } finally {
       setRunning(false)
     }

@@ -25,6 +25,7 @@ type dashboardHandlers struct {
 	db           *database.Database
 	dist         *agentdist.Dist
 	maintenance  func() (time.Time, error)
+	logReady     func() bool
 	ctx          context.Context
 
 	samplesMu      sync.Mutex

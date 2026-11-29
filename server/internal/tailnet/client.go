@@ -42,7 +42,11 @@ type Status struct {
 type Client struct {
 	socket  string
 	baseURL string
-	http    *http.Client
+	// direct is true only when an API base URL was configured explicitly.
+	// baseURL is always set for socket mode, so it cannot be used as proof
+	// that tailscaled is reachable.
+	direct bool
+	http   *http.Client
 }
 
 // New creates a client. An empty socket triggers discovery. A socket value
@@ -55,6 +59,7 @@ func New(socket string) *Client {
 	client := &Client{socket: socket, baseURL: "http://" + apiHost}
 	if strings.Contains(socket, "://") {
 		client.baseURL = strings.TrimRight(socket, "/")
+		client.direct = true
 		client.socket = ""
 		client.http = &http.Client{Timeout: 5 * time.Second}
 		return client
@@ -96,9 +101,11 @@ func DiscoverSocket() string {
 	return ""
 }
 
-// Available reports whether a socket or direct API URL is configured.
+// Available reports whether a socket or direct API URL is configured. In
+// socket mode an unset socket means tailscaled is not running here; the base
+// URL points at the local socket host and only describes how to dial it.
 func (c *Client) Available() bool {
-	return c != nil && (c.socket != "" || c.baseURL != "")
+	return c != nil && (c.socket != "" || c.direct)
 }
 
 // Socket returns the configured socket path, if any.
