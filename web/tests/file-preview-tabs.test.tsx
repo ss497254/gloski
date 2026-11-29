@@ -79,6 +79,51 @@ test('open as text reads an unknown file with the force flag', async () => {
   expect(latest?.forceText).toBe(true)
 })
 
+test('discardTab drops a dirty tab without prompting, while closeTab asks first', async () => {
+  const read = mock((path: string) => Promise.resolve({ data: { content: 'alpha', path }, error: null }))
+  const device = {
+    id: 'dev-1',
+    getClient: () => ({ files: { read, write: mock() } }),
+  } as unknown as DeviceClient
+  const file = entry('dirty.txt')
+  const originalConfirm = window.confirm
+
+  try {
+    await render(device)
+    await act(async () => {
+      await latest?.handleEntrySelect(file)
+    })
+    await act(async () => {
+      latest?.startEdit()
+    })
+    await act(async () => {
+      latest?.setEditedContent('changed')
+    })
+    expect(latest?.hasUnsavedChanges).toBe(true)
+
+    let prompted = false
+    window.confirm = () => {
+      prompted = true
+      return false
+    }
+    await act(async () => {
+      latest?.closeTab(file.path)
+    })
+    expect(prompted).toBe(true)
+    expect(latest?.tabs.length).toBe(1)
+
+    prompted = false
+    await act(async () => {
+      latest?.discardTab(file.path)
+    })
+    expect(prompted).toBe(false)
+    expect(latest?.tabs).toEqual([])
+    expect(latest?.selectedFile).toBeNull()
+  } finally {
+    window.confirm = originalConfirm
+  }
+})
+
 test('each tab keeps its own content when switching', async () => {
   const read = mock((path: string) =>
     Promise.resolve({ data: { content: path.endsWith('a.txt') ? 'alpha' : 'beta', path }, error: null })
