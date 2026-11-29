@@ -330,10 +330,10 @@ export function TerminalPage() {
       }
       destroyTerminalInstance(tabId)
       terminalRefs.current.delete(tabId)
-      setTabs((prev) => {
-        tabsRef.current = prev.filter((item) => item.id !== tabId)
-        return tabsRef.current
-      })
+      const remaining = tabsRef.current.filter((item) => item.id !== tabId)
+      tabsRef.current = remaining
+      setTabs(remaining)
+      setActiveTab((current) => (current === tabId ? (remaining[0]?.id ?? '') : current))
     },
     [tabs, device, destroyTerminalInstance]
   )
