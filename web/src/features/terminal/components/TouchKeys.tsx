@@ -34,6 +34,7 @@ export function TouchKeys({ ctrlArmed, onToggleCtrl, onSend }: TouchKeysProps) {
   // Keep focus on the terminal (so the on-screen keyboard stays open), but send
   // the key from pointerdown because preventing its default can suppress click.
   const sendOnPointerDown = (event: React.PointerEvent, action: () => void) => {
+    if (!event.isPrimary || event.button !== 0) return
     event.preventDefault()
     action()
   }
