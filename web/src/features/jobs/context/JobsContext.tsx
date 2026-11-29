@@ -171,8 +171,7 @@ export function JobsProvider({ children }: JobsProviderProps) {
   }, [])
 
   // Fetch initial job list on device change / WS reconnect, then keep it synced
-  // solely via the global WebSocket `jobs:<deviceId>` topic (standalone mode
-  // was removed; TowerProvider always supplies subscribeTopic at runtime).
+  // solely via the global WebSocket `jobs:<deviceId>` topic.
   useEffect(() => {
     void refresh()
     if (!deviceId || !subscribeTopic) return

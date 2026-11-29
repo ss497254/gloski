@@ -18,6 +18,7 @@ import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useJobs } from '../context'
+import { isTargetActive, needsRunDialog, reportRunResult } from '../lib/script-run'
 
 function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'destructive' | 'secondary' {
   switch (status) {
@@ -62,21 +63,21 @@ export function DeviceServicesSection() {
 
   return (
     <Card>
-      <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0 px-4 pb-3 sm:px-6">
         <CardTitle className="text-sm flex items-center gap-2">
           <ScrollText className="h-4 w-4 text-muted-foreground" />
-          Assigned Services & Scheduled Scripts
+          Scripts on this device
         </CardTitle>
         <Button asChild variant="ghost" size="sm">
           <Link to="/scripts">Fleet scripts</Link>
         </Button>
       </CardHeader>
-      <CardContent className="space-y-2">
+      <CardContent className="space-y-2 px-4 sm:px-6">
         {scripts.map((script) => {
           const target = script.targets[0]
           if (!target) return null
           const isService = script.kind === 'service'
-          const running = target.status === 'running' || target.status === 'restarting' || target.status === 'backoff'
+          const running = isTargetActive(target)
           const busy = busyKey?.startsWith(script.id) ?? false
           const hasOverride = Boolean(target.command_override || target.cwd_override)
           const effectiveCommand = target.command_override || script.command
@@ -84,9 +85,9 @@ export function DeviceServicesSection() {
           return (
             <div
               key={script.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2.5 text-sm"
+              className="flex flex-col gap-2 rounded-md border px-3 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
             >
-              <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="min-w-0 space-y-0.5 sm:flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium truncate">{script.name}</span>
                   <Badge variant={targetBadgeVariant(target.status)} className="text-[10px]">
@@ -115,7 +116,7 @@ export function DeviceServicesSection() {
                 )}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-end gap-1">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -205,27 +206,13 @@ export function DeviceServicesSection() {
                     size="sm"
                     disabled={busy}
                     onClick={() => {
-                      if (script.confirm_before_run || (script.params?.length ?? 0) > 0) {
+                      if (needsRunDialog(script)) {
                         setRunModalScript(script)
                         return
                       }
                       void act(`${script.id}-run`, async () => {
                         const results = await runScript(script.id, [deviceId])
-                        const first = results[0]
-                        if (!first) {
-                          toast.error(`Failed to run ${script.name}`)
-                          return
-                        }
-                        if (first.status === 'skipped') {
-                          toast.warning(first.error || `Skipped ${script.name}`)
-                          return
-                        }
-                        if (first.status !== 'running') {
-                          toast.error(first.error || `Failed to run ${script.name}`)
-                          return
-                        }
-                        if (first.job_id) selectJob(first.job_id)
-                        toast.success(`Triggered ${script.name}`)
+                        reportRunResult(results, script.name, { onStarted: selectJob })
                       })
                     }}
                   >
@@ -256,21 +243,7 @@ export function DeviceServicesSection() {
           const target = runModalScript
           await act(`${target.id}-run`, async () => {
             const results = await runScript(target.id, { device_ids: [deviceId], params })
-            const first = results[0]
-            if (!first) {
-              toast.error(`Failed to run ${target.name}`)
-              return
-            }
-            if (first.status === 'skipped') {
-              toast.warning(first.error || `Skipped ${target.name}`)
-              return
-            }
-            if (first.status !== 'running') {
-              toast.error(first.error || `Failed to run ${target.name}`)
-              return
-            }
-            if (first.job_id) selectJob(first.job_id)
-            toast.success(`Triggered ${target.name}`)
+            reportRunResult(results, target.name, { onStarted: selectJob })
           })
         }}
       />

@@ -1,4 +1,5 @@
 import { useDevice } from '@/shared/context'
+import { useTowerOptional } from '@/shared/tower'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { CircleAlert } from 'lucide-react'
 import { DeviceServicesSection, JobForm, JobList, JobLogs } from '../components'
@@ -7,6 +8,8 @@ import { JobsProvider, useJobs } from '../context'
 function JobsContent() {
   const { deviceId } = useDevice()
   const { error, selectedJob } = useJobs()
+  const fleetDevice = useTowerOptional()?.devices.find((d) => d.id === deviceId)
+  const offline = Boolean(fleetDevice && fleetDevice.status !== 'online')
 
   return (
     <div className="h-full overflow-auto p-4 md:p-6">
@@ -18,7 +21,20 @@ function JobsContent() {
           </Alert>
         )}
 
-        <JobForm key={deviceId} />
+        {offline && (
+          <Alert role="status">
+            <CircleAlert />
+            <AlertDescription>
+              {fleetDevice?.name} is offline, so nothing can be started on it right now. Past jobs and their logs are
+              still available below.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* A disabled fieldset turns off every control in the runner while the device is unreachable. */}
+        <fieldset disabled={offline} className={offline ? 'min-w-0 opacity-60' : 'min-w-0'}>
+          <JobForm key={deviceId} />
+        </fieldset>
         <DeviceServicesSection />
 
         <div className="grid gap-4 lg:grid-cols-12 items-start">

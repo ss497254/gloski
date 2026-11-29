@@ -3,37 +3,43 @@ import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card, CardContent } from '@/ui/card'
 import type { Job } from '@/shared/api'
-import { AlertCircle, CheckCircle, Clock, RotateCcw, Square, Trash2, XCircle } from 'lucide-react'
+import { StatusBadge } from '@/shared/components'
+import { RotateCcw, Square, Trash2 } from 'lucide-react'
 import { useJobs } from '../context'
 
 interface JobItemProps {
   job: Job
 }
 
-function getStatusIcon(status: string) {
-  switch (status) {
-    case 'running':
-      return <Clock className="h-4 w-4 shrink-0 text-info animate-pulse" />
-    case 'finished':
-      return <CheckCircle className="h-4 w-4 shrink-0 text-success" />
-    case 'failed':
-      return <XCircle className="h-4 w-4 shrink-0 text-destructive" />
-    case 'stopped':
-    case 'abandoned':
-      return <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
-    case 'pending':
-      return <Clock className="h-4 w-4 shrink-0 text-muted-foreground" />
-    default:
-      return null
-  }
+const statusLabels: Record<string, string> = {
+  pending: 'Starting',
+  running: 'Running',
+  finished: 'Finished',
+  failed: 'Failed',
+  stopped: 'Stopped',
+  abandoned: 'Lost',
+}
+
+/** How long a job ran, or has been running; empty when it never started. */
+function jobDuration(job: Job): string {
+  if (!job.started_at) return ''
+  const running = job.status === 'running' || job.status === 'pending'
+  const end = !running && job.finished_at ? new Date(job.finished_at).getTime() : Date.now()
+  const seconds = Math.max(0, Math.round((end - new Date(job.started_at).getTime()) / 1000))
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 }
 
 export function JobItem({ job }: JobItemProps) {
   const { selectedJob, selectJob, startJob, stopJob, deleteJob } = useJobs()
   const isRunning = job.status === 'running' || job.status === 'pending'
+  const duration = jobDuration(job)
 
   return (
-    <Card className={`gap-0 py-0 transition-colors ${selectedJob === job.id ? 'ring-2 ring-primary' : ''}`}>
+    <Card
+      className={`gap-0 py-0 transition-colors hover:bg-accent/30 ${selectedJob === job.id ? 'ring-2 ring-primary' : ''}`}
+    >
       <CardContent className="flex items-start gap-2.5 p-3">
         <button
           type="button"
@@ -41,9 +47,9 @@ export function JobItem({ job }: JobItemProps) {
           aria-pressed={selectedJob === job.id}
           onClick={() => selectJob(job.id)}
         >
-          <span className="mt-0.5">{getStatusIcon(job.status)}</span>
-          <span className="min-w-0 flex-1 space-y-1">
+          <span className="min-w-0 flex-1 space-y-1.5">
             <span className="flex flex-wrap items-center gap-1.5">
+              <StatusBadge status={job.status} label={statusLabels[job.status]} className="text-[10px]" />
               {job.run_kind && job.run_kind !== 'adhoc' && (
                 <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                   {job.run_kind}
@@ -63,6 +69,7 @@ export function JobItem({ job }: JobItemProps) {
             <span className="block line-clamp-2 font-mono text-xs text-foreground break-all">{job.command}</span>
             <span className="block text-[11px] text-muted-foreground">
               {job.started_at ? formatRelativeTime(job.started_at) : formatRelativeTime(job.created_at)}
+              {duration ? ` · ${isRunning ? 'running for' : 'took'} ${duration}` : ''}
               {job.pid ? ` · PID ${job.pid}` : ''}
               {job.cwd ? ` · ${job.cwd}` : ''}
             </span>
