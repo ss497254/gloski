@@ -30,7 +30,7 @@ var Arches = []string{"amd64", "arm64", "arm"}
 var safeDir = regexp.MustCompile(`^/[A-Za-z0-9._/-]*[A-Za-z0-9._-]$`)
 
 // ValidDir reports whether dir is an acceptable install directory. It is
-// written into shell scripts and a crontab line, so the set is kept small.
+// interpolated into shell scripts, so the set is kept small.
 func ValidDir(dir string) bool {
 	return safeDir.MatchString(dir) && !strings.Contains(dir, "..") && !strings.Contains(dir, "//")
 }
@@ -143,7 +143,7 @@ func (d *Dist) InstallScript(p InstallParams) string {
 }
 
 // UninstallScript renders the uninstaller. With stopOnly it stops the agent
-// and its self-heal but leaves the files.
+// but leaves the files.
 func UninstallScript(dir string, stopOnly bool) string {
 	if dir == "" {
 		dir = DefaultDir

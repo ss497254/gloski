@@ -92,7 +92,7 @@ describe('GloskiClient resources', () => {
   })
 
   test('system.getProcesses() calls /system/processes with limit', async () => {
-    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: { processes: [{ pid: 1 }] } })))
+    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: [{ pid: 1 }] })))
     const client = setupClient()
 
     const result = await client.system.getProcesses(50)

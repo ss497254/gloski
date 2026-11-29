@@ -5,14 +5,15 @@ Gloski is a master/agent control tower for Linux devices on a Tailnet. One
 including the master itself — runs a stateless `gloski-agent`.
 
 Terms are defined in [glossary.md](glossary.md). The HTTP contract is in
-[http-api.md](http-api.md) and the database in [data-model.md](data-model.md).
+[http-api.md](http-api.md), the database in [data-model.md](data-model.md), and
+code-level details in [implementation-notes.md](implementation-notes.md).
 
 ## Components
 
 | Component | Responsibility |
 |---|---|
 | `gloski` (master) | Serves the SPA and browser API, owns device/job/log/check/metric state, supervises the local agent, deploys and manages remote agents |
-| `gloski-agent` | Executes jobs, serves files and terminal, runs native probes, collects and streams device usage |
+| `gloski-agent` | Executes jobs, serves files and terminals, inspects services and containers, runs native probes, collects and streams device usage, forwards its own logs |
 | Browser | Talks only to the master over HTTP/WebSocket |
 
 ```
@@ -22,92 +23,114 @@ Browser ──HTTP/WS──▶ Master ──gRPC──▶ agent on A (master hos
                        └───────gRPC──▶ agent on C
 ```
 
-## Communication
+## Communication design
 
-The master and agents use a single bidirectional gRPC stream.
+The master and agents use one bidirectional gRPC stream per device. The local
+agent connects over a Unix socket, remote agents over h2c on the Tailnet.
 
-- Local agent: gRPC over a Unix socket (`<data_dir>/agent.sock`).
-- Remote agents: gRPC h2c over Tailnet, port `9090` by default.
+- **One stream for control.** Registration, heartbeats, job output, small file
+  operations, terminal I/O, probe requests, host-tool requests, policy updates
+  and agent logs all travel on it. Sends are serialized, and each command
+  carries a request ID so replies and chunks can be matched to it.
+- **A second lane for bulk bytes.** File contents never travel on the stream.
+  The master announces a one-time transfer ID on the stream and the agent makes
+  one plain HTTP request to the agent port to fetch an upload or post a
+  download. A stalled or large transfer therefore cannot delay a terminal or a
+  job.
+- **Trace propagation.** A browser request's trace ID is stamped on the agent
+  commands it causes and on the resulting log lines, so one click can be
+  reconstructed end to end from the log view.
+- **Compatibility gate.** The master and agent check compatibility at
+  registration. An incompatible agent is refused, exits, and is replaced by the
+  master with its own build.
 
-Agents send registration, heartbeats/stats, job output, file/process results
-and native check results. The master sends jobs, file operations, transfers,
-terminal I/O, probe requests and shutdown. The browser never speaks gRPC; the
-master translates its HTTP/WS calls into agent commands.
-
-File contents do not travel on the stream. For a download or upload the master
-issues a one-time transfer ID on the stream, and the agent makes one plain HTTP
-request to `/agent/transfer/{id}` on the same agent port, posting a download or
-fetching an upload. Listing, stat, rename, delete and bounded editor text reads
-stay on gRPC.
+The browser never speaks gRPC; the master translates each HTTP/WS call into the
+matching agent command and injects the device credential.
 
 ## State ownership
 
-All durable state lives in the master's SQLite database:
+All durable state lives in the master's SQLite database: devices and
+deployments, jobs and their byte-indexed logs, scripts and managed services,
+check results, metric samples, device actions, settings and a separate log
+store.
 
-- devices and deployment records
-- jobs and their streamed logs
-- check results and metric history samples
-- device action history
-
-Agents keep nothing on disk. Credentials and running jobs live only in memory.
-After a restart an agent re-registers with the master and receives a fresh
-device token. Jobs survive a dropped stream or a master restart: the agent
-keeps running them, buffers their output, and replays it on reconnect.
+Agents keep no durable fleet state. Credentials, running jobs, terminal
+sessions and buffered output live only in memory. Detached managed services are
+the one on-device exception: they keep a small metadata file and their own
+output log under a temporary directory so they can survive an agent restart.
+After a restart an agent re-registers and receives a fresh device token. Jobs and terminal sessions are
+owned by the agent process rather than by the connection: jobs keep running and
+replay output after a stream drop, while a terminal session ends only when it
+is closed explicitly or its shell exits.
 
 ## Device lifecycle
 
-- **Master device:** the master starts `gloski-agent` as a supervised child
-  process. It checks the gRPC session every 5 seconds; if no session exists for
-  20 seconds, it kills the process and starts a new one.
-- **Remote devices:** the master owns the agent's lifecycle. It installs the
-  agent over SSH and then watches every deployed device; when an agent is
-  disconnected for 45 seconds, or runs a different build, the master runs the
-  install script again. Agents do not restart or update themselves. See
-  [Control Tower](tower.md).
+- **Master device:** the master runs its own agent as a supervised child
+  process and replaces it if the session stays unhealthy.
+- **Remote devices:** the master owns the agent's lifecycle. It installs agents
+  over SSH, then watches every deployment and reruns the same repeatable
+  install script when an agent is disconnected beyond a grace period or runs a
+  different build. Agents never restart, update or install themselves, and
+  stopped deployments are left alone.
+
+The single repair action covers a crash, reboot, wiped install directory, old
+build and refused incompatible agent. Failures back off and reasons are shown
+on the device in plain language. See [Control Tower](tower.md).
 
 ## Data flows
 
-**Stats** — agent collector → heartbeat on gRPC stream → master DB (10-second
-metric sampling, 1-hour rolling window) → dashboard and `/api/fleet/ws`.
+**Stats** — the agent reads host statistics once per heartbeat and sends them
+on the stream. The master keeps the latest values in memory for live views,
+saves them periodically to the device row, writes bounded metric samples, and
+broadcasts live values to subscribers.
 
-**Jobs** — browser `POST /api/devices/{id}/api/jobs` → master stores job →
-gRPC run command → agent executes → sequenced output chunks stream back → master
-persists byte-indexed logs and streams live deltas over `/api/fleet/ws` (with
-tail-first HTTP log pagination).
+**Jobs** — a browser request is stored as a master-owned job, sent as a command,
+and executed by the agent. Output is gathered into small sequenced chunks and
+streamed back; the master persists byte-indexed logs, caps them, and pushes live
+log deltas. Logs can also be read tail-first over HTTP.
 
-**Files / terminal** — browser HTTP/WS → master → matching gRPC request →
-agent. Downloads and uploads switch to one HTTP request on the agent port;
-small operations stay on the stream. The master injects the device token, so the
-browser never holds an agent credential.
+**Scripts and services** — saved tasks, schedules and long-running services use
+the same job pipeline. Services run detached on the device and are reconciled
+by the master with restart backoff, crash-loop protection and a per-device
+disconnect policy. Host tools (systemd units and containers) are a separate
+read/control path through the device's own CLI with names validated before use.
+
+**Files and terminal** — browser HTTP/WS requests become gRPC commands on the
+stream; only file contents use the HTTP transfer lane. Terminal sessions are
+device-owned and shared between browsers, with recent output replayed on
+attach.
+
+**Logs** — the master stores its own structured lines together with batches
+from every agent. A trace ID links a browser action to all lines it caused.
+
+**Checks** — optional native probes are requested on the heartbeat path and
+their bounded results feed the fleet check matrix. Unknown and stale results
+are never shown as failures.
 
 ## Web routes
 
 | Path | Purpose |
 |---|---|
-| `/` | Dashboard: devices launchpad, conditional attention alerts, recent jobs |
+| `/` | Dashboard: devices launchpad, conditional attention alerts, recent tasks |
 | `/devices` | Device list and agent deployment |
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
-| `/health` | Master self-test, fleet health verdict, and check matrix |
-| `/logs` | Log lines from the master and every agent, with filters and trace following |
-| `/devices/:deviceId` | Device overview: live stats, metric history charts (CPU/memory/disk/load/network), disks & filesystems, host & interfaces |
-| `/devices/:deviceId/files` · `/terminal` · `/jobs` · `/settings` | Device tools & agent settings |
-| `/settings` | Appearance, Master Behaviour settings, maintenance/backups, and tower info |
-
-Legacy `/fleet/*` and `/servers/*` URLs redirect to the `/devices/*` routes.
+| `/health` | Fleet health verdict, check matrix, master self-test |
+| `/logs` | Master and agent log lines with filters and trace following |
+| `/devices/:deviceId` | Device overview: live stats, metric history charts, disks, host and network interfaces |
+| `/devices/:deviceId/files` · `/terminal` · `/jobs` · `/services` · `/containers` · `/settings` | Device tools |
+| `/settings` | Appearance, master behaviour, maintenance/backups, runtime info |
 
 ## Configuration
 
-`gloski` runs in `master` mode; `gloski-agent` always runs in `agent` mode.
-Tailnet peers come from tailscaled's LocalAPI over its Unix socket; no
-`tailscale` CLI call is made. Remote provisioning runs over SSH directly from
-the master.
-
-See [Control Tower](tower.md) for the full configuration reference.
+`gloski` runs in master mode; `gloski-agent` always runs in agent mode. Tailnet
+peers come from the tailscaled LocalAPI rather than by shelling out to a CLI;
+remote provisioning runs over SSH from the master. Some master settings can be changed live from the dashboard and
+persist across restarts. See [Control Tower](tower.md) for the full reference.
 
 ## Security model
 
 - Keep the dashboard on the Tailnet; use `tailscale serve` for HTTPS.
 - The agent gRPC port is h2c and must not be exposed off-Tailnet.
-- New SSH host keys are trusted once and stored in `<data_dir>/known_hosts`.
-- An optional `GLOSKI_API_KEY` or JWT public key protects the browser-facing
-  master API.
+- SSH host keys are trusted once and remembered by the master.
+- An optional API key or JWT protects the browser-facing master API.
+- Writes and WebSocket handshakes are same-origin only.

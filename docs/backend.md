@@ -16,7 +16,7 @@ and source locations, symbols and tunables in
 | HTTP/WebSocket server | Browser API, SPA serving, and the agent transfer endpoint |
 | gRPC stream | One long-lived connection per device, carrying all commands and results |
 | SSH installer | In-process deployment, start, stop and removal of remote agents |
-| SQLite database | Master-owned durable state, with migrations |
+| SQLite database | Master-owned durable state, versioned by migrations (baseline v1) |
 | PTY | Terminal sessions on devices |
 | Structured logging | Log lines from master and agents, correlated by trace ID |
 

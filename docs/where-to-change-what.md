@@ -13,7 +13,7 @@ changes.
 | Master-side gRPC agent stream & command dispatch | `server/internal/master/agentstream/` |
 | Device-side agent runtime (jobs, files, transfers, terminal, probes) | `server/internal/agent/` |
 | gRPC protocol definitions and generated code | `server/proto/agentv1/` |
-| SQLite migrations | `server/internal/database/` |
+| SQLite migrations (baseline v1) | `server/internal/database/` |
 | Devices, deployments, and fleet events | `server/internal/fleet/` |
 | SSH installation and scripts | `server/internal/provisioning/`, `server/internal/agentdist/` |
 | Jobs, checks/probes, metrics, actions | `server/internal/jobs/`, `server/internal/checks/`, `server/internal/metrics/`, `server/internal/actions/`, `server/internal/scripts/` |
@@ -37,12 +37,11 @@ changes.
   `server/internal/agent/`, and update [backend.md](backend.md) /
   [http-api.md](http-api.md).
 - **Add a frontend page:** add the feature page under `web/src/features/`,
-  register its route and navigation entry, keep legacy `/fleet/*` and
-  `/servers/*` redirects working if device-scoped, keep the master's SPA route
-  list aligned, and update [frontend.md](frontend.md).
-- **Change the database schema:** append a new numbered migration in
-  `server/internal/database/`, update the owning store package, and update
-  [data-model.md](data-model.md).
+  register its route and navigation entry, keep the master's SPA route list
+  aligned, and update [frontend.md](frontend.md).
+- **Change the database schema:** append a numbered migration to
+  `server/internal/database/migrations.go` (the baseline is v1), update the
+  owning store package, and update [data-model.md](data-model.md).
 - **Add a configuration setting:** add the field, env override, and default in
   `server/internal/config/`, add a config test, and update [tower.md](tower.md)
   and [backend.md](backend.md).

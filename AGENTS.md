@@ -102,7 +102,7 @@ in `docs/wip/goals.md`.
   (`httpapi.SameOrigin`). Behind a proxy that does not forward `Host` this can
   return 403; set `GLOSKI_ALLOWED_ORIGINS=*` to turn the check off.
 
-## Current state (2026-11-28)
+## Current state (2026-11-29)
 
 `main` has local commits not yet pushed to `origin/main`.
 
@@ -137,24 +137,29 @@ device row once a minute and on disconnect, and the metric throttle is an
 in-memory map. The agent reads host stats once per heartbeat (no background
 collector) and gathers job output into chunks of up to 32 KB or 100 ms. The
 process list reads one `/proc` file per process and fills owner and command
-only for the rows returned. Migration 18 tunes the job indexes.
+only for the rows returned.
 
 The master-owned agent lifecycle is built (`7b936a3`), and the protocol changes
-from `7f86d0a` and `ab0abad` are in. Agents built before those commits must be
-reinstalled; the install script removes an old `/tmp/gloski-agent` install by
-itself.
+from `7f86d0a` and `ab0abad` are in. A stale agent is refused as incompatible
+and the master installs its own build over it. The schema has one baseline
+migration (v1) and `ProtocolVersion` is 1.
 
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
 committed:
 - `code-quality-plan.md` (Batches 1–5 are done; batch 6 is next)
 - `roadmap.md` (step 1 remaining items, then steps 2–4)
 - `reliability-plan.md` (master-owned agent lifecycle and test SSH server notes)
+- `bug-backlog-plan.md` (value-rated defects; batches 1–4 committed in `8a4ff79`, batch 5 parked)
+- `gloski-vs-pocketbase.md` (design comparison: keep our architecture, borrow only crash containment and a restore path)
 
 Known gaps not covered by either plan:
 
 - The dashboard's master client does not send the API key.
 - Device identity is still keyed by name; a machine-id guard only blocks
   duplicates.
+- Event-counting API scenarios (G6 in `bug-backlog-plan.md`) are not built; it
+  is a regression guard with no current defect, so add it only if a broadcast
+  bug appears.
 
 ## Working on the code
 
@@ -198,7 +203,7 @@ facts in this file and `docs/`; a skill is only the steps.
 | `trace-request` | an action failed, hung or did nothing and you need the logs for it |
 | `change-protocol` | editing `agent.proto` or adding a master-to-agent command |
 | `add-endpoint` | adding or changing an HTTP route and its dashboard client |
-| `change-schema` | adding a SQLite migration |
+| `change-schema` | adding a numbered SQLite migration |
 | `change-ui` | adding or changing a page, component or shadcn primitive |
 | `ui-test` | you need to see or operate the dashboard in a real browser |
 | `fix-bug` | something is broken, flaky or hanging |
@@ -256,6 +261,11 @@ Pitfalls already hit:
 - The Vite dev server is on port 3000, not 5173.
 - A terminal test that waits for a marker must compute it (for example
   `FLOOD-$((1+1))-DONE`), because the typed command is echoed back.
+- When replacing a SQLite database file, move `-wal` and `-shm` with it. A
+  leftover WAL from an unclean stop replays the old database into the new file
+  while `PRAGMA quick_check` still says `ok`.
+- A pre-commit reviewer agent can fail on an API usage limit; `GLOSKI_SKIP_REVIEW=1`
+  skips only that agent (mechanical checks still run) and must be disclosed.
 
 ### The current development machine
 
@@ -267,6 +277,8 @@ These are facts about one machine, not requirements of the project.
   generated code byte for byte:
   `PATH=/root/.local/share/gloski-tools/bin:/root/.local/share/gloski-tools/protoc/bin:$PATH make proto`
 - `python3` is not installed; script with awk, perl or bun.
+- `make` and `gcc` are not on PATH here; use the direct commands in the
+  `Makefile`. `go test -race` cannot run without a C compiler.
 - There is no SSH server and Tailscale is not running. Use the local test SSH
   server in `server/internal/provisioning/sshtest/sshd` to deploy agents
   locally (`scripts/live.sh sshd`).

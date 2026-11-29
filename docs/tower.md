@@ -129,7 +129,6 @@ keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`.
 | `GLOSKI_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`; also editable live in Settings) |
 | `GLOSKI_SHELL` | system shell | Shell used for jobs and terminal sessions |
 | `GLOSKI_SHUTDOWN_TIMEOUT` | `5` | Seconds allowed for a clean shutdown |
-| `GLOSKI_DETAILED_ERRORS` | off | Include extra detail in `500` responses |
 | `GLOSKI_MASTER_WEB_DIR` | `web/dist` | Built SPA |
 | `GLOSKI_MASTER_JOIN_TOKEN` | generated | Agent enrollment token |
 | `GLOSKI_MASTER_DEVICE_TIMEOUT` | `45` | Seconds without a heartbeat before marking a device offline (also editable live in Settings) |

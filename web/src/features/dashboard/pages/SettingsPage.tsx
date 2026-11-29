@@ -12,7 +12,6 @@ import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { ToggleGroup, ToggleGroupItem } from '@/ui/toggle-group'
 import { Database, ExternalLink, Github, Loader2, Monitor, Moon, Save, Server, Sliders, Sun } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Navigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 declare const __APP_VERSION__: string
@@ -24,7 +23,6 @@ const themes = [
 ] as const
 
 export function SettingsPage() {
-  const [searchParams] = useSearchParams()
   const theme = useSettingsStore((s) => s.theme)
   const setTheme = useSettingsStore((s) => s.setTheme)
   const { mode, info, connected, refresh } = useTower()
@@ -41,10 +39,6 @@ export function SettingsPage() {
     if (info.device_timeout !== undefined) setDeviceTimeout(String(info.device_timeout))
     if (info.deploy_timeout !== undefined) setDeployTimeout(String(info.deploy_timeout))
   }, [info])
-
-  if (searchParams.get('tab') === 'health') {
-    return <Navigate to="/health" replace />
-  }
 
   const handleSaveMaster = async () => {
     const devTimeout = Number.parseInt(deviceTimeout, 10)

@@ -18,7 +18,6 @@ var (
 
 func main() {
 	configPath := flag.String("c", "", "Path to config file")
-	mode := flag.String("mode", "", "Operating mode (master by default)")
 	showVersion := flag.Bool("v", false, "Show version information")
 	restore := flag.String("restore", "", "Restore a backup snapshot with the master stopped")
 	flag.Parse()
@@ -26,10 +25,6 @@ func main() {
 	if *showVersion {
 		logger.Info("Gloski %s (built %s)", version, buildTime)
 		os.Exit(0)
-	}
-
-	if *mode != "" {
-		os.Setenv("GLOSKI_MODE", *mode)
 	}
 
 	cfg, err := config.Load(*configPath)

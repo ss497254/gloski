@@ -30,7 +30,6 @@ func TestConfig(t *testing.T) *config.Config {
 		AllowedPaths:    []string{homeDir, tmpDir},
 		Shell:           "/bin/bash",
 		LogLevel:        "error",
-		DetailedErrors:  true,
 		ShutdownTimeout: 5,
 	}
 

@@ -102,19 +102,14 @@ func TestLoadConfig(t *testing.T) {
 			},
 		},
 		{
-			name:    "removed standalone mode",
+			name:    "rejects unknown mode",
 			config:  `{"mode": "standalone", "host": "127.0.0.1", "port": 8080}`,
 			wantErr: true,
 		},
 		{
-			name:    "ignores legacy standalone fields",
-			config:  `{"base_url": "https://old.example", "api_prefix": "/old", "downloads": {"enabled": false}, "jobs": {"max_jobs": 10}, "host": "127.0.0.1", "port": 8080}`,
-			wantErr: false,
-			checkFunc: func(t *testing.T, cfg *config.Config) {
-				if cfg.Host != "127.0.0.1" || cfg.Port != 8080 {
-					t.Errorf("unexpected host/port: %s:%d", cfg.Host, cfg.Port)
-				}
-			},
+			name:    "rejects unknown config keys",
+			config:  `{"base_url": "https://old.example", "host": "127.0.0.1", "port": 8080}`,
+			wantErr: true,
 		},
 	}
 

@@ -2,16 +2,7 @@ import { AppLayout, DeviceLayout } from '@/layouts'
 import { RouteErrorBoundary } from '@/shared/components'
 import { TowerProvider } from '@/shared/tower'
 import { Toaster } from '@/ui/sonner'
-import { createBrowserRouter, Navigate, RouterProvider, useLocation, useParams } from 'react-router-dom'
-
-function LegacyRedirect({ prefix }: { prefix: '/fleet' | '/servers' }) {
-  const params = useParams<{ deviceId?: string }>()
-  const location = useLocation()
-  const id = params.deviceId ?? ''
-  const remainder = location.pathname.replace(new RegExp(`^${prefix}/[^/]+`), '')
-  if (!id) return <Navigate to="/devices" replace />
-  return <Navigate to={`/devices/${id}${remainder}`} replace />
-}
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 
 const router = createBrowserRouter([
   {
@@ -84,18 +75,6 @@ const router = createBrowserRouter([
             },
           },
         ],
-      },
-      {
-        path: '/fleet',
-        element: <Navigate to="/devices" replace />,
-      },
-      {
-        path: '/fleet/:deviceId',
-        element: <LegacyRedirect prefix="/fleet" />,
-      },
-      {
-        path: '/servers/:deviceId/*',
-        element: <LegacyRedirect prefix="/servers" />,
       },
       {
         path: '/logs',

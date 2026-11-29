@@ -39,9 +39,9 @@ Hard rules. A violation is High unless the item says otherwise:
 6. **Jobs and logs.** Log output stays capped (10 MB per job); truncation
    advances `last_seq` and writes one notice. Finished jobs are pruned after
    30 days; pending and running jobs are never pruned.
-7. **SQLite.** Pragmas are `_pragma=name(value)` in the DSN. A schema change
-   to job tables is versioned in `schema_migrations`, including a backfill for
-   existing rows.
+7. **SQLite.** Pragmas are `_pragma=name(value)` in the DSN. Schema changes
+   append a numbered migration in `server/internal/database/migrations.go`;
+   version 1 is the baseline and must not be edited.
 8. **Concurrency.** One `SendMsg` at a time on a gRPC stream. Long file
    transfers or slow browsers must not block heartbeats, jobs or terminals.
 9. **Logs and user flow.** API calls carry the same `X-Request-ID` in browser

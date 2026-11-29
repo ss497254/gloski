@@ -32,12 +32,7 @@ export class SystemResource {
   ): Promise<Result<ProcessInfo[]>> {
     return safe(
       this.http
-        .request<ProcessInfo[] | { processes: ProcessInfo[] }>(
-          `/system/processes?limit=${limit}&sort=${sortBy}`,
-          options
-        )
-        // The master returns the bare list; older responses wrapped it.
-        .then((response) => (Array.isArray(response) ? response : (response?.processes ?? [])))
+        .request<ProcessInfo[]>(`/system/processes?limit=${limit}&sort=${sortBy}`, options)
     )
   }
 

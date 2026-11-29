@@ -48,13 +48,11 @@ stop_detached_services() {
 }
 
 stop_pid_file "$DIR/agent.pid"
-stop_pid_file /tmp/gloski-agent.pid
 
 if [ "$MODE" = remove ]; then
   stop_detached_services "$DIR/data/services"
   stop_detached_services /tmp/gloski-services
   rm -rf /tmp/gloski-services
-  rm -rf /tmp/gloski-agent /tmp/gloski-agent.env /tmp/gloski-agent.log /tmp/gloski-agent-data /tmp/gloski-agent.upload
   case "$DIR" in
     "" | / | /tmp | /home | /root | /usr | /etc | /var) echo "refusing to remove $DIR" >&2 ;;
     *) rm -rf "$DIR" ;;

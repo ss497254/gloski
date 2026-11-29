@@ -345,6 +345,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		db:           db,
 		dist:         dist,
 		maintenance:  t.maintenanceState,
+		logReady:     func() bool { return t.logStore != nil },
 		ctx:          ctx,
 	}
 

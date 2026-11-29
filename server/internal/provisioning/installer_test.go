@@ -44,7 +44,7 @@ func TestTargetValidate(t *testing.T) {
 }
 
 func TestField(t *testing.T) {
-	output := "warning: something\nGLOSKI_INSTALLED pid=1234 arch=arm64 selfheal=cron dir=/tmp/gloski\n"
+	output := "warning: something\nGLOSKI_INSTALLED pid=1234 arch=arm64 dir=/tmp/gloski\n"
 	if got := field(output, "GLOSKI_INSTALLED", "arch"); got != "arm64" {
 		t.Fatalf("arch = %q", got)
 	}

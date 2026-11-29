@@ -84,12 +84,7 @@ func (d *dashboardHandlers) selfTest(ctx context.Context) selfTestResult {
 	d.selfTestBackups(add)
 	d.selfTestLocalAgent(add)
 	d.selfTestBuilds(add)
-	add(selfTestLine{
-		Key:     "log",
-		Title:   "Log",
-		Status:  diagSkipped,
-		Summary: "Logs go to stdout; the supervisor owns them.",
-	})
+	d.selfTestLog(add)
 	d.selfTestMaintenance(add)
 	d.selfTestRuntime(add)
 
@@ -212,6 +207,35 @@ func (d *dashboardHandlers) selfTestBackups(add func(selfTestLine)) {
 		Title:   "Backups",
 		Status:  diagOK,
 		Summary: fmt.Sprintf("Latest backup %s (%s ago).", name, time.Since(at).Round(time.Second)),
+	})
+}
+
+// selfTestLog reports the real log store. Master and agent lines are readable
+// through GET /api/logs; a missing logs.db means that path cannot work.
+func (d *dashboardHandlers) selfTestLog(add func(selfTestLine)) {
+	path := filepath.Join(d.dataDir, "logs.db")
+	if d.logReady == nil || !d.logReady() {
+		add(selfTestLine{
+			Key: "log", Title: "Log", Status: diagWarning,
+			Summary: "The log store could not be opened; only stdout logs are available.",
+			Detail:  path,
+		})
+		return
+	}
+	if err := quickCheckDB(path); err != nil {
+		add(selfTestLine{
+			Key: "log", Title: "Log", Status: diagWarning,
+			Summary: "The log store is not readable.",
+			Detail:  err.Error(),
+		})
+		return
+	}
+	add(selfTestLine{
+		Key:     "log",
+		Title:   "Log",
+		Status:  diagOK,
+		Summary: "Master and agent log lines are stored here and searchable from the Logs page.",
+		Detail:  path,
 	})
 }
 

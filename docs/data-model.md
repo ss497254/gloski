@@ -1,8 +1,10 @@
 # Data model
 
-All durable state is in the master's SQLite database. Agents keep no durable
-state: credentials, running jobs, terminals and buffered output live only in
-memory.
+All durable fleet state is in the master's SQLite database. Agents keep no
+durable fleet state: credentials, running jobs, terminals and buffered output
+live only in memory. Detached managed services are the one on-device exception:
+they keep metadata and their own output log in a temporary directory so they can
+be adopted after an agent restart.
 
 ## Where the data lives
 
@@ -22,27 +24,11 @@ The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 
 ## Migrations
 
-`schema_migrations(version, applied_at)` records the highest applied version.
-
-| Version | Change |
-|---|---|
-| 1 | Legacy `downloads`, `download_share_links` |
-| 2 | Legacy `jobs` |
-| 3 | Legacy `pinned_folders` |
-| 4 | `devices` |
-| 5 | `deployments`, `devices.deploy_id` |
-| 7 | `devices.master` (version 6 was skipped) |
-| 8 | `devices.machine_id` |
-| 9 | `check_results` |
-| 10 | `device_actions` |
-| 11 | `metric_samples` |
-| 12 | `agent_jobs`, `agent_job_logs` (including `last_seq`, `log_bytes`, `log_truncated` and backfill) |
-| 13 | Drop legacy standalone tables (`downloads`, `download_share_links`, `jobs`, `pinned_folders`) |
-| 14 | `scripts`, `script_targets`, device disconnect/offline columns, and `agent_jobs` script/PID/detached columns |
-| 15 | `script_targets.command_override`, `cwd_override`, and `agent_job_logs.start_offset`, `end_offset` (+ backfill) |
-| 16 | `tower_settings` |
-| 17 | `scripts.timeout_sec`, `confirm_before_run`, `exclusive`, `params_json` |
-| 18 | Job indexes: add `agent_jobs(created_at)` and `agent_jobs(device_id, status)`; drop `idx_agent_jobs_device` and `idx_agent_job_logs_job`, which other indexes already cover |
+`schema_migrations(version, applied_at)` records the applied versions;
+`LatestVersion()` is the highest the master knows. Migration 1 is a baseline
+that creates every table and index in its current form. Later schema changes
+append version 2, 3, … to `server/internal/database/migrations.go`; never edit
+the baseline.
 
 ## Tables in use
 
@@ -182,6 +168,11 @@ and their per-device target state:
   `on_disconnect` (`inherit` | `keep_running` | `stop_after_grace`),
   `timeout_sec`, `confirm_before_run`, `exclusive`, `params_json`,
   `last_scheduled_at`, `created_at`, `updated_at`.
+  - `timeout_sec` kills a run after the given number of seconds; `exclusive`
+    skips a task run while another task is active on the device; `params_json`
+    defines named, validated runtime inputs exposed to the shell without
+    interpolation. `confirm_before_run` is stored and shown in the UI but is
+    not enforced by the master. Service scripts do not use these guards.
 - `script_targets`: `(script_id, device_id)`, `desired_state` (`running` |
   `stopped`), `status` (`idle` | `running` | `restarting` | `stopped` |
   `backoff` | `crash_loop` | `skipped`), `current_job_id`,
@@ -242,8 +233,3 @@ pending ──▶ running ──▶ stopped ──▶ running
 The master's lifecycle loop only re-installs `running` deployments that are
 disconnected or outdated. A `stopped` deployment is left alone until someone
 presses start.
-
-## Legacy tables
-
-`downloads`, `download_share_links`, `jobs` and `pinned_folders` were from the
-removed standalone mode and are dropped by migration 13.
