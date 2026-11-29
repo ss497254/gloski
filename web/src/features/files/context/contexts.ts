@@ -31,6 +31,7 @@ export interface FilesPreviewValue {
   handleSave: () => Promise<void>
   closePreview: () => void
   closeTab: (path: string) => void
+  discardTab: (path: string) => void
   selectTab: (path: string) => void
   openAsText: (entry: FileEntry) => void
   cancelEdit: () => void

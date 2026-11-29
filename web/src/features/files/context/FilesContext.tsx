@@ -53,6 +53,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
     handleSave,
     closePreview,
     closeTab,
+    discardTab,
     selectTab,
     openAsText,
     cancelEdit,
@@ -77,7 +78,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
     pinnedFolders,
     addPinnedFolder,
     removePinnedFolder,
-    closeFile: closeTab,
+    closeFile: discardTab,
     loadDirectory,
   })
   const {
@@ -234,6 +235,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSave,
       closePreview,
       closeTab,
+      discardTab,
       selectTab,
       openAsText,
       cancelEdit,
@@ -256,6 +258,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSave,
       closePreview,
       closeTab,
+      discardTab,
       selectTab,
       openAsText,
       cancelEdit,

@@ -137,13 +137,12 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
 
   const selectTab = useCallback((path: string) => setActivePath(path), [])
 
-  const closeTab = useCallback(
+  // discardTab removes a tab without asking. Mutations use it after the file
+  // is gone, where keeping the tab would let a save recreate the old path.
+  const discardTab = useCallback(
     (path: string) => {
       const index = tabs.findIndex((tab) => tab.path === path)
       if (index === -1) return
-      if (tabIsDirty(tabs[index]) && !window.confirm('You have unsaved changes. Close this file anyway?')) {
-        return
-      }
       const next = tabs.filter((tab) => tab.path !== path)
       loadIds.current.delete(path)
       setTabs(next)
@@ -152,6 +151,18 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
       }
     },
     [activePath, tabs]
+  )
+
+  const closeTab = useCallback(
+    (path: string) => {
+      const tab = tabs.find((candidate) => candidate.path === path)
+      if (!tab) return
+      if (tabIsDirty(tab) && !window.confirm('You have unsaved changes. Close this file anyway?')) {
+        return
+      }
+      discardTab(path)
+    },
+    [discardTab, tabs]
   )
 
   const activeTab = tabs.find((tab) => tab.path === activePath) ?? null
@@ -227,6 +238,7 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
     handleSave,
     closePreview,
     closeTab,
+    discardTab,
     selectTab,
     openAsText,
     cancelEdit,
