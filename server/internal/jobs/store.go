@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/database"
@@ -76,11 +78,14 @@ type LogPage struct {
 // Store persists jobs and their streamed logs in the master database.
 type Store struct {
 	db *sql.DB
+
+	mu      sync.Mutex
+	pending map[string][]byte // trailing incomplete UTF-8 held for the next delta
 }
 
 // NewStore creates the master-side job store after database migrations run.
 func NewStore(db *database.Database) *Store {
-	return &Store{db: db.DB()}
+	return &Store{db: db.DB(), pending: make(map[string][]byte)}
 }
 
 // Create stores a new pending ad-hoc job.
@@ -194,13 +199,23 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 	var truncated bool
 	if err := tx.QueryRow(`SELECT last_seq, log_bytes, log_truncated FROM agent_jobs WHERE id = ?`, id).Scan(&last, &logBytes, &truncated); err != nil {
 		if err == sql.ErrNoRows {
+			t.mu.Lock()
+			delete(t.pending, id)
+			t.mu.Unlock()
 			return nil, nil // job was deleted; discard its output
 		}
 		return nil, err
 	}
 	now := time.Now().UTC()
-	startOffset := logBytes
+	// A previous chunk may have ended in the middle of a UTF-8 rune. Those
+	// bytes are already in the log but not yet emitted; prepend them so the
+	// browser never sees a replacement character mid-text.
+	t.mu.Lock()
+	held := append([]byte(nil), t.pending[id]...)
+	t.mu.Unlock()
+	startOffset := logBytes - int64(len(held))
 	var emitted bytes.Buffer
+	emitted.Write(held)
 	if seq != 0 {
 		if seq <= last {
 			return nil, nil
@@ -228,16 +243,42 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	if emitted.Len() == 0 {
+	text, tail := splitUTF8Edge(emitted.Bytes())
+	t.mu.Lock()
+	if len(tail) > 0 {
+		t.pending[id] = append([]byte(nil), tail...)
+	} else {
+		delete(t.pending, id)
+	}
+	t.mu.Unlock()
+	if len(text) == 0 {
 		return nil, nil
 	}
 	return &LogDelta{
 		JobID:       id,
 		StartOffset: startOffset,
-		EndOffset:   logBytes,
-		Data:        emitted.String(),
+		EndOffset:   startOffset + int64(len(text)),
+		Data:        string(text),
 		Stderr:      stderr,
 	}, nil
+}
+
+// splitUTF8Edge returns the part of b that is safe to emit as text and the
+// trailing bytes of a rune cut in half by a chunk or page boundary. Those bytes
+// stay in the log; for live deltas they are held until the next chunk completes
+// the character.
+func splitUTF8Edge(b []byte) ([]byte, []byte) {
+	if len(b) == 0 {
+		return b, nil
+	}
+	last := len(b) - 1
+	for last >= 0 && b[last]&0xC0 == 0x80 {
+		last--
+	}
+	if last < 0 || !utf8.FullRune(b[last:]) {
+		return b[:max(last, 0)], b[max(last, 0):]
+	}
+	return b, nil
 }
 
 // appendChunk stores one log chunk unless the job is already at its limit. The
@@ -269,13 +310,18 @@ func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time
 
 // Resume reports how to pick up a job an agent says it still holds: the
 // newest chunk stored, and whether the master is still waiting on the job.
-func (t *Store) Resume(deviceID, id string) (ackedSeq uint64, active bool) {
+// Only a missing row means the master is not waiting; any other error is
+// returned so callers cannot mistake it for permission to forget a live job.
+func (t *Store) Resume(deviceID, id string) (ackedSeq uint64, active bool, err error) {
 	var status string
-	err := t.db.QueryRow(`SELECT last_seq, status FROM agent_jobs WHERE id = ? AND device_id = ?`, id, deviceID).Scan(&ackedSeq, &status)
+	err = t.db.QueryRow(`SELECT last_seq, status FROM agent_jobs WHERE id = ? AND device_id = ?`, id, deviceID).Scan(&ackedSeq, &status)
 	if err != nil {
-		return 0, false
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, err
 	}
-	return ackedSeq, status == JobPending || status == JobRunning
+	return ackedSeq, status == JobPending || status == JobRunning, nil
 }
 
 // AbandonMissing marks a device's unfinished jobs as abandoned unless the
@@ -475,6 +521,15 @@ func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, err
 			actualStart += int64(nl + 1)
 		}
 	}
+	// The window is cut at byte offsets, which can land inside a multi-byte
+	// character. Skip a split leading rune and leave a split trailing rune to
+	// the next page so Text is always valid UTF-8.
+	for len(raw) > 0 && raw[0]&0xC0 == 0x80 {
+		raw = raw[1:]
+		actualStart++
+	}
+	raw, tail := splitUTF8Edge(raw)
+	actualEnd -= int64(len(tail))
 
 	return &LogPage{
 		Text:          string(raw),
@@ -508,38 +563,62 @@ func (t *Store) Finish(id string, exitCode int, errMsg string, stopped bool) err
 // PruneFinished deletes terminal jobs older than cutoff along with their
 // logs. Running and pending jobs are never touched.
 func (t *Store) PruneFinished(cutoff time.Time) (int64, error) {
-	if _, err := t.db.Exec(`
+	tx, err := t.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
 		DELETE FROM agent_job_logs WHERE job_id IN (
 			SELECT id FROM agent_jobs
 			WHERE status NOT IN (?, ?) AND COALESCE(finished_at, created_at) < ?)`,
 		JobPending, JobRunning, cutoff); err != nil {
 		return 0, err
 	}
-	result, err := t.db.Exec(`
+	result, err := tx.Exec(`
 		DELETE FROM agent_jobs
 		WHERE status NOT IN (?, ?) AND COALESCE(finished_at, created_at) < ?`,
 		JobPending, JobRunning, cutoff)
 	if err != nil {
 		return 0, err
 	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
 	return result.RowsAffected()
 }
 
-// DeleteDevice removes every job and log belonging to a device.
+// DeleteDevice removes every job and log belonging to a device. The master
+// calls this as its single "forget device" hook, so the other per-device result
+// tables are cleared in the same transaction here too.
 func (t *Store) DeleteDevice(deviceID string) error {
-	if _, err := t.db.Exec(`
+	tx, err := t.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
 		DELETE FROM agent_job_logs
 		WHERE job_id IN (SELECT id FROM agent_jobs WHERE device_id = ?)`, deviceID); err != nil {
 		return err
 	}
-	_, err := t.db.Exec(`DELETE FROM agent_jobs WHERE device_id = ?`, deviceID)
-	return err
+	if _, err := tx.Exec(`DELETE FROM agent_jobs WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM check_results WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM device_actions WHERE device_id = ?`, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
+// Job timestamps are read as-is: a job that never started has no start time,
+// and substituting created_at invents a fact the API cannot justify.
 const jobColumns = `id, device_id, COALESCE(script_id, ''), COALESCE(run_kind, 'adhoc'),
 	command, COALESCE(cwd, ''), status, COALESCE(pid, 0), COALESCE(detached, 0),
-	exit_code, COALESCE(error, ''), created_at, COALESCE(started_at, created_at),
-	COALESCE(finished_at, created_at)`
+	exit_code, COALESCE(error, ''), created_at, started_at, finished_at`
 
 type jobScanner interface {
 	Scan(dest ...interface{}) error
@@ -670,15 +749,22 @@ func (t *Store) ProblemJobs(limit int) ([]Job, error) {
 
 // Delete removes a job and its logs.
 func (t *Store) Delete(id string) error {
-	if _, err := t.db.Exec(`DELETE FROM agent_job_logs WHERE job_id = ?`, id); err != nil {
+	tx, err := t.db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := t.db.Exec(`DELETE FROM agent_jobs WHERE id = ?`, id)
-	return err
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM agent_job_logs WHERE job_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_jobs WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// scanJobTime accepts the shapes SQLite returns: a time.Time for plain columns,
-// but strings or bytes once a SQL function such as COALESCE is involved.
+// scanJobTime accepts the shapes SQLite returns: a time.Time for a timestamp,
+// strings or bytes for text columns, and nil for one that was never set.
 func scanJobTime(value interface{}) time.Time {
 	switch typed := value.(type) {
 	case time.Time:

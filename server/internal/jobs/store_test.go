@@ -10,6 +10,20 @@ import (
 	"github.com/ss497254/gloski/internal/database"
 )
 
+func TestResumeReportsDatabaseErrors(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Resume("device-1", "any-job"); err == nil {
+		t.Fatal("Resume() on a closed database must report the error")
+	}
+}
+
 func TestStoreLifecycle(t *testing.T) {
 	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
 	if err != nil {
@@ -55,6 +69,86 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %d", len(jobs))
+	}
+}
+
+func TestPendingJobHasNoReportedStartOrFinish(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db)
+	job, err := store.Create("device-1", "echo hello", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.Get(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.StartedAt.IsZero() || !stored.FinishedAt.IsZero() {
+		t.Fatalf("pending job invented timestamps: started=%v finished=%v", stored.StartedAt, stored.FinishedAt)
+	}
+	if stored.CreatedAt.IsZero() {
+		t.Fatal("created_at was lost")
+	}
+}
+
+func TestSplitUTF8Edge(t *testing.T) {
+	cases := []struct {
+		in       string
+		text     string
+		heldBack string
+	}{
+		{"plain", "plain", ""},
+		{"a\xc3", "a", "\xc3"},
+		{"a\xe2\x82", "a", "\xe2\x82"},
+		{"\xc3\xa9b", "\xc3\xa9b", ""},
+	}
+	for _, tc := range cases {
+		text, held := splitUTF8Edge([]byte(tc.in))
+		if string(text) != tc.text || string(held) != tc.heldBack {
+			t.Errorf("splitUTF8Edge(%q) = (%q, %q), want (%q, %q)", tc.in, text, held, tc.text, tc.heldBack)
+		}
+	}
+}
+
+func TestLogDeltaAcrossSplitRune(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db)
+	job, err := store.Create("device-1", "unicode", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkRunning(job.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := store.AppendLogDelta(job.ID, 1, append([]byte("a"), 0xC3), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == nil || first.Data != "a" || first.StartOffset != 0 || first.EndOffset != 1 {
+		t.Fatalf("first delta = %+v, want \"a\" over [0,1)", first)
+	}
+	second, err := store.AppendLogDelta(job.ID, 2, append([]byte{0xA9}, []byte("b")...), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == nil || second.Data != "éb" || second.StartOffset != 1 || second.EndOffset != 4 {
+		t.Fatalf("second delta = %+v, want \"éb\" over [1,4)", second)
+	}
+	if logs, err := store.Logs(job.ID); err != nil || len(logs) != 1 || logs[0] != "aéb" {
+		t.Fatalf("stored log = %v, %v; want aéb", logs, err)
+	}
+	page, err := store.LogPage(job.ID, "tail", 0, 1024)
+	if err != nil || page.Text != "aéb" {
+		t.Fatalf("log page = %+v, %v; want aéb", page, err)
 	}
 }
 
@@ -132,6 +226,37 @@ func TestStoreTerminalStates(t *testing.T) {
 	}
 }
 
+func TestDeleteDeviceClearsOtherPerDeviceTables(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := NewStore(db)
+	if _, err := db.DB().Exec(`
+		INSERT INTO check_results (check_id, device_id, status, summary, ran_at)
+		VALUES ('disk', 'device-1', 'ok', 'fine', datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec(`
+		INSERT INTO device_actions (id, device_id, kind, result, created_at)
+		VALUES ('action-1', 'device-1', 'restart', 'ok', datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteDevice("device-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"check_results", "device_actions"} {
+		var count int
+		if err := db.DB().QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE device_id = 'device-1'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("%s still has %d rows for device-1", table, count)
+		}
+	}
+}
+
 func TestStoreLogCap(t *testing.T) {
 	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
 	if err != nil {
@@ -175,7 +300,7 @@ func TestStoreLogCap(t *testing.T) {
 	if total > maxJobLogBytes {
 		t.Errorf("stored %d log bytes, want at most %d", total, maxJobLogBytes)
 	}
-	if acked, _ := store.Resume("device-1", job.ID); acked != 3 {
+	if acked, _, err := store.Resume("device-1", job.ID); err != nil || acked != 3 {
 		t.Errorf("resume sequence = %d, want 3", acked)
 	}
 
@@ -295,8 +420,8 @@ func TestStoreOutputSequencing(t *testing.T) {
 	add(1, "one\n")
 	add(2, "two\n")
 	add(3, "three\n")
-	if acked, active := store.Resume("device-1", job.ID); acked != 3 || !active {
-		t.Fatalf("Resume = (%d, %v), want (3, true)", acked, active)
+	if acked, active, err := store.Resume("device-1", job.ID); err != nil || acked != 3 || !active {
+		t.Fatalf("Resume = (%d, %v, %v), want (3, true, nil)", acked, active, err)
 	}
 	logs, err := store.Logs(job.ID)
 	if err != nil {
@@ -315,13 +440,13 @@ func TestStoreOutputSequencing(t *testing.T) {
 	}
 
 	// Another device cannot resume this job, and a finished job is not active.
-	if _, active := store.Resume("device-2", job.ID); active {
+	if _, active, err := store.Resume("device-2", job.ID); err != nil || active {
 		t.Fatal("job resumed for the wrong device")
 	}
 	if err := store.Finish(job.ID, 0, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, active := store.Resume("device-1", job.ID); active {
+	if _, active, err := store.Resume("device-1", job.ID); err != nil || active {
 		t.Fatal("finished job reported as active")
 	}
 	// Output for a deleted job is discarded rather than stored as an orphan.

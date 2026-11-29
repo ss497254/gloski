@@ -158,8 +158,10 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 	// and the two would then evict each other forever.
 	if id, machine, found := svc.fleetSvc.Identity(registration.GetName()); found && svc.Connected(id) &&
 		machine != "" && registration.GetMachineId() != "" && machine != registration.GetMachineId() {
-		logger.Warn("Rejected agent %q: a different machine is already connected under that name", registration.GetName())
-		return status.Error(codes.AlreadyExists, "another machine is already connected with this name")
+		reason := "another machine is already connected with this name"
+		logger.Warn("Rejected agent %q: %s", registration.GetName(), reason)
+		svc.noteRejection(registration.GetName(), reason)
+		return status.Error(codes.AlreadyExists, reason)
 	}
 
 	stats := decodeStats(registration.GetStatsJson())
@@ -176,12 +178,23 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		Stats:     stats,
 	})
 	if err != nil {
-		svc.noteRejection(registration.GetName(), "join token rejected")
-		return status.Error(codes.Unauthenticated, "invalid join token")
+		// Only a bad token is a token rejection. A database or validation error
+		// must say what it was, or Diagnose points at the wrong link.
+		if errors.Is(err, fleet.ErrInvalidJoinToken) {
+			logger.Warn("Rejected agent %q: join token rejected", registration.GetName())
+			svc.noteRejection(registration.GetName(), "join token rejected")
+			return status.Error(codes.Unauthenticated, "invalid join token")
+		}
+		reason := "registration failed: " + err.Error()
+		logger.Warn("Rejected agent %q: %s", registration.GetName(), reason)
+		svc.noteRejection(registration.GetName(), reason)
+		return status.Error(codes.Internal, reason)
 	}
 	device, err := svc.fleetSvc.Get(registered.DeviceID)
 	if err != nil {
-		return status.Error(codes.Internal, "failed to load device")
+		reason := "failed to load the registered device: " + err.Error()
+		svc.noteRejection(registration.GetName(), reason)
+		return status.Error(codes.Internal, reason)
 	}
 
 	conn := &connection{
