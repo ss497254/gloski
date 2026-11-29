@@ -9,6 +9,7 @@ import (
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/provisioning"
+	"github.com/ss497254/gloski/internal/routine"
 )
 
 // The master owns every agent's lifecycle. Agents do not restart, update or
@@ -91,7 +92,16 @@ func (l *lifecycle) tick(now time.Time) {
 			l.states[deployment.ID] = state
 		}
 		outdated := connected && t.agentOutdated(deployment.DeviceID)
-		idle := !outdated || t.agentService.ActiveBlockingJobs(deployment.DeviceID) == 0
+		idle := true
+		if outdated {
+			count, err := t.agentService.ActiveBlockingJobs(deployment.DeviceID)
+			if err != nil {
+				logger.Warn("lifecycle: cannot count jobs on %s: %v", deployment.Name, err)
+				idle = false // never reinstall over jobs we failed to count
+			} else {
+				idle = count == 0
+			}
+		}
 		reason := state.decide(now, connected, outdated, idle)
 		act := reason != ""
 		l.mu.Unlock()
@@ -101,7 +111,7 @@ func (l *lifecycle) tick(now time.Time) {
 		}
 		if act {
 			logger.Info("lifecycle: installing agent on %s (%s) because %s", deployment.Name, deployment.Host, reason)
-			go func() { _, _ = l.install(&deployment, false, true) }()
+			go routine.SafeWrap(func() { _, _ = l.install(&deployment, false, true) })
 		}
 	}
 

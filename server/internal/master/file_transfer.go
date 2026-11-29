@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
@@ -80,10 +81,15 @@ func (d *deviceHandlers) beginTransfer(ctx context.Context, deviceID string, req
 		tr.complete(err)
 		return nil, err
 	}
-	go func() {
+	go routine.SafeWrap(func() {
+		// Settling the transfer twice is harmless (sync.Once), but a panic
+		// before the result arrives must not leave the browser waiting.
+		defer func() {
+			tr.complete(errors.New("transfer result handler stopped unexpectedly"))
+			d.dropTransfer(tr.id)
+		}()
 		tr.complete(<-result)
-		d.dropTransfer(tr.id)
-	}()
+	})
 	return tr, nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/master/agentstream"
+	"github.com/ss497254/gloski/internal/routine"
 )
 
 const (
@@ -54,7 +55,7 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 
 	// Writer: the only goroutine that sends data frames. Closing the socket
 	// when the shell ends unblocks the read loop below.
-	go func() {
+	go routine.SafeWrap(func() {
 		defer connection.Close()
 		for {
 			data, ok := output.Next(stop)
@@ -67,11 +68,11 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
-	}()
+	})
 
 	// Pings keep the socket alive through proxies. WriteControl is safe to
 	// call alongside the writer.
-	go func() {
+	go routine.SafeWrap(func() {
 		ticker := time.NewTicker(terminalPingInterval)
 		defer ticker.Stop()
 		for {
@@ -84,7 +85,7 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 				}
 			}
 		}
-	}()
+	})
 
 	connection.SetReadLimit(1 << 20)
 	for {

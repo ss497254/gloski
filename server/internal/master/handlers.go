@@ -10,6 +10,7 @@ import (
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/master/agentstream"
+	"github.com/ss497254/gloski/internal/routine"
 )
 
 func (f *fleetHandlers) handleTowerInfo(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +87,7 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 			if target, err := f.deviceTarget(deviceID); err == nil {
 				// Offline or did not disconnect in time: clean it up over SSH.
 				deployID := device.DeployID
-				go func() {
+				go routine.SafeWrap(func() {
 					if f.installer != nil {
 						ctx, cancel := context.WithTimeout(f.ctx, 60*time.Second)
 						if _, err := f.installer.Remove(ctx, target); err != nil {
@@ -95,7 +96,7 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 						cancel()
 					}
 					f.forgetDeviceHostIfUnused(target.Host, target.SSHPort, deployID)
-				}()
+				})
 			}
 		} else if device.Deploy != nil {
 			f.forgetDeviceHostIfUnused(device.Deploy.Host, device.Deploy.SSHPort, device.DeployID)

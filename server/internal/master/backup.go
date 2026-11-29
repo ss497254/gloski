@@ -49,6 +49,11 @@ func (t *Tower) backupMaster() error {
 	if _, err := t.db.DB().Exec(`VACUUM INTO '` + escaped + `'`); err != nil {
 		return fmt.Errorf("vacuum database into backup: %w", err)
 	}
+	// The copy is complete; truncate the live WAL so it does not keep growing
+	// after every nightly snapshot.
+	if _, err := t.db.DB().Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return fmt.Errorf("checkpoint database after backup: %w", err)
+	}
 
 	tokenSrc := filepath.Join(t.cfg.DataDir, "master-join-token")
 	if tokenData, err := os.ReadFile(tokenSrc); err == nil {
@@ -74,6 +79,9 @@ func (t *Tower) backupMaster() error {
 func pruneOldBackups(root string, keep int) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
 	}
 	var dirs []string

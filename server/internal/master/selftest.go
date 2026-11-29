@@ -188,14 +188,13 @@ func (d *dashboardHandlers) selfTestBackups(add func(selfTestLine)) {
 		})
 		return
 	}
-	backupDir := filepath.Join(d.dataDir, backupDirName, name)
-	if _, err := os.Stat(filepath.Join(backupDir, "master.db")); err != nil {
+	if _, err := VerifyBackup(d.dataDir, name); err != nil {
 		add(selfTestLine{
 			Key:     "backups",
 			Title:   "Backups",
 			Status:  diagWarning,
-			Summary: "Latest backup is missing master.db.",
-			Detail:  backupDir,
+			Summary: "Latest backup is not restorable.",
+			Detail:  err.Error(),
 		})
 		return
 	}

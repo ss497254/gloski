@@ -120,7 +120,11 @@ lifecycle. Listing, stat, rename, delete and the editor's small text reads stay
 on gRPC.
 
 Job logs are capped at 10 MB each and a daily maintenance pass runs job/check/metric
-pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`).
+pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`). A
+backup can be restored offline with `gloski -restore <snapshot>`; a lock on
+`<data_dir>/master.lock` refuses restore while the master runs. The master's
+long-lived goroutines use `internal/routine.SafeWrap`, which logs and contains
+a panic instead of taking down the process.
 Master-managed scripts (`task` with optional `schedule`, and `service` with
 configurable `kill_on_agent_exit`, per-device `on_disconnect` policy, backoff,
 and crash-loop protection) are in (`server/internal/scripts/`, `/scripts`),

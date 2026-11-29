@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/routine"
 )
 
 // The agent port carries two protocols. Agents speak gRPC over HTTP/2, which
@@ -31,14 +32,22 @@ func splitListener(listener net.Listener) (grpcSide, httpSide net.Listener) {
 	grpcConns := make(chan net.Conn)
 	httpConns := make(chan net.Conn)
 
-	go func() {
+	go routine.SafeWrap(func() {
+		// A panic here must still release readers waiting on the two listeners.
+		defer func() { once.Do(func() { close(closed) }) }()
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				once.Do(func() { close(closed) })
 				return
 			}
-			go func() {
+			go routine.SafeWrap(func() {
+				delivered := false
+				defer func() {
+					if !delivered {
+						_ = conn.Close()
+					}
+				}()
 				_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 				reader := bufio.NewReader(conn)
 				head, err := reader.Peek(4)
@@ -53,12 +62,13 @@ func splitListener(listener net.Listener) (grpcSide, httpSide net.Listener) {
 				}
 				select {
 				case target <- &peekedConn{Conn: conn, reader: reader}:
+					delivered = true
 				case <-closed:
 					_ = conn.Close()
 				}
-			}()
+			})
 		}
-	}()
+	})
 
 	return &chanListener{conns: grpcConns, closed: closed, close: closeAll, addr: listener.Addr()},
 		&chanListener{conns: httpConns, closed: closed, close: closeAll, addr: listener.Addr()}

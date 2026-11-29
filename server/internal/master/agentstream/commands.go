@@ -12,6 +12,7 @@ import (
 	"github.com/ss497254/gloski/internal/checks"
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/proto/agentv1"
 	slogctx "github.com/veqryn/slog-context"
 )
@@ -119,13 +120,11 @@ func (svc *Service) SyncStatsStreams(wantInterval func(deviceID string) int) {
 	}
 }
 
-// ActiveBlockingJobs counts unfinished non-detached jobs on a device.
-func (svc *Service) ActiveBlockingJobs(deviceID string) int {
-	count, err := svc.jobs.ActiveBlockingCount(deviceID)
-	if err != nil {
-		return 0
-	}
-	return count
+// ActiveBlockingJobs counts unfinished non-detached jobs on a device. A
+// failed count is an error, not an idle device: the caller must not reinstall
+// an agent over jobs it cannot see.
+func (svc *Service) ActiveBlockingJobs(deviceID string) (int, error) {
+	return svc.jobs.ActiveBlockingCount(deviceID)
 }
 
 // ActiveTaskStatus returns the count of active non-service jobs on a device
@@ -234,30 +233,36 @@ func (svc *Service) StartTransfer(ctx context.Context, deviceID string, request 
 		return nil, err
 	}
 
-	go func() {
+	go routine.SafeWrap(func() {
+		// One error value, sent exactly once. A panic before the agent
+		// replies must not close done with no value (that reads as success).
+		failure := errors.New("file transfer result handler stopped unexpectedly")
 		defer func() {
 			conn.mu.Lock()
 			delete(conn.pending, id)
 			conn.mu.Unlock()
+			done <- failure
 			close(done)
 		}()
 		select {
 		case message := <-reply:
 			if message == nil {
-				done <- ErrNoAgent
+				failure = ErrNoAgent
 				return
 			}
 			result := message.GetFileResult()
 			switch {
 			case result == nil:
-				done <- errors.New("agent returned no file transfer result")
+				failure = errors.New("agent returned no file transfer result")
 			case result.GetCode() != 0:
-				done <- errors.New(result.GetMessage())
+				failure = errors.New(result.GetMessage())
+			default:
+				failure = nil
 			}
 		case <-conn.closed:
-			done <- ErrNoAgent
+			failure = ErrNoAgent
 		}
-	}()
+	})
 	return done, nil
 }
 

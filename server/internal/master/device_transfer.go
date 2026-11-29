@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ss497254/gloski/internal/httpapi"
+	"github.com/ss497254/gloski/internal/routine"
 )
 
 // maxUploadBytes bounds a single upload.
@@ -187,11 +188,15 @@ func (d *deviceHandlers) uploadToDevice(w http.ResponseWriter, r *http.Request, 
 		err     error
 	}
 	copied := make(chan copyResult, 1)
-	go func() {
+	go routine.SafeWrap(func() {
+		// Always send one result, even if the copy panics: the handler below
+		// is waiting on this channel and must not hang.
+		result := copyResult{err: errors.New("upload stopped unexpectedly")}
+		defer func() { copied <- result }()
 		written, err := io.Copy(tr.writer, content)
 		_ = tr.writer.CloseWithError(err)
-		copied <- copyResult{written: written, err: err}
-	}()
+		result = copyResult{written: written, err: err}
+	})
 
 	var copy copyResult
 	select {

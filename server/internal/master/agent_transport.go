@@ -13,6 +13,7 @@ import (
 
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/internal/tailnet"
 )
 
@@ -59,7 +60,7 @@ func (t *Tower) startAgentTransport(cfg *config.Config) {
 		return
 	}
 	logger.Warn("Tailscale is not up; remote agents cannot connect until it is (set GLOSKI_MASTER_AGENT_GRPC_HOST to bind an address explicitly)")
-	go func() {
+	go routine.SafeWrap(func() {
 		ticker := time.NewTicker(agentTailnetRetry)
 		defer ticker.Stop()
 		for {
@@ -72,7 +73,7 @@ func (t *Tower) startAgentTransport(cfg *config.Config) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 // listenAgentTailnet binds the remote agent port on every Tailscale address
@@ -109,21 +110,21 @@ func (t *Tower) listenAgentTCP(host string, port int) bool {
 // serveAgentHTTP serves plain HTTP on an agent listener. Agents use it for the
 // install script and to move file contents.
 func (t *Tower) serveAgentHTTP(listener net.Listener) {
-	go func() {
+	go routine.SafeWrap(func() {
 		server := &http.Server{Handler: t.agentHTTPHandler(), ReadHeaderTimeout: 10 * time.Second}
 		_ = server.Serve(listener)
-	}()
+	})
 }
 
 func (t *Tower) serveGRPC(listener net.Listener, label string) {
 	t.listenersMu.Lock()
 	t.listeners = append(t.listeners, listener)
 	t.listenersMu.Unlock()
-	go func() {
+	go routine.SafeWrap(func() {
 		if err := t.agentGRPCServer.Serve(listener); err != nil {
 			logger.Warn("Agent gRPC server %s stopped: %v", label, err)
 		}
-	}()
+	})
 	logger.Info("Agent gRPC listening on %s", label)
 }
 

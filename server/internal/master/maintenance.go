@@ -1,6 +1,7 @@
 package master
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/ss497254/gloski/internal/checks"
@@ -57,6 +58,10 @@ func (t *Tower) pruneJobs() {
 		}
 		if thinned > 0 {
 			logger.Info("Deleted %d old metric samples", thinned)
+		}
+		// Refresh query plans after the prune pass deleted many rows.
+		if _, err := t.db.DB().Exec(`PRAGMA optimize`); err != nil {
+			return fmt.Errorf("optimize database: %w", err)
 		}
 		if err := t.backupMaster(); err != nil {
 			return err

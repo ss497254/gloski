@@ -1,6 +1,7 @@
 package master
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/routine"
 )
 
 func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
@@ -52,7 +54,7 @@ func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
 		},
 	}
 	t.localAgentProcess = agent
-	go agent.run()
+	go routine.SafeWrap(agent.run)
 }
 
 type localAgent struct {
@@ -133,7 +135,11 @@ func (l *localAgent) startProcess() (*exec.Cmd, io.Closer, <-chan error, error) 
 	l.mu.Unlock()
 
 	exited := make(chan error, 1)
-	go func() { exited <- command.Wait() }()
+	go routine.SafeWrap(func() {
+		waitErr := errors.New("local agent wait stopped unexpectedly")
+		defer func() { exited <- waitErr }()
+		waitErr = command.Wait()
+	})
 	return command, logFile, exited, nil
 }
 

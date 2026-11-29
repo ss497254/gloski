@@ -15,6 +15,7 @@ import (
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/provisioning"
+	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/internal/tailnet"
 )
 
@@ -105,7 +106,7 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	go func() { _, _ = d.lifecycle.Install(deployment, false) }()
+	go routine.SafeWrap(func() { _, _ = d.lifecycle.Install(deployment, false) })
 	httpapi.SuccessWithMessage(w, deployment)
 }
 

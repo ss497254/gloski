@@ -1,6 +1,9 @@
 # Where to change what
 
-A high-level map of subsystems for common changes.
+A map for people working on the code. The main docs describe behaviour and
+design; [implementation-notes.md](implementation-notes.md) records exact code
+locations, symbols and tunables, and this page gives the workflows for common
+changes.
 
 ## Subsystems
 
@@ -18,6 +21,7 @@ A high-level map of subsystems for common changes.
 | System stats collection | `server/internal/system/` |
 | Config defaults and env overrides | `server/internal/config/` |
 | Logging setup, log storage and the logs endpoint | `server/internal/logger/`, `server/internal/logstore/`, `server/internal/master/logs.go` |
+| Backup and offline restore | `server/internal/master/backup.go`, `restore.go`, `maintenance.go`, `cmd/gloski/main.go` |
 | Frontend router, navigation, pages, and feature modules | `web/src/App.tsx`, `web/src/app/`, `web/src/features/` |
 | Frontend API clients | `web/src/shared/api/`, `web/src/shared/tower/` |
 

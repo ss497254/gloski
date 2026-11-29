@@ -16,6 +16,7 @@ import (
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/metrics"
+	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/internal/system"
 	"github.com/ss497254/gloski/proto/agentv1"
 	"google.golang.org/grpc/codes"
@@ -194,21 +195,6 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		terms:        make(map[string]*terminalSubscribers),
 		replayViews:  make(map[string]*TerminalOutput),
 	}
-	svc.mu.Lock()
-	if previous := svc.connections[device.ID]; previous != nil {
-		// Hang up the old stream; its teardown must not undo the new connection.
-		previous.replaced.Store(true)
-		previous.close()
-	}
-	svc.connections[device.ID] = conn
-	delete(svc.rejections, registration.GetName())
-	svc.mu.Unlock()
-	// Heartbeats no longer rewrite the device row, so clear any offline mark
-	// here: one written by a late teardown of the previous stream would
-	// otherwise survive until the next real disconnect and backdate it.
-	_ = svc.fleetSvc.ClearOffline(device.ID)
-	defer svc.disconnect(conn)
-
 	resumes := svc.reconcileJobs(device.ID, registration.GetJobs())
 
 	response := &agentv1.MasterMessage{
@@ -225,14 +211,33 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 			},
 		},
 	}
+	// Send the response before publishing the stream. A command sent by the
+	// scheduler in between would otherwise reach the agent as its first
+	// message, before it has seen the registration response, and the agent
+	// would drop the session as unknown.
 	if err := conn.send(response); err != nil {
 		return err
 	}
 
+	svc.mu.Lock()
+	if previous := svc.connections[device.ID]; previous != nil {
+		// Hang up the old stream; its teardown must not undo the new connection.
+		previous.replaced.Store(true)
+		previous.close()
+	}
+	svc.connections[device.ID] = conn
+	delete(svc.rejections, registration.GetName())
+	svc.mu.Unlock()
+	// Heartbeats no longer rewrite the device row, so clear any offline mark
+	// here: one written by a late teardown of the previous stream would
+	// otherwise survive until the next real disconnect and backdate it.
+	_ = svc.fleetSvc.ClearOffline(device.ID)
+	defer svc.disconnect(conn)
+
 	logger.Info("Agent connected over gRPC: %s (%s)", device.Name, device.ID)
 	svc.fleetSvc.Changed()
 	if svc.onConnect != nil {
-		go svc.onConnect(device.ID)
+		go routine.SafeWrap(func() { svc.onConnect(device.ID) })
 	}
 
 	// Recv blocks, so it runs on its own goroutine. Returning from this
@@ -240,20 +245,30 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 	// doing so also unblocks that goroutine.
 	incoming := make(chan *agentv1.AgentMessage)
 	receiveErr := make(chan error, 1)
-	go func() {
+	go routine.SafeWrap(func() {
+		failure := errors.New("agent receive loop stopped unexpectedly")
+		defer func() {
+			if failure != nil {
+				select {
+				case receiveErr <- failure:
+				default:
+				}
+			}
+		}()
 		for {
 			message, err := stream.Recv()
 			if err != nil {
-				receiveErr <- err
+				failure = err
 				return
 			}
 			select {
 			case incoming <- message:
 			case <-conn.closed:
+				failure = nil
 				return
 			}
 		}
-	}()
+	})
 	for {
 		select {
 		case <-conn.closed:
@@ -282,7 +297,7 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 			svc.onStats(conn.deviceID, stats)
 		}
 		if svc.onHeartbeat != nil {
-			go svc.onHeartbeat(conn.deviceID)
+			go routine.SafeWrap(func() { svc.onHeartbeat(conn.deviceID) })
 		}
 	case *agentv1.AgentMessage_JobStarted:
 		if err := svc.jobs.SetPID(message.RequestId, int(payload.JobStarted.GetPid()), payload.JobStarted.GetDetached()); err != nil {
@@ -313,7 +328,7 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 			"exit_code", result.GetExitCode(), "error", result.GetError(), "stopped", stopped)
 		svc.emitJobChange(conn.deviceID, message.RequestId)
 		if svc.onJobFinish != nil {
-			go svc.onJobFinish(message.RequestId)
+			go routine.SafeWrap(func() { svc.onJobFinish(message.RequestId) })
 		}
 		// Tell the agent the result is stored so it can drop the job.
 		_ = conn.send(&agentv1.MasterMessage{
@@ -425,7 +440,16 @@ func (svc *Service) reconcileJobs(deviceID string, states []*agentv1.JobState) [
 	held := make(map[string]bool, len(states))
 	resumes := make([]*agentv1.JobResume, 0, len(states))
 	for _, state := range states {
-		acked, active := svc.jobs.Resume(deviceID, state.GetId())
+		acked, active, err := svc.jobs.Resume(deviceID, state.GetId())
+		if err != nil {
+			// Not knowing the job's status is not the same as knowing it is
+			// gone. Keep the agent holding it and let the next reconnect
+			// settle it, rather than telling the agent to drop a live job.
+			logger.Warn("Failed to resume job %s on %s: %v", state.GetId(), deviceID, err)
+			held[state.GetId()] = true
+			resumes = append(resumes, &agentv1.JobResume{Id: state.GetId(), AckedSeq: acked})
+			continue
+		}
 		if active {
 			held[state.GetId()] = true
 			if state.GetPid() > 0 {

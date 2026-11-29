@@ -29,6 +29,7 @@ import (
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/metrics"
 	"github.com/ss497254/gloski/internal/provisioning"
+	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/internal/scripts"
 	"github.com/ss497254/gloski/internal/system"
 	"github.com/ss497254/gloski/internal/tailnet"
@@ -146,6 +147,14 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 
 	agentBinary := resolveAgentBinary(cfg.Master.AgentBinary)
 	dist := agentdist.New(builds.FS, agentBinary)
+
+	// A master killed mid-backup leaves a .tmp- snapshot behind. Clean it at
+	// startup too, not only after a successful backup.
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		if err := pruneOldBackups(filepath.Join(cfg.DataDir, backupDirName), maxBackupsKept); err != nil {
+			logger.Warn("Failed to clean backup temp dirs at startup: %v", err)
+		}
+	}
 
 	t := &Tower{
 		dist:            dist,
@@ -374,13 +383,13 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		}
 	}
 
-	go t.fleetLoop()
-	go t.maintenanceLoop()
-	go t.reconciler.loop()
-	go t.scheduler.loop()
+	go routine.SafeWrap(t.fleetLoop)
+	go routine.SafeWrap(t.maintenanceLoop)
+	go routine.SafeWrap(t.reconciler.loop)
+	go routine.SafeWrap(t.scheduler.loop)
 	t.lifecycle = newLifecycle(t)
 	t.deployAPI.lifecycle = t.lifecycle
-	go t.lifecycle.loop()
+	go routine.SafeWrap(t.lifecycle.loop)
 	t.router = t.routes()
 	t.startAgentTransport(cfg)
 	t.startLocalAgent(cfg, version)
@@ -413,10 +422,11 @@ func (t *Tower) Close() error {
 		// wait forever. Hang them up first and force the stop if that stalls.
 		t.agentService.Close()
 		stopped := make(chan struct{})
-		go func() {
+		go routine.SafeWrap(func() {
+			// Always release the shutdown wait, even on a panic.
+			defer close(stopped)
 			t.agentGRPCServer.GracefulStop()
-			close(stopped)
-		}()
+		})
 		select {
 		case <-stopped:
 		case <-time.After(agentShutdownWait):

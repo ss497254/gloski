@@ -27,7 +27,75 @@ func (t *Tower) deployTimeout() time.Duration {
 	return time.Duration(sec) * time.Second
 }
 
+// towerSettings is the whole runtime setting state. Startup load and PATCH
+// both build one of these, validate it and hand it to applySettings, so the
+// two paths cannot disagree about validation or side effects.
+type towerSettings struct {
+	LogLevel      string
+	DeviceTimeout int
+	DeployTimeout int
+}
+
+func (t *Tower) currentTowerSettings() towerSettings {
+	return towerSettings{
+		LogLevel:      logger.LevelString(),
+		DeviceTimeout: t.fleetSvc.DeviceTimeout(),
+		DeployTimeout: int(t.deployTimeout() / time.Second),
+	}
+}
+
+// applyStoredSetting overlays one stored row. A bad hand-edited row is ignored
+// at startup rather than preventing the master from booting.
+func applyStoredSetting(s *towerSettings, key, val string) bool {
+	switch key {
+	case "log_level":
+		lvl := strings.ToLower(strings.TrimSpace(val))
+		if !isValidLogLevel(lvl) {
+			return false
+		}
+		s.LogLevel = lvl
+	case "device_timeout":
+		sec, err := strconv.Atoi(val)
+		if err != nil || sec < 5 || sec > 86400 {
+			return false
+		}
+		s.DeviceTimeout = sec
+	case "deploy_timeout":
+		sec, err := strconv.Atoi(val)
+		if err != nil || sec < 10 || sec > 3600 {
+			return false
+		}
+		s.DeployTimeout = sec
+	default:
+		return false
+	}
+	return true
+}
+
+func validateTowerSettings(s towerSettings) error {
+	if !isValidLogLevel(s.LogLevel) {
+		return fmt.Errorf("%w: log_level must be debug, info, warn, or error", errInvalidSetting)
+	}
+	if s.DeviceTimeout < 5 || s.DeviceTimeout > 86400 {
+		return fmt.Errorf("%w: device_timeout must be between 5 and 86400 seconds", errInvalidSetting)
+	}
+	if s.DeployTimeout < 10 || s.DeployTimeout > 3600 {
+		return fmt.Errorf("%w: deploy_timeout must be between 10 and 3600 seconds", errInvalidSetting)
+	}
+	return nil
+}
+
+// applySettings is the single place where settings take effect in the running
+// master. It is called only after the values have been written and committed,
+// or after a valid startup load.
+func (t *Tower) applySettings(s towerSettings) {
+	logger.SetLevel(logger.ParseLevel(s.LogLevel))
+	t.fleetSvc.SetDeviceTimeout(s.DeviceTimeout)
+	t.deployTimeoutSec.Store(int64(s.DeployTimeout))
+}
+
 func (t *Tower) loadTowerSettings() {
+	settings := t.currentTowerSettings()
 	rows, err := t.db.DB().Query(`SELECT key, value FROM tower_settings`)
 	if err != nil {
 		logger.Warn("Failed to load tower settings: %v", err)
@@ -40,21 +108,11 @@ func (t *Tower) loadTowerSettings() {
 		if err := rows.Scan(&key, &val); err != nil {
 			continue
 		}
-		switch key {
-		case "log_level":
-			if isValidLogLevel(val) {
-				logger.SetLevel(logger.ParseLevel(val))
-			}
-		case "device_timeout":
-			if sec, err := strconv.Atoi(val); err == nil && sec >= 5 && sec <= 86400 {
-				t.fleetSvc.SetDeviceTimeout(sec)
-			}
-		case "deploy_timeout":
-			if sec, err := strconv.Atoi(val); err == nil && sec >= 10 && sec <= 3600 {
-				t.deployTimeoutSec.Store(int64(sec))
-			}
+		if !applyStoredSetting(&settings, key, val) {
+			logger.Warn("Ignoring invalid tower setting %s=%q", key, val)
 		}
 	}
+	t.applySettings(settings)
 }
 
 func isValidLogLevel(lvl string) bool {
@@ -67,22 +125,18 @@ func isValidLogLevel(lvl string) bool {
 }
 
 func (t *Tower) applyTowerSettings(patch towerSettingsPatch) error {
-	var lvl string
+	next := t.currentTowerSettings()
 	if patch.LogLevel != nil {
-		lvl = strings.ToLower(strings.TrimSpace(*patch.LogLevel))
-		if !isValidLogLevel(lvl) {
-			return fmt.Errorf("%w: log_level must be debug, info, warn, or error", errInvalidSetting)
-		}
+		next.LogLevel = strings.ToLower(strings.TrimSpace(*patch.LogLevel))
 	}
 	if patch.DeviceTimeout != nil {
-		if *patch.DeviceTimeout < 5 || *patch.DeviceTimeout > 86400 {
-			return fmt.Errorf("%w: device_timeout must be between 5 and 86400 seconds", errInvalidSetting)
-		}
+		next.DeviceTimeout = *patch.DeviceTimeout
 	}
 	if patch.DeployTimeout != nil {
-		if *patch.DeployTimeout < 10 || *patch.DeployTimeout > 3600 {
-			return fmt.Errorf("%w: deploy_timeout must be between 10 and 3600 seconds", errInvalidSetting)
-		}
+		next.DeployTimeout = *patch.DeployTimeout
+	}
+	if err := validateTowerSettings(next); err != nil {
+		return err
 	}
 
 	tx, err := t.db.DB().Begin()
@@ -99,18 +153,12 @@ func (t *Tower) applyTowerSettings(patch towerSettingsPatch) error {
 		return err
 	}
 
-	if patch.LogLevel != nil {
-		if err := upsert("log_level", lvl); err != nil {
-			return err
-		}
-	}
-	if patch.DeviceTimeout != nil {
-		if err := upsert("device_timeout", strconv.Itoa(*patch.DeviceTimeout)); err != nil {
-			return err
-		}
-	}
-	if patch.DeployTimeout != nil {
-		if err := upsert("deploy_timeout", strconv.Itoa(*patch.DeployTimeout)); err != nil {
+	for key, value := range map[string]string{
+		"log_level":      next.LogLevel,
+		"device_timeout": strconv.Itoa(next.DeviceTimeout),
+		"deploy_timeout": strconv.Itoa(next.DeployTimeout),
+	} {
+		if err := upsert(key, value); err != nil {
 			return err
 		}
 	}
@@ -119,16 +167,7 @@ func (t *Tower) applyTowerSettings(patch towerSettingsPatch) error {
 		return err
 	}
 
-	if patch.LogLevel != nil {
-		logger.SetLevel(logger.ParseLevel(lvl))
-	}
-	if patch.DeviceTimeout != nil {
-		t.fleetSvc.SetDeviceTimeout(*patch.DeviceTimeout)
-	}
-	if patch.DeployTimeout != nil {
-		t.deployTimeoutSec.Store(int64(*patch.DeployTimeout))
-	}
-
+	t.applySettings(next)
 	return nil
 }
 
