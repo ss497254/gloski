@@ -112,6 +112,11 @@ export function FilesProvider({ children }: FilesProviderProps) {
   } = operations
 
   const [searchQuery, setSearchQuery] = useState('')
+  const [terminal, setTerminal] = useState<{ cwd: string; sessionId: string } | null>(null)
+  const openTerminal = useCallback((entry: FileEntry) => {
+    setTerminal({ cwd: entry.path, sessionId: crypto.randomUUID() })
+  }, [])
+  const closeTerminal = useCallback(() => setTerminal(null), [])
   const [focusState, setFocusState] = useState({ path: queryPath, index: 0 })
   const focusedIndex = focusState.path === queryPath ? focusState.index : 0
   const setFocusedIndex = useCallback((index: number) => setFocusState({ path: queryPath, index }), [queryPath])
@@ -265,6 +270,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
       bulkDeleteDialog,
       newName,
       isDialogOpen,
+      terminal,
     }),
     [
       searchQuery,
@@ -277,6 +283,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
       bulkDeleteDialog,
       newName,
       isDialogOpen,
+      terminal,
     ]
   )
 
@@ -312,6 +319,8 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSelectAll,
       handleRenameEntry,
       handleSidebarUnpin,
+      openTerminal,
+      closeTerminal,
     }),
     [
       navigateTo,
@@ -343,6 +352,8 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSelectAll,
       handleRenameEntry,
       handleSidebarUnpin,
+      openTerminal,
+      closeTerminal,
     ]
   )
 

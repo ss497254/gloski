@@ -48,6 +48,8 @@ export interface FilesUiValue {
   bulkDeleteDialog: boolean
   newName: string
   isDialogOpen: boolean
+  /** Temporary terminal opened by the folder context menu, not persisted anywhere. */
+  terminal: { cwd: string; sessionId: string } | null
 }
 
 export interface FilesActionsValue {
@@ -81,6 +83,8 @@ export interface FilesActionsValue {
   handleSelectAll: () => void
   handleRenameEntry: (entry: FileEntry) => void
   handleSidebarUnpin: (id: string) => void
+  openTerminal: (entry: FileEntry) => void
+  closeTerminal: () => void
 }
 
 export const FilesDirectoryContext = createContext<FilesDirectoryValue | null>(null)

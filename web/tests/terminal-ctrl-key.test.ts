@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { ctrlByte } from '@/features/terminal/lib/ctrl-key'
+import { ctrlByte } from '@/shared/lib/ctrl-key'
 
 test('letters map to their control codes in either case', () => {
   expect(ctrlByte('c')).toBe('\x03')

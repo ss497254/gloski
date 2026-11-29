@@ -10,6 +10,7 @@
 // Steps run in order. A selector is any Playwright selector: CSS, text=Run,
 // role=button[name="Run"], [aria-label="Close"].
 //   click=<selector>          click it
+//   rightclick=<selector>     right-click it (for context menus)
 //   fill=<selector>=<value>   type into an input (replaces its content)
 //   type=<text>               type into whatever has focus (the terminal, an editor)
 //   press=<key>               press a key: Enter, Escape, Control+a
@@ -94,6 +95,8 @@ async function run(step) {
   switch (action) {
     case 'click':
       return page.locator(value).first().click()
+    case 'rightclick':
+      return page.locator(value).first().click({ button: 'right' })
     case 'fill': {
       const split = value.lastIndexOf('=')
       if (split < 0) throw new Error('fill needs <selector>=<value>')

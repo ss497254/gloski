@@ -99,6 +99,12 @@ export class TerminalResource {
     )
   }
 
+  /** End a temporary session while the page unloads, when fetch may be cancelled. */
+  closeBeacon(sessionId: string): boolean {
+    if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false
+    return navigator.sendBeacon(this.http.getFullUrl(`/terminals/${encodeURIComponent(sessionId)}/close`), '')
+  }
+
   /** Create a managed terminal connection with auto-reconnect */
   connect(options: TerminalOptions = {}): TerminalConnection {
     const url = this.getWebSocketUrl(options.cwd, options.sessionId, options.title)

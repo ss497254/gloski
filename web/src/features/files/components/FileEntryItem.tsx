@@ -1,6 +1,4 @@
-import { devicePath } from '@/app/navigation'
 import { cn } from '@/shared/lib/utils'
-import { useDevice } from '@/shared/context'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -26,7 +24,6 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
 import { getFileColor, getFileIcon } from '../lib/file-icons'
 import { formatDate, formatSize } from '../lib/file-utils'
 
@@ -48,6 +45,7 @@ interface FileEntryItemProps {
   onCopyPath: (path: string) => void
   onEdit: (entry: FileEntry) => void
   onToggleCheck: (entry: FileEntry, shiftKey: boolean) => void
+  onOpenTerminal: (entry: FileEntry) => void
   onTogglePin?: (entry: FileEntry) => void
   onCopy?: (entry: FileEntry) => void
   onCut?: (entry: FileEntry) => void
@@ -71,13 +69,13 @@ export function FileEntryItem({
   onCopyPath,
   onEdit,
   onToggleCheck,
+  onOpenTerminal,
   onTogglePin,
   onCopy,
   onCut,
   onDuplicate,
   onShowProperties,
 }: FileEntryItemProps) {
-  const { deviceId } = useDevice()
   const Icon = getFileIcon(entry.name, entry.type)
   const color = getFileColor(entry.name, entry.type)
   const itemRef = useRef<HTMLDivElement>(null)
@@ -213,11 +211,9 @@ export function FileEntryItem({
         )}
         {entry.type === 'directory' && (
           <>
-            <ContextMenuItem asChild>
-              <Link to={`${devicePath(deviceId, 'terminal')}?cwd=${encodeURIComponent(entry.path)}`}>
-                <Terminal className="h-4 w-4 mr-2" />
-                Open in Terminal
-              </Link>
+            <ContextMenuItem onClick={() => onOpenTerminal(entry)}>
+              <Terminal className="h-4 w-4 mr-2" />
+              Open in Terminal
             </ContextMenuItem>
             <ContextMenuSeparator />
             {onTogglePin && (

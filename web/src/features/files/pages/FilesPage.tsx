@@ -15,6 +15,7 @@ import {
   NewFolderDialog,
   RenameDialog,
   ResizablePreview,
+  TerminalDrawer,
 } from '../components'
 import { FilesProvider, useFilesActions, useFilesDirectory, useFilesUi, useSelectedFile } from '../context'
 import { useFilesKeyboard } from '../hooks/useFilesKeyboard'
@@ -37,6 +38,7 @@ function FilesPageContent() {
     renameDialog,
     bulkDeleteDialog,
     newName,
+    terminal,
   } = useFilesUi()
   const {
     navigateTo,
@@ -61,6 +63,8 @@ function FilesPageContent() {
     handleDelete,
     handleRename,
     handleBulkDelete,
+    openTerminal,
+    closeTerminal,
   } = useFilesActions()
 
   const selectedPaths = useFilesStore((s) => s.selectedPaths)
@@ -141,6 +145,7 @@ function FilesPageContent() {
                     onCopyPath={copyPath}
                     onEdit={handleEdit}
                     onToggleCheck={handleToggleCheck}
+                    onOpenTerminal={openTerminal}
                     onTogglePin={entry.type === 'directory' ? handleTogglePinEntry : undefined}
                   />
                 ))}
@@ -155,6 +160,16 @@ function FilesPageContent() {
             </ResizablePreview>
           )}
         </div>
+
+        {/* Temporary terminal from the folder context menu */}
+        {terminal && (
+          <TerminalDrawer
+            key={terminal.sessionId}
+            cwd={terminal.cwd}
+            sessionId={terminal.sessionId}
+            onClose={closeTerminal}
+          />
+        )}
 
         {/* Status bar */}
         <div className="border-t px-4 py-2 text-xs text-muted-foreground flex items-center gap-4 bg-muted/30">
