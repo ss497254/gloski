@@ -78,7 +78,7 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 		// Stop the agent before forgetting it. A removed device whose agent
 		// kept running would simply enrol again on its next reconnect.
 		uninstalledOnline := false
-		if err := f.agentService.Shutdown(deviceID, agentstream.ShutdownUninstall); err == nil {
+		if err := f.agentService.Shutdown(r.Context(), deviceID, agentstream.ShutdownUninstall); err == nil {
 			uninstalledOnline = f.agentService.WaitDisconnect(deviceID, 2*time.Second)
 			f.agentService.Disconnect(deviceID)
 		}

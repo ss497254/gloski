@@ -225,7 +225,7 @@ func (d *deployHandlers) handleStopDevice(w http.ResponseWriter, r *http.Request
 func (d *deployHandlers) stopDevice(ctx context.Context, device *fleet.Device) (bool, error) {
 	target, targetErr := d.deviceTarget(device.ID)
 	stopped := false
-	if err := d.agentService.Shutdown(device.ID, agentstream.ShutdownExit); err == nil {
+	if err := d.agentService.Shutdown(ctx, device.ID, agentstream.ShutdownExit); err == nil {
 		stopped = true
 	} else if targetErr != nil {
 		return false, errStopUnreachable

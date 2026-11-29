@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -55,7 +56,7 @@ func (tr *transfer) wait() error {
 }
 
 // beginTransfer registers a one-time transfer and asks the device to run it.
-func (d *deviceHandlers) beginTransfer(deviceID string, request *agentv1.FileTransfer) (*transfer, error) {
+func (d *deviceHandlers) beginTransfer(ctx context.Context, deviceID string, request *agentv1.FileTransfer) (*transfer, error) {
 	request.TransferId = uuid.NewString()
 	reader, writer := io.Pipe()
 	tr := &transfer{
@@ -73,7 +74,7 @@ func (d *deviceHandlers) beginTransfer(deviceID string, request *agentv1.FileTra
 	d.transfers[tr.id] = tr
 	d.transfersMu.Unlock()
 
-	result, err := d.agentService.StartTransfer(deviceID, request)
+	result, err := d.agentService.StartTransfer(ctx, deviceID, request)
 	if err != nil {
 		d.dropTransfer(tr.id)
 		tr.complete(err)
@@ -132,8 +133,8 @@ func (d *deviceHandlers) handleAgentTransfer(w http.ResponseWriter, r *http.Requ
 }
 
 // startDownload asks the agent to send a file range to the master.
-func (d *deviceHandlers) startDownload(deviceID, path string, offset, length int64) (*transfer, error) {
-	return d.beginTransfer(deviceID, &agentv1.FileTransfer{
+func (d *deviceHandlers) startDownload(ctx context.Context, deviceID, path string, offset, length int64) (*transfer, error) {
+	return d.beginTransfer(ctx, deviceID, &agentv1.FileTransfer{
 		Direction: agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_DOWNLOAD,
 		Path:      path,
 		Offset:    offset,
@@ -142,8 +143,8 @@ func (d *deviceHandlers) startDownload(deviceID, path string, offset, length int
 }
 
 // startUpload asks the agent to fetch a file from the master.
-func (d *deviceHandlers) startUpload(deviceID, path string) (*transfer, error) {
-	return d.beginTransfer(deviceID, &agentv1.FileTransfer{
+func (d *deviceHandlers) startUpload(ctx context.Context, deviceID, path string) (*transfer, error) {
+	return d.beginTransfer(ctx, deviceID, &agentv1.FileTransfer{
 		Direction: agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_UPLOAD,
 		Path:      path,
 	})

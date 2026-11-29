@@ -23,6 +23,8 @@ copy.
 | **disconnect policy** | Per-device setting (`keep_running` or `stop_after_grace`, overridable per service) controlling whether services stop when the agent loses its master stream. |
 | **crash loop** | Service state entered after five consecutive rapid failures (< 60s uptime), pausing restarts until manually started. |
 | **session** | One live bidirectional gRPC stream for a device. |
+| **trace ID** | The ID of one dashboard request (`X-Request-ID`), written on every master and agent log line that request causes. |
+| **log store** | `<data_dir>/logs.db` on the master: every log line from the master and from agents, read through `GET /api/logs`. |
 | **diagnosis** | An ordered chain of connection checks from the master outwards, with the first broken link as the headline. |
 | **self-test** | A read-only checklist of the master's own health, shown on the Health page. |
 | **topic subscription** | A client-selected filter on `/api/fleet/ws` (`fleet:stats`, `stats:<deviceId>`, `jobs:<deviceId>`, `job_logs:<jobId>`, `scripts`) that scopes live WebSocket updates to active views. |

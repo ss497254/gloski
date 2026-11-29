@@ -36,7 +36,7 @@ type unitRow struct {
 	Description string `json:"description"`
 }
 
-func (w *Runtime) handleHostTool(id string, request *agentv1.HostToolRequest) {
+func (w *Runtime) handleHostTool(ctx context.Context, id string, request *agentv1.HostToolRequest) {
 	result := &agentv1.HostToolResult{}
 	if request != nil {
 		raw, err := w.runHostTool(request.GetKind(), request.GetOp(), request.GetName())
@@ -48,6 +48,7 @@ func (w *Runtime) handleHostTool(id string, request *agentv1.HostToolRequest) {
 	} else {
 		result.Error = "empty host tool request"
 	}
+	logCommandFailure(ctx, "host_tool", id, result.GetError())
 	_ = w.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload:   &agentv1.AgentMessage_HostToolResult{HostToolResult: result},
@@ -155,14 +156,19 @@ func containerRuntime() (string, error) {
 }
 
 func (w *Runtime) runContainerTool(op, name string) (string, error) {
+	// Check the request before looking for Podman, so a bad name is reported
+	// as a bad name on every device, with or without Podman.
+	if op == "list" && name != "" {
+		return "", errors.New("name must be empty for list")
+	}
+	if op != "list" && !containerPattern.MatchString(name) {
+		return "", errors.New("invalid container name or ID")
+	}
 	runtime, err := containerRuntime()
 	if err != nil {
 		return "", err
 	}
 	if op == "list" {
-		if name != "" {
-			return "", errors.New("name must be empty for list")
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 		defer cancel()
 		output, err := exec.CommandContext(ctx, runtime, "ps", "-a", "--format", "json").Output()
@@ -180,9 +186,6 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 		})
 		raw, err := json.Marshal(rows)
 		return string(raw), err
-	}
-	if !containerPattern.MatchString(name) {
-		return "", errors.New("invalid container name or ID")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel()

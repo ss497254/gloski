@@ -212,17 +212,19 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 			}
 			emitted.Write(wrote)
 		}
-		// last_seq advances even when the cap drops the chunk, so a reconnect
-		// does not replay output the master has already decided to discard.
-		if _, err := tx.Exec(`UPDATE agent_jobs SET last_seq = ? WHERE id = ?`, seq, id); err != nil {
-			return nil, err
-		}
+		last = seq
 	}
 	wrote, err := appendChunk(tx, id, chunk, stderr, now, &logBytes, &truncated)
 	if err != nil {
 		return nil, err
 	}
 	emitted.Write(wrote)
+	// last_seq advances even when the cap drops the chunk, so a reconnect
+	// does not replay output the master has already decided to discard.
+	if _, err := tx.Exec(`UPDATE agent_jobs SET last_seq = ?, log_bytes = ?, log_truncated = ? WHERE id = ?`,
+		last, logBytes, truncated, id); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -239,7 +241,8 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 }
 
 // appendChunk stores one log chunk unless the job is already at its limit. The
-// chunk that crosses the limit is replaced by a single truncation notice.
+// chunk that crosses the limit is replaced by a single truncation notice. It
+// updates logBytes and truncated; the caller writes them back to the job row.
 func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time, logBytes *int64, truncated *bool) ([]byte, error) {
 	if *truncated {
 		return nil, nil
@@ -251,9 +254,6 @@ func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time
 		written = []byte(truncationNotice)
 		isStderr = true
 		*truncated = true
-		if _, err := tx.Exec(`UPDATE agent_jobs SET log_truncated = 1 WHERE id = ?`, id); err != nil {
-			return nil, err
-		}
 	}
 	startOffset := *logBytes
 	endOffset := startOffset + int64(len(written))
@@ -264,9 +264,6 @@ func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time
 		return nil, err
 	}
 	*logBytes = endOffset
-	if _, err := tx.Exec(`UPDATE agent_jobs SET log_bytes = ? WHERE id = ?`, *logBytes, id); err != nil {
-		return nil, err
-	}
 	return written, nil
 }
 
@@ -383,7 +380,10 @@ func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, err
 	}
 
 	var totalBytes int64
-	if err := t.db.QueryRow(`SELECT COALESCE(MAX(end_offset), 0) FROM agent_job_logs WHERE job_id = ?`, id).Scan(&totalBytes); err != nil {
+	if err := t.db.QueryRow(`SELECT COALESCE(log_bytes, 0) FROM agent_jobs WHERE id = ?`, id).Scan(&totalBytes); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return &LogPage{}, nil
+		}
 		return nil, err
 	}
 	if totalBytes == 0 {
@@ -424,8 +424,11 @@ func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, err
 		SELECT start_offset, end_offset, chunk
 		FROM agent_job_logs
 		WHERE job_id = ? AND end_offset > ? AND start_offset < ?
+		  AND start_offset >= (
+			SELECT COALESCE(MAX(start_offset), 0) FROM agent_job_logs
+			WHERE job_id = ? AND start_offset <= ?)
 		ORDER BY id ASC`,
-		id, rangeStart, rangeEnd)
+		id, rangeStart, rangeEnd, id, rangeStart)
 	if err != nil {
 		return nil, err
 	}

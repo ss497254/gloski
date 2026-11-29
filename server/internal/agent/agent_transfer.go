@@ -18,10 +18,11 @@ import (
 // handleTransfer moves one file over HTTP and reports the outcome on the
 // stream. The stream carries only this request and the final result, so a
 // multi-gigabyte transfer never delays terminals or commands.
-func (w *Runtime) handleTransfer(id string, transfer *agentv1.FileTransfer) {
+func (w *Runtime) handleTransfer(ctx context.Context, id string, transfer *agentv1.FileTransfer) {
 	result := &agentv1.FileResult{}
 	if err := w.runTransfer(transfer); err != nil {
 		result = fileError(err)
+		logCommandFailure(ctx, "file_transfer", id, transfer.GetPath()+": "+err.Error())
 	}
 	_ = w.send(&agentv1.AgentMessage{
 		RequestId: id,

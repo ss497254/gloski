@@ -152,7 +152,7 @@ func (t *terminalSubscribers) close() {
 
 // OpenTerminal attaches a browser to a PTY session, starting it on the agent
 // if sessionID is empty. The returned output belongs to this browser only.
-func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32, sessionID, title string) (*TerminalOutput, string, error) {
+func (svc *Service) OpenTerminal(ctx context.Context, deviceID, cwd string, cols, rows uint32, sessionID, title string) (*TerminalOutput, string, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, "", err
@@ -181,7 +181,7 @@ func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32, sessio
 			},
 		},
 	}
-	if err := conn.send(message); err != nil {
+	if err := conn.command(ctx, message); err != nil {
 		conn.mu.Lock()
 		if current := conn.terms[id]; current != nil {
 			current.remove(output)
@@ -270,12 +270,12 @@ func (svc *Service) ListTerminals(ctx context.Context, deviceID string) ([]Termi
 }
 
 // CloseTerminal closes an agent PTY session for every browser.
-func (svc *Service) CloseTerminal(deviceID, id string) error {
+func (svc *Service) CloseTerminal(ctx context.Context, deviceID, id string) error {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return err
 	}
-	return conn.send(&agentv1.MasterMessage{
+	return conn.command(ctx, &agentv1.MasterMessage{
 		RequestId: id,
 		Payload:   &agentv1.MasterMessage_TerminalClose{TerminalClose: &agentv1.TerminalClose{}},
 	})

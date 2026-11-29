@@ -76,12 +76,6 @@ func (r *Store) Get(id string) (*Device, error) {
 	return scanDevice(row)
 }
 
-// GetByToken returns a device by its private token.
-func (r *Store) GetByToken(token string) (*Device, error) {
-	row := r.db.QueryRow(`SELECT `+deviceSelectColumns+` FROM devices WHERE token = ?`, token)
-	return scanDevice(row)
-}
-
 // List returns all devices, oldest first.
 func (r *Store) List() ([]Device, error) {
 	rows, err := r.db.Query(`SELECT ` + deviceSelectColumns + ` FROM devices ORDER BY created_at ASC`)
@@ -101,12 +95,13 @@ func (r *Store) List() ([]Device, error) {
 	return result, rows.Err()
 }
 
-// UpdateHeartbeat refreshes liveness and cached stats for a device.
-func (r *Store) UpdateHeartbeat(id string, stats *system.Stats, at time.Time) error {
+// SaveStats stores when a device was last seen and its latest stats. It leaves
+// the offline fields alone: registration clears them, and this also runs just
+// before a device is marked offline.
+func (r *Store) SaveStats(id string, stats *system.Stats, at time.Time) error {
 	_, err := r.db.Exec(`
 		UPDATE devices
-		SET last_seen = ?, updated_at = ?, stats_json = ?,
-		    offline_since = NULL, offline_reason = ''
+		SET last_seen = ?, updated_at = ?, stats_json = ?
 		WHERE id = ?`, at, at, marshalStats(stats), id,
 	)
 	return err

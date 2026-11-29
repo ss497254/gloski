@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"sort"
@@ -26,6 +27,12 @@ const (
 	// after a reconnect. Older output is dropped first; the master marks the
 	// gap in the log.
 	jobReplayBytes = 4 << 20
+	// Output is gathered into chunks of up to jobChunkBytes, or whatever
+	// arrived within jobChunkDelay. A command that prints a line at a time
+	// would otherwise cost the master one message and one database write per
+	// line.
+	jobChunkBytes = 32 << 10
+	jobChunkDelay = 100 * time.Millisecond
 )
 
 type outputChunk struct {
@@ -39,6 +46,7 @@ type outputChunk struct {
 // whether a stream is connected.
 type job struct {
 	id     string
+	trace  string // trace ID of the request that started the job, for its log lines
 	cancel context.CancelFunc
 	done   chan struct{} // closed once the process has exited
 
@@ -49,6 +57,12 @@ type job struct {
 	size    int
 	lastSeq uint64 // newest chunk produced
 	sentSeq uint64 // newest chunk handed to the stream
+
+	// pending is output not yet cut into a chunk; pendingTimer cuts it after
+	// jobChunkDelay if it does not fill up first.
+	pending       []byte
+	pendingStderr bool
+	pendingTimer  *time.Timer
 
 	pid                int
 	startTime          uint64
@@ -102,15 +116,21 @@ func buildJobEnv(extra map[string]string) []string {
 
 // startJob runs a command. The job is registered before this returns so a
 // Cancel that follows immediately on the stream always finds it.
-func (w *Runtime) startJob(id string, request *agentv1.RunJob) {
+func (w *Runtime) startJob(ctx context.Context, id string, request *agentv1.RunJob) {
 	if request.GetDetach() {
 		w.startDetachedJob(id, request)
+		w.mu.Lock()
+		j := w.jobs[id]
+		w.mu.Unlock()
+		if j != nil {
+			j.mu.Lock()
+			j.trace = logger.Trace(ctx)
+			j.mu.Unlock()
+		}
 		return
 	}
-	var (
-		ctx    context.Context
-		cancel context.CancelFunc
-	)
+	trace := logger.Trace(ctx)
+	var cancel context.CancelFunc
 	if timeoutSec := request.GetTimeoutSec(); timeoutSec > 0 {
 		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	} else {
@@ -118,6 +138,7 @@ func (w *Runtime) startJob(id string, request *agentv1.RunJob) {
 	}
 	j := &job{
 		id:                 id,
+		trace:              trace,
 		cancel:             cancel,
 		done:               make(chan struct{}),
 		cwd:                strings.TrimSpace(request.GetCwd()),
@@ -227,30 +248,60 @@ func (o *jobOutput) Write(data []byte) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
-	chunk := make([]byte, len(data))
-	copy(chunk, data)
-
 	j := o.job
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	// stdout and stderr share one buffer so their order is kept; a switch
+	// between them ends the chunk.
+	if len(j.pending) > 0 && j.pendingStderr != o.stderr {
+		j.cutPendingLocked()
+	}
+	j.pendingStderr = o.stderr
+	j.pending = append(j.pending, data...)
+	if len(j.pending) >= jobChunkBytes {
+		j.cutPendingLocked()
+		o.runtime.flushLocked(j)
+	} else if j.pendingTimer == nil {
+		j.pendingTimer = time.AfterFunc(jobChunkDelay, func() {
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			j.cutPendingLocked()
+			o.runtime.flushLocked(j)
+		})
+	}
+	return len(data), nil
+}
+
+// cutPendingLocked turns the gathered output into the next numbered chunk.
+// Callers hold j.mu.
+func (j *job) cutPendingLocked() {
+	if j.pendingTimer != nil {
+		j.pendingTimer.Stop()
+		j.pendingTimer = nil
+	}
+	if len(j.pending) == 0 {
+		return
+	}
 	j.lastSeq++
-	j.chunks = append(j.chunks, outputChunk{seq: j.lastSeq, data: chunk, stderr: o.stderr})
-	j.size += len(chunk)
+	j.chunks = append(j.chunks, outputChunk{seq: j.lastSeq, data: j.pending, stderr: j.pendingStderr})
+	j.size += len(j.pending)
+	j.pending = nil
 	for j.size > jobReplayBytes && len(j.chunks) > 1 {
 		j.size -= len(j.chunks[0].data)
 		j.chunks[0].data = nil
 		j.chunks = j.chunks[1:]
 	}
-	o.runtime.flushLocked(j)
-	return len(data), nil
 }
 
 func (w *Runtime) finishJob(j *job, code int, message string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	j.cutPendingLocked()
 	j.finished = true
 	j.exitCode = int32(code)
 	j.errMsg = message
+	slog.InfoContext(logger.WithTrace(context.Background(), j.trace), "job finished",
+		logger.KeyJob, j.id, "exit_code", code, "error", message)
 	w.flushLocked(j)
 }
 

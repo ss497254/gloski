@@ -42,7 +42,7 @@ func TestTerminalReattachTransport(t *testing.T) {
 		t.Fatalf("unexpected terminal list: %+v", info)
 	}
 
-	if _, _, err := tower.agentService.OpenTerminal(deviceID, "", 80, 24, "sess-1", "Build"); err != nil {
+	if _, _, err := tower.agentService.OpenTerminal(context.Background(), deviceID, "", 80, 24, "sess-1", "Build"); err != nil {
 		t.Fatal(err)
 	}
 	select {

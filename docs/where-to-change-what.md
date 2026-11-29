@@ -17,6 +17,7 @@ A high-level map of subsystems for common changes.
 | Filesystem policy & operations | `server/internal/files/` |
 | System stats collection | `server/internal/system/` |
 | Config defaults and env overrides | `server/internal/config/` |
+| Logging setup, log storage and the logs endpoint | `server/internal/logger/`, `server/internal/logstore/`, `server/internal/master/logs.go` |
 | Frontend router, navigation, pages, and feature modules | `web/src/App.tsx`, `web/src/app/`, `web/src/features/` |
 | Frontend API clients | `web/src/shared/api/`, `web/src/shared/tower/` |
 
@@ -48,7 +49,8 @@ A high-level map of subsystems for common changes.
 make build
 cd server && go test ./...
 cd server && go test -race ./internal/...
-cd web && bun run type-check && bun test && bun run build
+cd web && bun run type-check && bun run test && bun run build
+make ui-check   # after a UI change: every page at desktop and phone size
 ```
 
 Also verify transport, lifecycle, job, file, or terminal changes against a

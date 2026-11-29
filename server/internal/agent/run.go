@@ -32,6 +32,9 @@ const (
 	// A session that lasted this long was healthy, so the next reconnect
 	// starts from the shortest delay again.
 	stableSession = time.Minute
+	// shutdownGrace is how long an agent told to stop waits for the master to
+	// read its last messages before it stops anyway.
+	shutdownGrace = 2 * time.Second
 )
 
 var errDisconnected = errors.New("not connected to master")
@@ -57,14 +60,6 @@ func Run(cfg *config.Config, version string) error {
 		name = "gloski-agent"
 	}
 
-	statsStore := system.NewStore(300)
-	// The agent serves no WebSocket clients. A hub with no Run loop would only
-	// fill its channel and warn on every sample, so the collector keeps the
-	// latest stats in the store without broadcasting them.
-	collector := system.NewCollector(statsStore, nil, 2*time.Second)
-	collector.Start()
-	defer collector.Stop()
-
 	// One context ends the agent, whether from a signal or a Shutdown command
 	// from the master. A context cannot be "used up" the way a signal read
 	// from a channel can, so every loop below sees the stop.
@@ -82,13 +77,18 @@ func Run(cfg *config.Config, version string) error {
 		}
 	}
 
+	// Everything the agent logs from here on is also queued for the master.
+	logs := &logBuffer{}
+	logger.SetSink(logs)
+
 	worker := &Runtime{
+		logs:             logs,
 		cfg:              cfg,
 		version:          version,
 		name:             name,
 		machineID:        machineID(),
 		buildHash:        buildHash(),
-		stats:            system.NewService(statsStore, nil),
+		stats:            system.NewService(system.NewCollector()),
 		files:            files.NewService(cfg),
 		shutdown:         shutdown,
 		jobs:             make(map[string]*job),
@@ -169,7 +169,9 @@ type Runtime struct {
 	disconnectTimer    *time.Timer
 	disconnectGen      uint64
 	statsRateCh        chan int
+	logs               *logBuffer // nil in tests that do not ship logs
 	uninstall          atomic.Bool
+	stopping           atomic.Bool // a Shutdown from the master is being obeyed
 }
 
 func (w *Runtime) connectOnce(ctx context.Context) error {
@@ -261,11 +263,18 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 	finish := func() { once.Do(func() { close(sessionDone) }) }
 	go w.heartbeatLoop(sessionDone, interval, statsRateCh, finish)
 	go w.receiveLoop(stream, sessionDone, finish)
+	go w.shipLogs(sessionDone)
 
 	select {
 	case <-ctx.Done():
 		return nil
 	case <-sessionDone:
+		if w.stopping.Load() {
+			// Shutting down on the master's request: do not report a lost
+			// session and reconnect, just wait for the stop.
+			<-ctx.Done()
+			return nil
+		}
 		return errors.New("master stream closed")
 	}
 }
@@ -375,6 +384,11 @@ func (w *Runtime) receiveLoop(stream agentv1.Agent_ConnectClient, done <-chan st
 	for {
 		message, err := stream.Recv()
 		if err != nil {
+			if w.stopping.Load() {
+				// The master read everything we sent before closing: stop now.
+				w.shutdown()
+				return
+			}
 			select {
 			case <-done:
 			default:
@@ -387,21 +401,22 @@ func (w *Runtime) receiveLoop(stream agentv1.Agent_ConnectClient, done <-chan st
 }
 
 func (w *Runtime) handle(message *agentv1.MasterMessage) {
+	ctx := commandContext(message)
 	switch payload := message.Payload.(type) {
 	case *agentv1.MasterMessage_RunJob:
-		w.startJob(message.RequestId, payload.RunJob)
+		w.startJob(ctx, message.RequestId, payload.RunJob)
 	case *agentv1.MasterMessage_Cancel:
 		w.cancelJob(message.RequestId)
 	case *agentv1.MasterMessage_JobAck:
 		w.forgetJob(message.RequestId)
 	case *agentv1.MasterMessage_FileRequest:
-		go w.handleFile(message.RequestId, payload.FileRequest)
+		go w.handleFile(ctx, message.RequestId, payload.FileRequest)
 	case *agentv1.MasterMessage_FileTransfer:
-		go w.handleTransfer(message.RequestId, payload.FileTransfer)
+		go w.handleTransfer(ctx, message.RequestId, payload.FileTransfer)
 	case *agentv1.MasterMessage_ProcessRequest:
 		go w.handleProcesses(message.RequestId, payload.ProcessRequest)
 	case *agentv1.MasterMessage_HostTool:
-		go w.handleHostTool(message.RequestId, payload.HostTool)
+		go w.handleHostTool(ctx, message.RequestId, payload.HostTool)
 	case *agentv1.MasterMessage_CheckRequest:
 		go w.handleCheck(message.RequestId, payload.CheckRequest)
 	case *agentv1.MasterMessage_TerminalOpen:
@@ -424,6 +439,14 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		if payload.Shutdown.GetUninstall() {
 			w.uninstall.Store(true)
 		}
-		w.shutdown()
+		// Cancelling resets the stream at once and drops whatever is still
+		// queued on it, including the log lines that say why the agent
+		// stopped. So send them, close our side of the stream, and stop when
+		// the master has read it to the end (receiveLoop) or after a short
+		// wait if the master never answers.
+		w.stopping.Store(true)
+		w.flushLogs()
+		w.detach()
+		time.AfterFunc(shutdownGrace, w.shutdown)
 	}
 }

@@ -1,48 +1,44 @@
 package logger
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
 	"testing"
 )
 
-func TestRotatingFileCapsSizeAndKeepsSingleBackup(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "agent.log")
+func TestSinkReceivesJSONWithTraceFromContext(t *testing.T) {
+	var buffer bytes.Buffer
+	SetSink(&buffer)
+	t.Cleanup(func() { SetSink(nil) })
 
-	rf, err := NewRotatingFile(path, 100)
-	if err != nil {
-		t.Fatal(err)
+	ctx := WithTrace(context.Background(), "trace-1")
+	if got := Trace(ctx); got != "trace-1" {
+		t.Fatalf("Trace = %q, want trace-1", got)
 	}
-	defer rf.Close()
+	slog.InfoContext(ctx, "agent command", KeyDevice, "dev-1", "kind", "run_job")
 
-	chunk := strings.Repeat("a", 60) + "\n"
-	for i := 0; i < 6; i++ {
-		if _, err := rf.Write([]byte(chunk)); err != nil {
-			t.Fatal(err)
+	var line map[string]any
+	if err := json.Unmarshal(buffer.Bytes(), &line); err != nil {
+		t.Fatalf("sink did not receive one JSON line: %v (%q)", err, buffer.String())
+	}
+	for key, want := range map[string]string{
+		"msg": "agent command", "level": "INFO", KeyTrace: "trace-1", KeyDevice: "dev-1", "kind": "run_job",
+	} {
+		if line[key] != want {
+			t.Errorf("%s = %v, want %s", key, line[key], want)
 		}
 	}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	// The printf helpers reach the sink too, without a trace.
+	buffer.Reset()
+	Warn("disk %s is full", "/data")
+	line = nil
+	if err := json.Unmarshal(buffer.Bytes(), &line); err != nil || line["msg"] != "disk /data is full" {
+		t.Fatalf("helper line = %v, %v", line, err)
 	}
-	if info.Size() > 100 {
-		t.Fatalf("active log size = %d, want <= 100", info.Size())
-	}
-	backupInfo, err := os.Stat(path + ".1")
-	if err != nil {
-		t.Fatalf("expected backup log %s.1: %v", path, err)
-	}
-	if backupInfo.Size() > 100 {
-		t.Fatalf("backup log size = %d, want <= 100", backupInfo.Size())
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 2 {
-		t.Fatalf("expected exactly 2 log files, got %d", len(entries))
+	if _, ok := line[KeyTrace]; ok {
+		t.Fatal("a line without a trace must not carry the key")
 	}
 }

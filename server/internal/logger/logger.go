@@ -1,13 +1,42 @@
-// Package logger is the process log shared by the master and the agent. It
-// wraps slog with printf-style helpers so call sites stay short.
+// Package logger is the process log shared by the master and the agent. It is
+// a thin setup layer over log/slog:
+//
+//   - readable text goes to stdout, or to a rotating file (lumberjack);
+//   - the same records, as JSON, go to an optional sink, which is how logs
+//     reach the master's log store;
+//   - attributes carried in a context.Context, such as the trace ID, are added
+//     to every line (slog-context).
+//
+// New code should log with slog.InfoContext(ctx, "message", "key", value) so a
+// line carries its trace ID and searchable attributes. The printf helpers
+// below remain for the many call sites that only have a sentence to say.
 package logger
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+
+	slogctx "github.com/veqryn/slog-context"
+	"gopkg.in/natefinch/lumberjack.v2"
+)
+
+// Attribute keys shared by the master and the agent. The log store indexes
+// these, so use them instead of inventing synonyms.
+const (
+	// KeyTrace is the ID of the browser request (or background run) that
+	// caused a line. The same value appears on master and agent lines.
+	KeyTrace = "trace"
+	// KeyDevice is the ID of the device a line is about.
+	KeyDevice = "device"
+	// KeyRequest is the ID of one master-to-agent command.
+	KeyRequest = "request"
+	// KeyJob is a job ID.
+	KeyJob = "job"
 )
 
 // ParseLevel converts a string log level to slog.Level.
@@ -27,129 +56,89 @@ func ParseLevel(s string) slog.Level {
 }
 
 var (
-	level      = new(slog.LevelVar)
-	outputMu   sync.Mutex
-	outputFile *RotatingFile
+	level = new(slog.LevelVar)
+
+	mu         sync.Mutex
+	output     io.Writer = os.Stdout
+	outputFile io.Closer
+	sink       io.Writer
 )
 
 func init() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: level,
-	})))
+	rebuildLocked()
 }
 
-// RotatingFile is an io.WriteCloser that caps a log file at maxBytes and keeps
-// at most one rotated backup (<path>.1).
-type RotatingFile struct {
-	path     string
-	maxBytes int64
-
-	mu   sync.Mutex
-	file *os.File
-	size int64
-}
-
-// NewRotatingFile opens path for appending and rotates it to <path>.1 once
-// writes would exceed maxBytes.
-func NewRotatingFile(path string, maxBytes int64) (*RotatingFile, error) {
-	if maxBytes <= 0 {
-		maxBytes = 1 << 20
+// rebuildLocked installs the default logger for the current output and sink.
+func rebuildLocked() {
+	options := &slog.HandlerOptions{Level: level}
+	handlers := []slog.Handler{slog.NewTextHandler(output, options)}
+	if sink != nil {
+		handlers = append(handlers, slog.NewJSONHandler(sink, options))
 	}
+	slog.SetDefault(slog.New(slogctx.NewHandler(slog.NewMultiHandler(handlers...), nil)))
+}
+
+// megabytes converts a byte limit to lumberjack's unit, which is whole
+// megabytes with a minimum of one.
+func megabytes(maxBytes int64) int {
+	mb := int(maxBytes >> 20)
+	if mb < 1 {
+		mb = 1
+	}
+	return mb
+}
+
+// NewRotatingFile opens a log file that is rotated once it reaches maxBytes
+// (rounded to whole megabytes), keeping one older file beside it.
+func NewRotatingFile(path string, maxBytes int64) (io.WriteCloser, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
+	file := &lumberjack.Logger{Filename: path, MaxSize: megabytes(maxBytes), MaxBackups: 1}
+	// lumberjack opens lazily; write nothing but fail now if the path is bad.
+	if _, err := file.Write(nil); err != nil {
 		return nil, err
 	}
-	var size int64
-	if info, statErr := file.Stat(); statErr == nil {
-		size = info.Size()
-	}
-	return &RotatingFile{
-		path:     path,
-		maxBytes: maxBytes,
-		file:     file,
-		size:     size,
-	}, nil
+	return file, nil
 }
 
-// Write appends p to the log file, rotating to <path>.1 before exceeding maxBytes.
-func (r *RotatingFile) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.file == nil {
-		return 0, os.ErrClosed
-	}
-	if r.size > 0 && r.size+int64(len(p)) > r.maxBytes {
-		if err := r.rotateLocked(); err != nil {
-			return 0, err
-		}
-	}
-	n, err := r.file.Write(p)
-	r.size += int64(n)
-	return n, err
-}
-
-func (r *RotatingFile) rotateLocked() error {
-	if r.file != nil {
-		_ = r.file.Close()
-		r.file = nil
-	}
-	_ = os.Rename(r.path, r.path+".1")
-	file, err := os.OpenFile(r.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	r.file = file
-	r.size = 0
-	return nil
-}
-
-// Close closes the underlying file.
-func (r *RotatingFile) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.file == nil {
-		return nil
-	}
-	err := r.file.Close()
-	r.file = nil
-	return err
-}
-
-// SetOutputFile directs package logger output to a size-bounded rotating file.
+// SetOutputFile sends the readable log to a rotating file instead of stdout.
 func SetOutputFile(path string, maxBytes int64) error {
-	rf, err := NewRotatingFile(path, maxBytes)
+	file, err := NewRotatingFile(path, maxBytes)
 	if err != nil {
 		return err
 	}
-	outputMu.Lock()
-	prev := outputFile
-	outputFile = rf
-	slog.SetDefault(slog.New(slog.NewTextHandler(rf, &slog.HandlerOptions{
-		Level: level,
-	})))
-	outputMu.Unlock()
-	if prev != nil {
-		_ = prev.Close()
+	mu.Lock()
+	previous := outputFile
+	output, outputFile = file, file
+	rebuildLocked()
+	mu.Unlock()
+	if previous != nil {
+		_ = previous.Close()
 	}
 	return nil
 }
 
-// CloseOutputFile switches package logger output back to stdout and closes any
-// active rotating log file.
+// CloseOutputFile switches the readable log back to stdout and closes the
+// log file, if one is open.
 func CloseOutputFile() {
-	outputMu.Lock()
-	prev := outputFile
-	outputFile = nil
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: level,
-	})))
-	outputMu.Unlock()
-	if prev != nil {
-		_ = prev.Close()
+	mu.Lock()
+	previous := outputFile
+	output, outputFile = os.Stdout, nil
+	rebuildLocked()
+	mu.Unlock()
+	if previous != nil {
+		_ = previous.Close()
 	}
+}
+
+// SetSink also sends every record to w as one JSON object per Write call. The
+// writer must not block and must not log. A nil writer removes the sink.
+func SetSink(w io.Writer) {
+	mu.Lock()
+	sink = w
+	rebuildLocked()
+	mu.Unlock()
 }
 
 // SetLevel sets the global log level.
@@ -169,6 +158,23 @@ func LevelString() string {
 	default:
 		return "info"
 	}
+}
+
+type traceKey struct{}
+
+// WithTrace returns a context whose log lines carry the trace ID, and from
+// which Trace can read it back to pass it on to another process.
+func WithTrace(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(slogctx.Prepend(ctx, KeyTrace, id), traceKey{}, id)
+}
+
+// Trace returns the trace ID carried by ctx, or "".
+func Trace(ctx context.Context) string {
+	id, _ := ctx.Value(traceKey{}).(string)
+	return id
 }
 
 // Debug logs a message at debug level.

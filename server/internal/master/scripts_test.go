@@ -165,7 +165,7 @@ func TestReconcilerRestartPolicyAndCrashLoop(t *testing.T) {
 	now := time.Now().UTC()
 	// Simulate 4 rapid failures followed by a 5th failure -> crash_loop.
 	for i := 0; i < serviceCrashLoopLimit; i++ {
-		job, err := tower.agentService.RunJob(dev.ID, "./api", "")
+		job, err := tower.agentService.RunJob(context.Background(), dev.ID, "./api", "")
 		if err == nil || job != nil {
 			t.Fatal("expected RunJob on offline device to fail")
 		}

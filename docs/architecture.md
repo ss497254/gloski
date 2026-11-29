@@ -71,8 +71,9 @@ keeps running them, buffers their output, and replays it on reconnect.
 metric sampling, 1-hour rolling window) → dashboard and `/api/fleet/ws`.
 
 **Jobs** — browser `POST /api/devices/{id}/api/jobs` → master stores job →
-gRPC run command → agent executes → output chunks streamed back → master
-persists logs → browser polls logs.
+gRPC run command → agent executes → sequenced output chunks stream back → master
+persists byte-indexed logs and streams live deltas over `/api/fleet/ws` (with
+tail-first HTTP log pagination).
 
 **Files / terminal** — browser HTTP/WS → master → matching gRPC request →
 agent. Downloads and uploads switch to one HTTP request on the agent port;
@@ -87,6 +88,7 @@ browser never holds an agent credential.
 | `/devices` | Device list and agent deployment |
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
 | `/health` | Master self-test, fleet health verdict, and check matrix |
+| `/logs` | Log lines from the master and every agent, with filters and trace following |
 | `/devices/:deviceId` | Device overview: live stats, metric history charts (CPU/memory/disk/load/network), disks & filesystems, host & interfaces |
 | `/devices/:deviceId/files` · `/terminal` · `/jobs` · `/settings` | Device tools & agent settings |
 | `/settings` | Appearance, Master Behaviour settings, maintenance/backups, and tower info |

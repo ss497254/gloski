@@ -1,15 +1,17 @@
 package agentstream
 
 import (
+	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
+	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
 type connection struct {
 	deviceID string
-	token    string
 	stream   agentv1.Agent_ConnectServer
 	// arch and buildHash describe the agent binary on the other end.
 	arch      string
@@ -81,4 +83,29 @@ func (conn *connection) terminalOutput(id string, output *agentv1.TerminalOutput
 	if output.GetClosed() {
 		subscribers.close()
 	}
+}
+
+// command sends a master command stamped with the trace ID carried by ctx and
+// logs that it was sent. Actions are logged at info level, routine commands at
+// debug level, and a failed send as a warning.
+func (conn *connection) command(ctx context.Context, message *agentv1.MasterMessage) error {
+	message.TraceId = logger.Trace(ctx)
+	err := conn.send(message)
+
+	kind, routine := message.Describe()
+	level := slog.LevelInfo
+	if routine {
+		level = slog.LevelDebug
+	}
+	attrs := []slog.Attr{
+		slog.String("kind", kind),
+		slog.String(logger.KeyDevice, conn.deviceID),
+		slog.String(logger.KeyRequest, message.GetRequestId()),
+	}
+	if err != nil {
+		level = slog.LevelWarn
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	slog.LogAttrs(ctx, level, "agent command sent", attrs...)
+	return err
 }

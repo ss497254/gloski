@@ -25,6 +25,7 @@ import (
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/logstore"
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/metrics"
 	"github.com/ss497254/gloski/internal/provisioning"
@@ -75,6 +76,7 @@ type Tower struct {
 	checkStore  *checks.Store
 	actionStore *actions.Store
 	metricStore *metrics.Store
+	logStore    *logstore.Store // nil if logs.db could not be opened
 	scriptStore *scripts.Store
 	reconciler  *serviceReconciler
 	scheduler   *taskScheduler
@@ -169,6 +171,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		metricStore:     metricStore,
 		scriptStore:     scripts.NewStore(db),
 	}
+	t.openLogStore()
 	t.reconciler = newServiceReconciler(t.scriptStore, fleetSvc, agentService, t.stop)
 	t.scheduler = newTaskScheduler(t.scriptStore, fleetSvc, agentService, t.stop)
 	dispatchLocks := &deviceDispatchLocker{}
@@ -428,6 +431,7 @@ func (t *Tower) Close() error {
 	if t.agentSocketPath != "" {
 		_ = os.Remove(t.agentSocketPath)
 	}
+	t.closeLogStore()
 	return t.db.Close()
 }
 

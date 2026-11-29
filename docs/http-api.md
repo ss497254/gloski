@@ -42,17 +42,36 @@ The SPA fallback knows the browser's routes. A known route returns `200` with
 so the browser can render its own not-found page. Missing assets and unknown
 `/api/*` paths return `404` without the SPA.
 
-## Request logs and correlation
+## Request logs and tracing
 
 The dashboard sends `X-Request-ID` on every API call. The master copies it into
-the response header and writes one `api id=...` line per call with the method,
-path, status, elapsed time and capped JSON request/response bodies. Values of
-fields named like tokens, passwords or keys are replaced with `[redacted]`;
+the response header and uses it as the **trace ID**: it is on the `api` log line
+for the call, on every command the master sends to an agent because of it, and
+on the lines the agent writes while handling that command. Asking
+`GET /api/logs?trace=<id>` therefore returns the whole story of one click,
+across the master and the device.
+
+The `api` line carries `method`, `path`, `status`, `ms`, the device ID for
+device routes, and capped JSON request/response bodies (`req`, `res`). Values
+of fields named like tokens, passwords or keys are replaced with `[redacted]`;
 file downloads, uploads and WebSocket traffic are never included in a body.
-Reads are logged at `debug`, writes and failures at `info`, so
-`GLOSKI_LOG_LEVEL=debug` shows the full flow. In the browser, the same id
-appears in the console arrows (`[gloski] ->` and `<-`), making it possible to
-match a click to a master log line.
+Reads are logged at `debug`, writes at `info`, `4xx` at `warn` and `5xx` at
+`error`, so `GLOSKI_LOG_LEVEL=debug` shows the full flow. In the browser, the
+same id appears in the console arrows (`[gloski] ->` and `<-`).
+
+## Logs
+
+Route is **auth**.
+
+| Method | Path | Query | Response |
+|---|---|---|---|
+| `GET` | `/api/logs` | `device` (device ID), `source` (`master` \| `agent`), `level` (lowest level to return: `debug`, `info`, `warn`, `error`), `trace`, `q` (text in the message or attributes), `before` (return lines older than this `id`), `limit` (default 200, max 1000) | wrapped `{"logs":[LogEntry]}`, newest first |
+
+A `LogEntry` has `id`, `time`, `level`, `source`, optional `device_id` and
+`trace`, `msg`, and `attrs` (the remaining attributes as a JSON object, for
+example `kind`, `request`, `job`, `exit_code`, `error`). Master and agent lines
+are in the same list. Agent lines arrive in batches every 2 seconds, so they
+can trail the master's by a moment. Lines are kept for 7 days, up to 500,000.
 
 ## Common errors
 

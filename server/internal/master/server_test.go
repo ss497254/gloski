@@ -52,6 +52,7 @@ func TestUnknownSPARouteReturns404WithIndex(t *testing.T) {
 		"/devices/abc/settings":     http.StatusOK,
 		"/settings":                 http.StatusOK,
 		"/health":                   http.StatusOK,
+		"/logs":                     http.StatusOK,
 		"/scripts":                  http.StatusOK,
 		"/fleet/abc":                http.StatusOK,
 		"/servers/abc/anything":     http.StatusOK,

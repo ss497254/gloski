@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +82,7 @@ func TestParseContainersPodmanShapes(t *testing.T) {
 func TestHandleHostToolReportsInvalidRequest(t *testing.T) {
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 4)}
 	w := &Runtime{stream: stream}
-	w.handleHostTool("req-1", &agentv1.HostToolRequest{
+	w.handleHostTool(context.Background(), "req-1", &agentv1.HostToolRequest{
 		Kind: "service",
 		Op:   "start",
 		Name: "bad;id",

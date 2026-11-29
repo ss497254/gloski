@@ -45,7 +45,7 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		err error
 	)
 	if request.ScriptID != "" || request.RunKind != "" || request.Detach || request.StopCommand != "" || request.OnDisconnect != "" {
-		job, err = d.agentService.RunJobWithOptions(deviceID, request.Command, request.CWD, agentstream.JobRunOptions{
+		job, err = d.agentService.RunJobWithOptions(r.Context(), deviceID, request.Command, request.CWD, agentstream.JobRunOptions{
 			ScriptID:     request.ScriptID,
 			RunKind:      request.RunKind,
 			Detach:       request.Detach,
@@ -53,7 +53,7 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 			OnDisconnect: request.OnDisconnect,
 		})
 	} else {
-		job, err = d.agentService.RunJob(deviceID, request.Command, request.CWD)
+		job, err = d.agentService.RunJob(r.Context(), deviceID, request.Command, request.CWD)
 	}
 	if err != nil {
 		d.writeDeviceError(w, deviceID, err)
@@ -109,7 +109,7 @@ func (d *deviceHandlers) handleCancelJob(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if err := d.agentService.CancelJob(job.DeviceID, job.ID, "cancelled by user"); err != nil {
+	if err := d.agentService.CancelJob(r.Context(), job.DeviceID, job.ID, "cancelled by user"); err != nil {
 		writeAgentError(w, err)
 		return
 	}

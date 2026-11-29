@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync"
@@ -195,9 +196,9 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 			if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
 				(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
 				if h.reconciler != nil {
-					h.reconciler.cancelJobOnce(target.DeviceID, job.ID, "service disabled, converted, or target removed")
+					h.reconciler.cancelJobOnce(r.Context(), target.DeviceID, job.ID, "service disabled, converted, or target removed")
 				} else {
-					_ = h.agentService.CancelJob(target.DeviceID, job.ID, "service disabled, converted, or target removed")
+					_ = h.agentService.CancelJob(r.Context(), target.DeviceID, job.ID, "service disabled, converted, or target removed")
 				}
 			}
 		}
@@ -219,7 +220,7 @@ func (h *scriptHandlers) handleDeleteScript(w http.ResponseWriter, r *http.Reque
 		if target.CurrentJobID != "" && h.agentService.Connected(target.DeviceID) {
 			if job, err := h.agentService.GetJob(target.CurrentJobID); err == nil &&
 				(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
-				_ = h.agentService.CancelJob(target.DeviceID, job.ID, "script deleted")
+				_ = h.agentService.CancelJob(r.Context(), target.DeviceID, job.ID, "script deleted")
 			}
 		}
 	}
@@ -285,13 +286,13 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 	now := time.Now().UTC()
 	results := make([]scripts.RunResult, 0, len(deviceIDs))
 	for _, deviceID := range deviceIDs {
-		results = append(results, h.runTarget(now, *sc, targetByDevice[deviceID], deviceID, req.Command, req.CWD, env))
+		results = append(results, h.runTarget(r.Context(), now, *sc, targetByDevice[deviceID], deviceID, req.Command, req.CWD, env))
 	}
 	h.emitChange(sc.ID, false)
 	httpapi.SuccessWithMessage(w, map[string]interface{}{"results": results})
 }
 
-func (h *scriptHandlers) runTarget(now time.Time, sc scripts.Script, target *scripts.Target, deviceID, cmdOverride, cwdOverride string, env map[string]string) scripts.RunResult {
+func (h *scriptHandlers) runTarget(ctx context.Context, now time.Time, sc scripts.Script, target *scripts.Target, deviceID, cmdOverride, cwdOverride string, env map[string]string) scripts.RunResult {
 	if h.dispatchLocks != nil {
 		unlock := h.dispatchLocks.lock(deviceID)
 		defer unlock()
@@ -323,7 +324,7 @@ func (h *scriptHandlers) runTarget(now time.Time, sc scripts.Script, target *scr
 		cwd = cwdOverride
 	}
 
-	job, err := h.agentService.RunJobWithOptions(deviceID, cmd, cwd, agentstream.JobRunOptions{
+	job, err := h.agentService.RunJobWithOptions(ctx, deviceID, cmd, cwd, agentstream.JobRunOptions{
 		ScriptID:     sc.ID,
 		RunKind:      "task",
 		Detach:       !sc.KillOnAgentExit,
@@ -427,9 +428,9 @@ func (h *scriptHandlers) handleStopTarget(w http.ResponseWriter, r *http.Request
 	}
 	if target.CurrentJobID != "" {
 		if h.reconciler != nil {
-			h.reconciler.cancelJobOnce(deviceID, target.CurrentJobID, "service stopped")
+			h.reconciler.cancelJobOnce(r.Context(), deviceID, target.CurrentJobID, "service stopped")
 		} else {
-			_ = h.agentService.CancelJob(deviceID, target.CurrentJobID, "service stopped")
+			_ = h.agentService.CancelJob(r.Context(), deviceID, target.CurrentJobID, "service stopped")
 		}
 	}
 	var nilTime *time.Time
@@ -481,9 +482,9 @@ func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Requ
 			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
 			activeJob = true
 			if h.reconciler != nil {
-				h.reconciler.cancelJobOnce(deviceID, job.ID, "service restarted")
+				h.reconciler.cancelJobOnce(r.Context(), deviceID, job.ID, "service restarted")
 			} else {
-				_ = h.agentService.CancelJob(deviceID, job.ID, "service restarted")
+				_ = h.agentService.CancelJob(r.Context(), deviceID, job.ID, "service restarted")
 			}
 		}
 	}

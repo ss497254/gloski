@@ -23,9 +23,11 @@ dashboard action goes to the master, which forwards it to the right agent.
   - Remote agents: gRPC h2c on port `9090`, bound to this machine's Tailscale
     addresses only. If Tailscale is not up yet the master retries every 15
     seconds.
-  - The agent sends registration, heartbeats/stats, job output, file/process
-    results and native check results; the master sends jobs, file requests,
-    terminal I/O, probe requests and shutdown. Protocol version is 4.
+  - The agent sends registration, heartbeats/stats, job startup/output/result,
+    file/process results and native check results; the master sends jobs, file
+    requests, terminal I/O, probe requests, disconnect policy updates, stats
+    stream cadence controls, and shutdown. Incompatible protocol versions are
+    refused and replaced by the lifecycle.
 - **Browser → master:** plain HTTP/WS. The master translates those calls into
   gRPC commands. No HTTP agent API exists anymore.
 
@@ -85,10 +87,11 @@ are still supported: `GLOSKI_MASTER_SSH_KEY_FILE`, `~/.ssh/id_ed25519`,
 
 ## Master-owned state
 
-The master database stores devices, deployments, jobs, streamed job logs, check
-results, metric samples, and device actions. Cached device stats arrive through
-heartbeats. Job output is streamed from the agent over gRPC and persisted by
-the master, so it survives agent restarts.
+The master database stores devices, deployments, jobs, streamed job logs,
+scripts and managed services, check results, metric samples, device actions,
+and saved master settings. Cached device stats arrive through heartbeats. Job
+output is streamed from the agent over gRPC and persisted by the master, so it
+survives agent restarts.
 
 ## Local agent lifecycle
 
@@ -119,9 +122,15 @@ keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`.
 |----------|---------|-------------|
 | `GLOSKI_MODE` | `master` | `gloski` runs as master by default |
 | `GLOSKI_HOST` / `GLOSKI_PORT` | `127.0.0.1:8080` | Dashboard HTTP listener |
-| `GLOSKI_DATA_DIR` | `~/.gloski/data` | DB, tokens, agent socket, `known_hosts` |
+| `GLOSKI_DATA_DIR` | `~/.gloski/data` | DB, tokens, agent socket, `known_hosts`, `backups` |
+| `GLOSKI_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`; also editable live in Settings) |
 | `GLOSKI_MASTER_WEB_DIR` | `web/dist` | Built SPA |
 | `GLOSKI_MASTER_JOIN_TOKEN` | generated | Agent enrollment token |
+| `GLOSKI_MASTER_DEVICE_TIMEOUT` | `45` | Seconds without a heartbeat before marking a device offline (also editable live in Settings) |
+| `GLOSKI_MASTER_HEARTBEAT_INTERVAL` | `10` | Idle agent heartbeat interval in seconds |
+| `GLOSKI_MASTER_DEPLOY_TIMEOUT` | `120` | SSH deployment timeout in seconds (also editable live in Settings) |
+| `GLOSKI_MASTER_LOCAL_AGENT` | `true` | Run the supervised local agent on the master host |
+| `GLOSKI_MASTER_LOCAL_AGENT_NAME` | hostname | Override display name for the master device |
 | `GLOSKI_MASTER_AGENT_BINARY` | next to master | Agent binary used only when the master was built without embedded agents |
 | `GLOSKI_MASTER_SSH_KEY_FILE` | (none) | Optional SSH key when Tailscale SSH is not enabled on a device |
 | `GLOSKI_MASTER_AGENT_GRPC_HOST` | Tailscale IPs | Remote agent gRPC bind; set to override |
@@ -129,17 +138,27 @@ keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`.
 | `GLOSKI_MASTER_AGENT_GRPC_URL` | auto | Override the agent-facing gRPC URL |
 | `GLOSKI_TAILSCALE_SOCKET` | auto | tailscaled LocalAPI socket |
 | `GLOSKI_API_KEY` | (none) | Optional dashboard user auth |
+| `GLOSKI_JWT_PUBLIC_KEY` / `_FILE` | (none) | Optional PEM RSA public key (or path) for JWT auth |
 | `GLOSKI_ALLOWED_ORIGINS` | (none) | Comma-separated extra origins allowed to call the API; `*` disables the check |
 | `GLOSKI_PROBES` | (none) | JSON array of native probes: `kind` (`tcp`, `http`, `dns`, `tls`), `target`, optional `accepted`, `interval` (default `5m`), `timeout` (default `5s`, capped at `9s`), `skip_verify` |
 
 ## Logs and health
 
-- Master log: wherever stdout of `gloski` is redirected. It records local agent
-  start/stop, gRPC session state, health checks, and forced restarts.
+Everything the master and the agents log is kept in `<data_dir>/logs.db` and
+read through `GET /api/logs` (see [HTTP API](http-api.md)). Each line has a
+level, the device it is about, and, when a dashboard action caused it, that
+action's trace ID. The same lines are still written as text:
+
+- Master log: wherever stdout of `gloski` is redirected.
 - Local agent log: `<data_dir>/local-agent.log`.
-- Remote agent log: `/tmp/gloski/agent.log` on the device.
+- Remote agent log: `/tmp/gloski/agent.log` on the device. An agent that
+  cannot reach the master can only be read here.
 - Master log lines starting `lifecycle:` say when and why the master installed
   an agent, and why an attempt failed.
+
+`logs.db` is separate from `master.db`, is not part of the nightly backup, and
+can be deleted while the master is stopped. `GLOSKI_LOG_LEVEL` (and the live
+setting) applies to the master; an agent uses the level in its own config.
 
 The master checks the local agent's gRPC session every 5 seconds. If it is not
 connected for 20 seconds, the master kills the child process and starts a new

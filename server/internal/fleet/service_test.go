@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/database"
@@ -67,15 +68,16 @@ func TestRegisterHeartbeatAndDelete(t *testing.T) {
 		t.Fatalf("device status = %q, want online", list[0].Status)
 	}
 
-	if _, err := svc.Heartbeat("bad-token", HeartbeatRequest{}); !errors.Is(err, ErrDeviceNotFound) {
+	if err := svc.Heartbeat("no-such-device", nil); !errors.Is(err, ErrDeviceNotFound) {
 		t.Fatalf("expected unknown device, got %v", err)
 	}
 
-	updated, err := svc.Heartbeat(resp.DeviceToken, HeartbeatRequest{
-		Stats: &system.Stats{Hostname: "alpha-host"},
-	})
-	if err != nil {
+	if err := svc.Heartbeat(resp.DeviceID, &system.Stats{Hostname: "alpha-host"}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
+	}
+	updated, err := svc.Get(resp.DeviceID)
+	if err != nil {
+		t.Fatalf("get after heartbeat: %v", err)
 	}
 	if updated.Stats == nil || updated.Stats.Hostname != "alpha-host" {
 		t.Fatalf("cached stats were not updated: %#v", updated.Stats)
@@ -102,5 +104,35 @@ func TestRegisterHeartbeatAndDelete(t *testing.T) {
 	}
 	if _, err := svc.Get(rotated.DeviceID); !errors.Is(err, ErrDeviceNotFound) {
 		t.Fatalf("expected device to be gone, got %v", err)
+	}
+}
+
+func TestHeartbeatStaysInMemoryUntilOffline(t *testing.T) {
+	svc, _ := newTestService(t)
+	resp, err := svc.Register(RegisterRequest{JoinToken: "test-join", Name: "alpha"})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if err := svc.Heartbeat(resp.DeviceID, &system.Stats{Hostname: "fresh"}); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+
+	// Readers see the heartbeat at once, but the row is not rewritten yet.
+	if dev, err := svc.Get(resp.DeviceID); err != nil || dev.Stats == nil || dev.Stats.Hostname != "fresh" {
+		t.Fatalf("live stats = %#v, %v", dev, err)
+	}
+	if stored, err := svc.store.Get(resp.DeviceID); err != nil || stored.Stats != nil {
+		t.Fatalf("stored stats = %#v, %v; want none before a save", stored.Stats, err)
+	}
+
+	if err := svc.SetOffline(resp.DeviceID, "agent stream disconnected", time.Now()); err != nil {
+		t.Fatalf("set offline: %v", err)
+	}
+	stored, err := svc.store.Get(resp.DeviceID)
+	if err != nil || stored.Stats == nil || stored.Stats.Hostname != "fresh" {
+		t.Fatalf("stored stats after offline = %#v, %v", stored.Stats, err)
+	}
+	if stored.OfflineSince == nil || stored.OfflineReason == "" {
+		t.Fatalf("offline fields were not kept: %#v", stored)
 	}
 }

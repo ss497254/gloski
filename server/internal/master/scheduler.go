@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"time"
 
 	"github.com/ss497254/gloski/internal/fleet"
@@ -130,7 +131,7 @@ func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, target 
 	}
 
 	cmd, cwd := scripts.EffectiveCommand(sc, &target)
-	job, err := s.agentService.RunJobWithOptions(deviceID, cmd, cwd, agentstream.JobRunOptions{
+	job, err := s.agentService.RunJobWithOptions(context.Background(), deviceID, cmd, cwd, agentstream.JobRunOptions{
 		ScriptID:     sc.ID,
 		RunKind:      "schedule",
 		Detach:       !sc.KillOnAgentExit,

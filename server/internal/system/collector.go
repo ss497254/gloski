@@ -9,47 +9,52 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/ss497254/gloski/internal/logger"
 )
 
-// Collector periodically collects system stats and updates the store.
+// minCollectGap is the shortest interval a CPU or network rate is measured
+// over. Two collections closer than this return the same snapshot, because a
+// rate computed over a few milliseconds is noise.
+const minCollectGap = time.Second
+
+// diskReadTimeout is how long one collection waits for the disk reading.
+// statfs can block for as long as a failing or vanished device takes to
+// answer; a heartbeat must not wait with it.
+const diskReadTimeout = 2 * time.Second
+
+// Collector reads host statistics on demand. Rates (CPU, network) are measured
+// between two consecutive collections, so the caller's cadence is the sample
+// window: the agent collects once per heartbeat.
 type Collector struct {
-	store    *Store
-	hub      *Hub
-	interval time.Duration
-	stopCh   chan struct{}
-	doneCh   chan struct{}
+	mu       sync.Mutex
+	latest   *Stats
+	latestAt time.Time
 
 	// For CPU delta calculation
 	prevCPU     CPUTimes
 	prevCores   []CPUTimes
-	prevCPUTime time.Time
 	prevNet     NetStats
 	prevNetTime time.Time
 
 	// Cached CPU model (doesn't change at runtime)
 	cpuModel string
+
+	// Disk usage is read in its own goroutine so a blocked statfs cannot
+	// stall a collection. readDisks is swapped in tests.
+	readDisks   func() []DiskStats
+	diskPending chan []DiskStats // a reading still in flight, or nil
+	diskStuck   bool             // that reading already missed its deadline
+	lastDisks   []DiskStats
 }
 
-// NewCollector creates a new stats collector.
-func NewCollector(store *Store, hub *Hub, interval time.Duration) *Collector {
-	return &Collector{
-		store:    store,
-		hub:      hub,
-		interval: interval,
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
-	}
-}
-
-// Start begins collecting stats in the background.
-func (c *Collector) Start() {
+// NewCollector creates a stats collector and takes the first baseline reading
+// that later rates are measured against.
+func NewCollector() *Collector {
+	c := &Collector{readDisks: readDiskStats}
 	// Cache CPU model name (static, doesn't change)
 	if data, err := os.ReadFile("/proc/cpuinfo"); err == nil {
-		lines := strings.Split(string(data), "\n")
-		for _, line := range lines {
+		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "model name") {
 				parts := strings.SplitN(line, ":", 2)
 				if len(parts) == 2 {
@@ -59,44 +64,34 @@ func (c *Collector) Start() {
 			}
 		}
 	}
-
-	// Initial reads for delta calculation
 	c.prevCPU, c.prevCores, _ = c.readCPUTimes()
-	c.prevCPUTime = time.Now()
 	c.prevNet = c.readNetworkStats()
 	c.prevNetTime = time.Now()
-
-	// Collect immediately on start
-	c.collect()
-
-	go c.run()
-	logger.Info("System stats collector started (interval: %s)", c.interval)
+	return c
 }
 
-// Stop stops the collector.
-func (c *Collector) Stop() {
-	close(c.stopCh)
-	<-c.doneCh
-	logger.Info("System stats collector stopped")
-}
-
-func (c *Collector) run() {
-	defer close(c.doneCh)
-
-	ticker := time.NewTicker(c.interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			c.collect()
-		case <-c.stopCh:
-			return
-		}
+// Collect returns a fresh snapshot, or the previous one if it is less than
+// minCollectGap old.
+func (c *Collector) Collect() *Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.latest != nil && time.Since(c.latestAt) < minCollectGap {
+		return c.latest
 	}
+	c.latest = c.collect()
+	c.latestAt = time.Now()
+	return c.latest
 }
 
-func (c *Collector) collect() {
+// Latest returns the last snapshot without reading the host again. It is nil
+// until Collect has run once.
+func (c *Collector) Latest() *Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.latest
+}
+
+func (c *Collector) collect() *Stats {
 	stats := &Stats{
 		Platform:   runtime.GOOS + "/" + runtime.GOARCH,
 		GoRoutines: runtime.NumGoroutine(),
@@ -114,7 +109,7 @@ func (c *Collector) collect() {
 	stats.Memory, stats.Swap = c.getMemoryAndSwapStats()
 
 	// Disks
-	stats.Disks = c.getDiskStats()
+	stats.Disks = c.disks(diskReadTimeout)
 
 	// Network
 	stats.Network = c.getNetworkStats()
@@ -128,12 +123,7 @@ func (c *Collector) collect() {
 	// Process count
 	stats.Processes = c.getProcessCount()
 
-	c.store.Push(stats)
-
-	// Broadcast to WebSocket clients if hub is available
-	if c.hub != nil {
-		c.hub.Broadcast(stats)
-	}
+	return stats
 }
 
 func (c *Collector) getCPUStats() CPUStats {
@@ -156,7 +146,6 @@ func (c *Collector) getCPUStats() CPUStats {
 	// sample measures a fresh interval instead of repeating the bad delta.
 	c.prevCPU = current
 	c.prevCores = cores
-	c.prevCPUTime = time.Now()
 
 	return stats
 }
@@ -308,7 +297,36 @@ func (c *Collector) getMemoryAndSwapStats() (MemoryStats, SwapStats) {
 	return memStats, swapStats
 }
 
-func (c *Collector) getDiskStats() []DiskStats {
+// disks returns current disk usage, or the last known usage if the reading
+// does not finish within wait. A reading that is stuck is left running and
+// only checked, never waited for again, so one dead device costs one delay
+// and one goroutine, not one per collection.
+func (c *Collector) disks(wait time.Duration) []DiskStats {
+	if c.diskPending == nil {
+		pending := make(chan []DiskStats, 1)
+		read := c.readDisks
+		go func() { pending <- read() }()
+		c.diskPending = pending
+		c.diskStuck = false
+	}
+	if c.diskStuck {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case disks := <-c.diskPending:
+		c.diskPending = nil
+		c.diskStuck = false
+		c.lastDisks = disks
+	case <-timer.C:
+		c.diskStuck = true
+	}
+	return c.lastDisks
+}
+
+// readDiskStats reads usage for every mounted block device.
+func readDiskStats() []DiskStats {
 	var disks []DiskStats
 
 	file, err := os.Open("/proc/mounts")

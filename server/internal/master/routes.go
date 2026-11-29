@@ -25,6 +25,7 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("POST /api/tower/maintenance", t.userAuth(http.HandlerFunc(fleetH.handleRunMaintenance)))
 	mux.Handle("GET /api/dashboard", t.userAuth(http.HandlerFunc(dash.handleDashboard)))
 	mux.Handle("GET /api/system/self-test", t.userAuth(http.HandlerFunc(dash.handleSelfTest)))
+	mux.Handle("GET /api/logs", t.userAuth(http.HandlerFunc(t.handleLogs)))
 	mux.Handle("GET /api/fleet/ws", t.userAuth(http.HandlerFunc(fleetH.handleFleetWS)))
 
 	// Fleet API. If the operator configured an API key or JWT, require it.

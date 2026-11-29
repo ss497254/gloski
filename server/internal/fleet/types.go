@@ -72,11 +72,6 @@ type RegisterResponse struct {
 	DisconnectGraceSec int    `json:"disconnect_grace_sec,omitempty"`
 }
 
-// HeartbeatRequest is sent periodically by an agent.
-type HeartbeatRequest struct {
-	Stats *system.Stats `json:"stats,omitempty"`
-}
-
 // Notification is a lightweight toast/alert pushed over the global WebSocket.
 type Notification struct {
 	Level    string `json:"level"` // info, success, warning, error

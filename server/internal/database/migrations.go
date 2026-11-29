@@ -311,6 +311,19 @@ var migrations = []migration{
 		name:    "add_script_guards_and_params",
 		apply:   migrateScriptGuardsAndParams,
 	},
+	{
+		version: 18,
+		name:    "tune_job_indexes",
+		// The dashboard reads the newest jobs fleet-wide and counts unfinished
+		// jobs per device. The two dropped indexes are prefixes of others and
+		// only cost a write per job and per log chunk.
+		sql: `
+			CREATE INDEX IF NOT EXISTS idx_agent_jobs_created ON agent_jobs(created_at);
+			CREATE INDEX IF NOT EXISTS idx_agent_jobs_device_status ON agent_jobs(device_id, status);
+			DROP INDEX IF EXISTS idx_agent_jobs_device;
+			DROP INDEX IF EXISTS idx_agent_job_logs_job;
+		`,
+	},
 }
 
 // migrateAgentJobs creates job storage and upgrades databases where the tables

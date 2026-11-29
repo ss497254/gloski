@@ -154,6 +154,7 @@ type AgentMessage struct {
 	//	*AgentMessage_JobStarted
 	//	*AgentMessage_HostToolResult
 	//	*AgentMessage_TerminalListResult
+	//	*AgentMessage_LogBatch
 	Payload       isAgentMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -302,6 +303,15 @@ func (x *AgentMessage) GetTerminalListResult() *TerminalListResult {
 	return nil
 }
 
+func (x *AgentMessage) GetLogBatch() *LogBatch {
+	if x != nil {
+		if x, ok := x.Payload.(*AgentMessage_LogBatch); ok {
+			return x.LogBatch
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Payload interface {
 	isAgentMessage_Payload()
 }
@@ -350,6 +360,10 @@ type AgentMessage_TerminalListResult struct {
 	TerminalListResult *TerminalListResult `protobuf:"bytes,12,opt,name=terminal_list_result,json=terminalListResult,proto3,oneof"`
 }
 
+type AgentMessage_LogBatch struct {
+	LogBatch *LogBatch `protobuf:"bytes,13,opt,name=log_batch,json=logBatch,proto3,oneof"`
+}
+
 func (*AgentMessage_Register) isAgentMessage_Payload() {}
 
 func (*AgentMessage_Heartbeat) isAgentMessage_Payload() {}
@@ -371,6 +385,54 @@ func (*AgentMessage_JobStarted) isAgentMessage_Payload() {}
 func (*AgentMessage_HostToolResult) isAgentMessage_Payload() {}
 
 func (*AgentMessage_TerminalListResult) isAgentMessage_Payload() {}
+
+func (*AgentMessage_LogBatch) isAgentMessage_Payload() {}
+
+// LogBatch carries the agent's own log lines to the master. Each line is one
+// JSON object as written by Go's slog JSON handler.
+type LogBatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Lines         [][]byte               `protobuf:"bytes,1,rep,name=lines,proto3" json:"lines,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LogBatch) Reset() {
+	*x = LogBatch{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LogBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LogBatch) ProtoMessage() {}
+
+func (x *LogBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LogBatch.ProtoReflect.Descriptor instead.
+func (*LogBatch) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *LogBatch) GetLines() [][]byte {
+	if x != nil {
+		return x.Lines
+	}
+	return nil
+}
 
 type MasterMessage struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -395,14 +457,17 @@ type MasterMessage struct {
 	//	*MasterMessage_HostTool
 	//	*MasterMessage_TerminalDetach
 	//	*MasterMessage_TerminalList
-	Payload       isMasterMessage_Payload `protobuf_oneof:"payload"`
+	Payload isMasterMessage_Payload `protobuf_oneof:"payload"`
+	// trace_id ties this command to the browser request that caused it. The
+	// agent puts it on every log line it writes while handling the command.
+	TraceId       string `protobuf:"bytes,20,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MasterMessage) Reset() {
 	*x = MasterMessage{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[1]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -414,7 +479,7 @@ func (x *MasterMessage) String() string {
 func (*MasterMessage) ProtoMessage() {}
 
 func (x *MasterMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[1]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -427,7 +492,7 @@ func (x *MasterMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MasterMessage.ProtoReflect.Descriptor instead.
 func (*MasterMessage) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{1}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *MasterMessage) GetRequestId() string {
@@ -606,6 +671,13 @@ func (x *MasterMessage) GetTerminalList() *TerminalListRequest {
 	return nil
 }
 
+func (x *MasterMessage) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
 type isMasterMessage_Payload interface {
 	isMasterMessage_Payload()
 }
@@ -728,7 +800,7 @@ type PolicyUpdate struct {
 
 func (x *PolicyUpdate) Reset() {
 	*x = PolicyUpdate{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[2]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -740,7 +812,7 @@ func (x *PolicyUpdate) String() string {
 func (*PolicyUpdate) ProtoMessage() {}
 
 func (x *PolicyUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[2]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -753,7 +825,7 @@ func (x *PolicyUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyUpdate.ProtoReflect.Descriptor instead.
 func (*PolicyUpdate) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{2}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *PolicyUpdate) GetOnDisconnect() string {
@@ -781,7 +853,7 @@ type StatsStreamControl struct {
 
 func (x *StatsStreamControl) Reset() {
 	*x = StatsStreamControl{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[3]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -793,7 +865,7 @@ func (x *StatsStreamControl) String() string {
 func (*StatsStreamControl) ProtoMessage() {}
 
 func (x *StatsStreamControl) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[3]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -806,7 +878,7 @@ func (x *StatsStreamControl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StatsStreamControl.ProtoReflect.Descriptor instead.
 func (*StatsStreamControl) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{3}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *StatsStreamControl) GetIntervalSec() int32 {
@@ -835,7 +907,7 @@ type FileTransfer struct {
 
 func (x *FileTransfer) Reset() {
 	*x = FileTransfer{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[4]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -847,7 +919,7 @@ func (x *FileTransfer) String() string {
 func (*FileTransfer) ProtoMessage() {}
 
 func (x *FileTransfer) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[4]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -860,7 +932,7 @@ func (x *FileTransfer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileTransfer.ProtoReflect.Descriptor instead.
 func (*FileTransfer) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{4}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *FileTransfer) GetTransferId() string {
@@ -908,7 +980,7 @@ type ProcessRequest struct {
 
 func (x *ProcessRequest) Reset() {
 	*x = ProcessRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[5]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -920,7 +992,7 @@ func (x *ProcessRequest) String() string {
 func (*ProcessRequest) ProtoMessage() {}
 
 func (x *ProcessRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[5]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -933,7 +1005,7 @@ func (x *ProcessRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessRequest.ProtoReflect.Descriptor instead.
 func (*ProcessRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{5}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ProcessRequest) GetLimit() int32 {
@@ -959,7 +1031,7 @@ type ProcessResult struct {
 
 func (x *ProcessResult) Reset() {
 	*x = ProcessResult{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[6]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -971,7 +1043,7 @@ func (x *ProcessResult) String() string {
 func (*ProcessResult) ProtoMessage() {}
 
 func (x *ProcessResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[6]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -984,7 +1056,7 @@ func (x *ProcessResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessResult.ProtoReflect.Descriptor instead.
 func (*ProcessResult) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{6}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ProcessResult) GetJson() string {
@@ -1011,7 +1083,7 @@ type HostToolRequest struct {
 
 func (x *HostToolRequest) Reset() {
 	*x = HostToolRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[7]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1023,7 +1095,7 @@ func (x *HostToolRequest) String() string {
 func (*HostToolRequest) ProtoMessage() {}
 
 func (x *HostToolRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[7]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1036,7 +1108,7 @@ func (x *HostToolRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostToolRequest.ProtoReflect.Descriptor instead.
 func (*HostToolRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{7}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *HostToolRequest) GetKind() string {
@@ -1070,7 +1142,7 @@ type HostToolResult struct {
 
 func (x *HostToolResult) Reset() {
 	*x = HostToolResult{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[8]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1082,7 +1154,7 @@ func (x *HostToolResult) String() string {
 func (*HostToolResult) ProtoMessage() {}
 
 func (x *HostToolResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[8]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1095,7 +1167,7 @@ func (x *HostToolResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostToolResult.ProtoReflect.Descriptor instead.
 func (*HostToolResult) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{8}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *HostToolResult) GetJson() string {
@@ -1141,7 +1213,7 @@ type RegisterRequest struct {
 
 func (x *RegisterRequest) Reset() {
 	*x = RegisterRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[9]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1153,7 +1225,7 @@ func (x *RegisterRequest) String() string {
 func (*RegisterRequest) ProtoMessage() {}
 
 func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[9]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1166,7 +1238,7 @@ func (x *RegisterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterRequest.ProtoReflect.Descriptor instead.
 func (*RegisterRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{9}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RegisterRequest) GetJoinToken() string {
@@ -1278,7 +1350,7 @@ type RegisterResponse struct {
 
 func (x *RegisterResponse) Reset() {
 	*x = RegisterResponse{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[10]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1290,7 +1362,7 @@ func (x *RegisterResponse) String() string {
 func (*RegisterResponse) ProtoMessage() {}
 
 func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[10]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1303,7 +1375,7 @@ func (x *RegisterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterResponse.ProtoReflect.Descriptor instead.
 func (*RegisterResponse) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{10}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RegisterResponse) GetDeviceId() string {
@@ -1373,7 +1445,7 @@ type JobState struct {
 
 func (x *JobState) Reset() {
 	*x = JobState{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[11]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1385,7 +1457,7 @@ func (x *JobState) String() string {
 func (*JobState) ProtoMessage() {}
 
 func (x *JobState) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[11]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1398,7 +1470,7 @@ func (x *JobState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobState.ProtoReflect.Descriptor instead.
 func (*JobState) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{11}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *JobState) GetId() string {
@@ -1472,7 +1544,7 @@ type JobResume struct {
 
 func (x *JobResume) Reset() {
 	*x = JobResume{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[12]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1484,7 +1556,7 @@ func (x *JobResume) String() string {
 func (*JobResume) ProtoMessage() {}
 
 func (x *JobResume) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[12]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1497,7 +1569,7 @@ func (x *JobResume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobResume.ProtoReflect.Descriptor instead.
 func (*JobResume) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{12}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *JobResume) GetId() string {
@@ -1530,7 +1602,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[13]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1542,7 +1614,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[13]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1555,7 +1627,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{13}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Heartbeat) GetStatsJson() string {
@@ -1581,7 +1653,7 @@ type CheckRequest struct {
 
 func (x *CheckRequest) Reset() {
 	*x = CheckRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[14]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1593,7 +1665,7 @@ func (x *CheckRequest) String() string {
 func (*CheckRequest) ProtoMessage() {}
 
 func (x *CheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[14]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1606,7 +1678,7 @@ func (x *CheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRequest.ProtoReflect.Descriptor instead.
 func (*CheckRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{14}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CheckRequest) GetCheckId() string {
@@ -1661,7 +1733,7 @@ type CheckDetail struct {
 
 func (x *CheckDetail) Reset() {
 	*x = CheckDetail{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[15]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1673,7 +1745,7 @@ func (x *CheckDetail) String() string {
 func (*CheckDetail) ProtoMessage() {}
 
 func (x *CheckDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[15]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1686,7 +1758,7 @@ func (x *CheckDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckDetail.ProtoReflect.Descriptor instead.
 func (*CheckDetail) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{15}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CheckDetail) GetKey() string {
@@ -1716,7 +1788,7 @@ type CheckResult struct {
 
 func (x *CheckResult) Reset() {
 	*x = CheckResult{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[16]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1728,7 +1800,7 @@ func (x *CheckResult) String() string {
 func (*CheckResult) ProtoMessage() {}
 
 func (x *CheckResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[16]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1741,7 +1813,7 @@ func (x *CheckResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckResult.ProtoReflect.Descriptor instead.
 func (*CheckResult) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{16}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *CheckResult) GetCheckId() string {
@@ -1795,7 +1867,7 @@ type RunJob struct {
 
 func (x *RunJob) Reset() {
 	*x = RunJob{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[17]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1807,7 +1879,7 @@ func (x *RunJob) String() string {
 func (*RunJob) ProtoMessage() {}
 
 func (x *RunJob) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[17]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1820,7 +1892,7 @@ func (x *RunJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunJob.ProtoReflect.Descriptor instead.
 func (*RunJob) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{17}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *RunJob) GetCommand() string {
@@ -1889,7 +1961,7 @@ type JobStarted struct {
 
 func (x *JobStarted) Reset() {
 	*x = JobStarted{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[18]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1901,7 +1973,7 @@ func (x *JobStarted) String() string {
 func (*JobStarted) ProtoMessage() {}
 
 func (x *JobStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[18]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1914,7 +1986,7 @@ func (x *JobStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobStarted.ProtoReflect.Descriptor instead.
 func (*JobStarted) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{18}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *JobStarted) GetPid() int32 {
@@ -1940,7 +2012,7 @@ type CancelRequest struct {
 
 func (x *CancelRequest) Reset() {
 	*x = CancelRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[19]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1952,7 +2024,7 @@ func (x *CancelRequest) String() string {
 func (*CancelRequest) ProtoMessage() {}
 
 func (x *CancelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[19]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1965,7 +2037,7 @@ func (x *CancelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelRequest.ProtoReflect.Descriptor instead.
 func (*CancelRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{19}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CancelRequest) GetReason() string {
@@ -1989,7 +2061,7 @@ type JobOutput struct {
 
 func (x *JobOutput) Reset() {
 	*x = JobOutput{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[20]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2001,7 +2073,7 @@ func (x *JobOutput) String() string {
 func (*JobOutput) ProtoMessage() {}
 
 func (x *JobOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[20]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2014,7 +2086,7 @@ func (x *JobOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobOutput.ProtoReflect.Descriptor instead.
 func (*JobOutput) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{20}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *JobOutput) GetChunk() []byte {
@@ -2047,7 +2119,7 @@ type JobAck struct {
 
 func (x *JobAck) Reset() {
 	*x = JobAck{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[21]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2059,7 +2131,7 @@ func (x *JobAck) String() string {
 func (*JobAck) ProtoMessage() {}
 
 func (x *JobAck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[21]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2072,7 +2144,7 @@ func (x *JobAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobAck.ProtoReflect.Descriptor instead.
 func (*JobAck) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{21}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{22}
 }
 
 type JobResult struct {
@@ -2085,7 +2157,7 @@ type JobResult struct {
 
 func (x *JobResult) Reset() {
 	*x = JobResult{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[22]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2097,7 +2169,7 @@ func (x *JobResult) String() string {
 func (*JobResult) ProtoMessage() {}
 
 func (x *JobResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[22]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2110,7 +2182,7 @@ func (x *JobResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobResult.ProtoReflect.Descriptor instead.
 func (*JobResult) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{22}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *JobResult) GetExitCode() int32 {
@@ -2142,7 +2214,7 @@ type FileRequest struct {
 
 func (x *FileRequest) Reset() {
 	*x = FileRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[23]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2154,7 +2226,7 @@ func (x *FileRequest) String() string {
 func (*FileRequest) ProtoMessage() {}
 
 func (x *FileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[23]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2167,7 +2239,7 @@ func (x *FileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileRequest.ProtoReflect.Descriptor instead.
 func (*FileRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{23}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *FileRequest) GetOp() FileOp {
@@ -2221,7 +2293,7 @@ type FileResult struct {
 
 func (x *FileResult) Reset() {
 	*x = FileResult{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[24]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2233,7 +2305,7 @@ func (x *FileResult) String() string {
 func (*FileResult) ProtoMessage() {}
 
 func (x *FileResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[24]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2246,7 +2318,7 @@ func (x *FileResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileResult.ProtoReflect.Descriptor instead.
 func (*FileResult) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{24}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *FileResult) GetCode() int32 {
@@ -2316,7 +2388,7 @@ type TerminalOpen struct {
 
 func (x *TerminalOpen) Reset() {
 	*x = TerminalOpen{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[25]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2328,7 +2400,7 @@ func (x *TerminalOpen) String() string {
 func (*TerminalOpen) ProtoMessage() {}
 
 func (x *TerminalOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[25]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2341,7 +2413,7 @@ func (x *TerminalOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalOpen.ProtoReflect.Descriptor instead.
 func (*TerminalOpen) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{25}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *TerminalOpen) GetCwd() string {
@@ -2396,7 +2468,7 @@ type TerminalDetach struct {
 
 func (x *TerminalDetach) Reset() {
 	*x = TerminalDetach{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[26]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2408,7 +2480,7 @@ func (x *TerminalDetach) String() string {
 func (*TerminalDetach) ProtoMessage() {}
 
 func (x *TerminalDetach) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[26]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2421,7 +2493,7 @@ func (x *TerminalDetach) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalDetach.ProtoReflect.Descriptor instead.
 func (*TerminalDetach) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{26}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{27}
 }
 
 type TerminalListRequest struct {
@@ -2432,7 +2504,7 @@ type TerminalListRequest struct {
 
 func (x *TerminalListRequest) Reset() {
 	*x = TerminalListRequest{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[27]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2444,7 +2516,7 @@ func (x *TerminalListRequest) String() string {
 func (*TerminalListRequest) ProtoMessage() {}
 
 func (x *TerminalListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[27]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2457,7 +2529,7 @@ func (x *TerminalListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalListRequest.ProtoReflect.Descriptor instead.
 func (*TerminalListRequest) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{27}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{28}
 }
 
 type TerminalListResult struct {
@@ -2469,7 +2541,7 @@ type TerminalListResult struct {
 
 func (x *TerminalListResult) Reset() {
 	*x = TerminalListResult{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[28]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2481,7 +2553,7 @@ func (x *TerminalListResult) String() string {
 func (*TerminalListResult) ProtoMessage() {}
 
 func (x *TerminalListResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[28]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2494,7 +2566,7 @@ func (x *TerminalListResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalListResult.ProtoReflect.Descriptor instead.
 func (*TerminalListResult) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{28}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *TerminalListResult) GetJson() string {
@@ -2513,7 +2585,7 @@ type TerminalInput struct {
 
 func (x *TerminalInput) Reset() {
 	*x = TerminalInput{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[29]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2525,7 +2597,7 @@ func (x *TerminalInput) String() string {
 func (*TerminalInput) ProtoMessage() {}
 
 func (x *TerminalInput) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[29]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2538,7 +2610,7 @@ func (x *TerminalInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalInput.ProtoReflect.Descriptor instead.
 func (*TerminalInput) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{29}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *TerminalInput) GetData() []byte {
@@ -2556,7 +2628,7 @@ type TerminalClose struct {
 
 func (x *TerminalClose) Reset() {
 	*x = TerminalClose{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[30]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2568,7 +2640,7 @@ func (x *TerminalClose) String() string {
 func (*TerminalClose) ProtoMessage() {}
 
 func (x *TerminalClose) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[30]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2581,7 +2653,7 @@ func (x *TerminalClose) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalClose.ProtoReflect.Descriptor instead.
 func (*TerminalClose) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{30}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{31}
 }
 
 type TerminalResize struct {
@@ -2594,7 +2666,7 @@ type TerminalResize struct {
 
 func (x *TerminalResize) Reset() {
 	*x = TerminalResize{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[31]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2606,7 +2678,7 @@ func (x *TerminalResize) String() string {
 func (*TerminalResize) ProtoMessage() {}
 
 func (x *TerminalResize) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[31]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2619,7 +2691,7 @@ func (x *TerminalResize) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalResize.ProtoReflect.Descriptor instead.
 func (*TerminalResize) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{31}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *TerminalResize) GetCols() uint32 {
@@ -2648,7 +2720,7 @@ type TerminalOutput struct {
 
 func (x *TerminalOutput) Reset() {
 	*x = TerminalOutput{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[32]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2660,7 +2732,7 @@ func (x *TerminalOutput) String() string {
 func (*TerminalOutput) ProtoMessage() {}
 
 func (x *TerminalOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[32]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2673,7 +2745,7 @@ func (x *TerminalOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalOutput.ProtoReflect.Descriptor instead.
 func (*TerminalOutput) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{32}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *TerminalOutput) GetData() []byte {
@@ -2708,7 +2780,7 @@ type Shutdown struct {
 
 func (x *Shutdown) Reset() {
 	*x = Shutdown{}
-	mi := &file_proto_agentv1_agent_proto_msgTypes[33]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2720,7 +2792,7 @@ func (x *Shutdown) String() string {
 func (*Shutdown) ProtoMessage() {}
 
 func (x *Shutdown) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_agentv1_agent_proto_msgTypes[33]
+	mi := &file_proto_agentv1_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2733,7 +2805,7 @@ func (x *Shutdown) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Shutdown.ProtoReflect.Descriptor instead.
 func (*Shutdown) Descriptor() ([]byte, []int) {
-	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{33}
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *Shutdown) GetRestart() bool {
@@ -2754,7 +2826,7 @@ var File_proto_agentv1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x19proto/agentv1/agent.proto\x12\x0fgloski.agent.v1\"\xac\x06\n" +
+	"\x19proto/agentv1/agent.proto\x12\x0fgloski.agent.v1\"\xe6\x06\n" +
 	"\fAgentMessage\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12>\n" +
@@ -2773,8 +2845,11 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	" \x01(\v2\x1b.gloski.agent.v1.JobStartedH\x00R\n" +
 	"jobStarted\x12K\n" +
 	"\x10host_tool_result\x18\v \x01(\v2\x1f.gloski.agent.v1.HostToolResultH\x00R\x0ehostToolResult\x12W\n" +
-	"\x14terminal_list_result\x18\f \x01(\v2#.gloski.agent.v1.TerminalListResultH\x00R\x12terminalListResultB\t\n" +
-	"\apayload\"\x8f\n" +
+	"\x14terminal_list_result\x18\f \x01(\v2#.gloski.agent.v1.TerminalListResultH\x00R\x12terminalListResult\x128\n" +
+	"\tlog_batch\x18\r \x01(\v2\x19.gloski.agent.v1.LogBatchH\x00R\blogBatchB\t\n" +
+	"\apayload\" \n" +
+	"\bLogBatch\x12\x14\n" +
+	"\x05lines\x18\x01 \x03(\fR\x05lines\"\xaa\n" +
 	"\n" +
 	"\rMasterMessage\x12\x1d\n" +
 	"\n" +
@@ -2797,7 +2872,8 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\fstats_stream\x18\x10 \x01(\v2#.gloski.agent.v1.StatsStreamControlH\x00R\vstatsStream\x12?\n" +
 	"\thost_tool\x18\x11 \x01(\v2 .gloski.agent.v1.HostToolRequestH\x00R\bhostTool\x12J\n" +
 	"\x0fterminal_detach\x18\x12 \x01(\v2\x1f.gloski.agent.v1.TerminalDetachH\x00R\x0eterminalDetach\x12K\n" +
-	"\rterminal_list\x18\x13 \x01(\v2$.gloski.agent.v1.TerminalListRequestH\x00R\fterminalListB\t\n" +
+	"\rterminal_list\x18\x13 \x01(\v2$.gloski.agent.v1.TerminalListRequestH\x00R\fterminalList\x12\x19\n" +
+	"\btrace_id\x18\x14 \x01(\tR\atraceIdB\t\n" +
 	"\apayload\"e\n" +
 	"\fPolicyUpdate\x12#\n" +
 	"\ron_disconnect\x18\x01 \x01(\tR\fonDisconnect\x120\n" +
@@ -2983,89 +3059,91 @@ func file_proto_agentv1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_agentv1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_proto_agentv1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
+var file_proto_agentv1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_proto_agentv1_agent_proto_goTypes = []any{
 	(FileTransferDirection)(0),  // 0: gloski.agent.v1.FileTransferDirection
 	(FileOp)(0),                 // 1: gloski.agent.v1.FileOp
 	(*AgentMessage)(nil),        // 2: gloski.agent.v1.AgentMessage
-	(*MasterMessage)(nil),       // 3: gloski.agent.v1.MasterMessage
-	(*PolicyUpdate)(nil),        // 4: gloski.agent.v1.PolicyUpdate
-	(*StatsStreamControl)(nil),  // 5: gloski.agent.v1.StatsStreamControl
-	(*FileTransfer)(nil),        // 6: gloski.agent.v1.FileTransfer
-	(*ProcessRequest)(nil),      // 7: gloski.agent.v1.ProcessRequest
-	(*ProcessResult)(nil),       // 8: gloski.agent.v1.ProcessResult
-	(*HostToolRequest)(nil),     // 9: gloski.agent.v1.HostToolRequest
-	(*HostToolResult)(nil),      // 10: gloski.agent.v1.HostToolResult
-	(*RegisterRequest)(nil),     // 11: gloski.agent.v1.RegisterRequest
-	(*RegisterResponse)(nil),    // 12: gloski.agent.v1.RegisterResponse
-	(*JobState)(nil),            // 13: gloski.agent.v1.JobState
-	(*JobResume)(nil),           // 14: gloski.agent.v1.JobResume
-	(*Heartbeat)(nil),           // 15: gloski.agent.v1.Heartbeat
-	(*CheckRequest)(nil),        // 16: gloski.agent.v1.CheckRequest
-	(*CheckDetail)(nil),         // 17: gloski.agent.v1.CheckDetail
-	(*CheckResult)(nil),         // 18: gloski.agent.v1.CheckResult
-	(*RunJob)(nil),              // 19: gloski.agent.v1.RunJob
-	(*JobStarted)(nil),          // 20: gloski.agent.v1.JobStarted
-	(*CancelRequest)(nil),       // 21: gloski.agent.v1.CancelRequest
-	(*JobOutput)(nil),           // 22: gloski.agent.v1.JobOutput
-	(*JobAck)(nil),              // 23: gloski.agent.v1.JobAck
-	(*JobResult)(nil),           // 24: gloski.agent.v1.JobResult
-	(*FileRequest)(nil),         // 25: gloski.agent.v1.FileRequest
-	(*FileResult)(nil),          // 26: gloski.agent.v1.FileResult
-	(*TerminalOpen)(nil),        // 27: gloski.agent.v1.TerminalOpen
-	(*TerminalDetach)(nil),      // 28: gloski.agent.v1.TerminalDetach
-	(*TerminalListRequest)(nil), // 29: gloski.agent.v1.TerminalListRequest
-	(*TerminalListResult)(nil),  // 30: gloski.agent.v1.TerminalListResult
-	(*TerminalInput)(nil),       // 31: gloski.agent.v1.TerminalInput
-	(*TerminalClose)(nil),       // 32: gloski.agent.v1.TerminalClose
-	(*TerminalResize)(nil),      // 33: gloski.agent.v1.TerminalResize
-	(*TerminalOutput)(nil),      // 34: gloski.agent.v1.TerminalOutput
-	(*Shutdown)(nil),            // 35: gloski.agent.v1.Shutdown
-	nil,                         // 36: gloski.agent.v1.RunJob.EnvEntry
+	(*LogBatch)(nil),            // 3: gloski.agent.v1.LogBatch
+	(*MasterMessage)(nil),       // 4: gloski.agent.v1.MasterMessage
+	(*PolicyUpdate)(nil),        // 5: gloski.agent.v1.PolicyUpdate
+	(*StatsStreamControl)(nil),  // 6: gloski.agent.v1.StatsStreamControl
+	(*FileTransfer)(nil),        // 7: gloski.agent.v1.FileTransfer
+	(*ProcessRequest)(nil),      // 8: gloski.agent.v1.ProcessRequest
+	(*ProcessResult)(nil),       // 9: gloski.agent.v1.ProcessResult
+	(*HostToolRequest)(nil),     // 10: gloski.agent.v1.HostToolRequest
+	(*HostToolResult)(nil),      // 11: gloski.agent.v1.HostToolResult
+	(*RegisterRequest)(nil),     // 12: gloski.agent.v1.RegisterRequest
+	(*RegisterResponse)(nil),    // 13: gloski.agent.v1.RegisterResponse
+	(*JobState)(nil),            // 14: gloski.agent.v1.JobState
+	(*JobResume)(nil),           // 15: gloski.agent.v1.JobResume
+	(*Heartbeat)(nil),           // 16: gloski.agent.v1.Heartbeat
+	(*CheckRequest)(nil),        // 17: gloski.agent.v1.CheckRequest
+	(*CheckDetail)(nil),         // 18: gloski.agent.v1.CheckDetail
+	(*CheckResult)(nil),         // 19: gloski.agent.v1.CheckResult
+	(*RunJob)(nil),              // 20: gloski.agent.v1.RunJob
+	(*JobStarted)(nil),          // 21: gloski.agent.v1.JobStarted
+	(*CancelRequest)(nil),       // 22: gloski.agent.v1.CancelRequest
+	(*JobOutput)(nil),           // 23: gloski.agent.v1.JobOutput
+	(*JobAck)(nil),              // 24: gloski.agent.v1.JobAck
+	(*JobResult)(nil),           // 25: gloski.agent.v1.JobResult
+	(*FileRequest)(nil),         // 26: gloski.agent.v1.FileRequest
+	(*FileResult)(nil),          // 27: gloski.agent.v1.FileResult
+	(*TerminalOpen)(nil),        // 28: gloski.agent.v1.TerminalOpen
+	(*TerminalDetach)(nil),      // 29: gloski.agent.v1.TerminalDetach
+	(*TerminalListRequest)(nil), // 30: gloski.agent.v1.TerminalListRequest
+	(*TerminalListResult)(nil),  // 31: gloski.agent.v1.TerminalListResult
+	(*TerminalInput)(nil),       // 32: gloski.agent.v1.TerminalInput
+	(*TerminalClose)(nil),       // 33: gloski.agent.v1.TerminalClose
+	(*TerminalResize)(nil),      // 34: gloski.agent.v1.TerminalResize
+	(*TerminalOutput)(nil),      // 35: gloski.agent.v1.TerminalOutput
+	(*Shutdown)(nil),            // 36: gloski.agent.v1.Shutdown
+	nil,                         // 37: gloski.agent.v1.RunJob.EnvEntry
 }
 var file_proto_agentv1_agent_proto_depIdxs = []int32{
-	11, // 0: gloski.agent.v1.AgentMessage.register:type_name -> gloski.agent.v1.RegisterRequest
-	15, // 1: gloski.agent.v1.AgentMessage.heartbeat:type_name -> gloski.agent.v1.Heartbeat
-	22, // 2: gloski.agent.v1.AgentMessage.job_output:type_name -> gloski.agent.v1.JobOutput
-	24, // 3: gloski.agent.v1.AgentMessage.job_result:type_name -> gloski.agent.v1.JobResult
-	26, // 4: gloski.agent.v1.AgentMessage.file_result:type_name -> gloski.agent.v1.FileResult
-	34, // 5: gloski.agent.v1.AgentMessage.terminal_output:type_name -> gloski.agent.v1.TerminalOutput
-	8,  // 6: gloski.agent.v1.AgentMessage.process_result:type_name -> gloski.agent.v1.ProcessResult
-	18, // 7: gloski.agent.v1.AgentMessage.check_result:type_name -> gloski.agent.v1.CheckResult
-	20, // 8: gloski.agent.v1.AgentMessage.job_started:type_name -> gloski.agent.v1.JobStarted
-	10, // 9: gloski.agent.v1.AgentMessage.host_tool_result:type_name -> gloski.agent.v1.HostToolResult
-	30, // 10: gloski.agent.v1.AgentMessage.terminal_list_result:type_name -> gloski.agent.v1.TerminalListResult
-	12, // 11: gloski.agent.v1.MasterMessage.register_response:type_name -> gloski.agent.v1.RegisterResponse
-	19, // 12: gloski.agent.v1.MasterMessage.run_job:type_name -> gloski.agent.v1.RunJob
-	21, // 13: gloski.agent.v1.MasterMessage.cancel:type_name -> gloski.agent.v1.CancelRequest
-	25, // 14: gloski.agent.v1.MasterMessage.file_request:type_name -> gloski.agent.v1.FileRequest
-	27, // 15: gloski.agent.v1.MasterMessage.terminal_open:type_name -> gloski.agent.v1.TerminalOpen
-	31, // 16: gloski.agent.v1.MasterMessage.terminal_input:type_name -> gloski.agent.v1.TerminalInput
-	32, // 17: gloski.agent.v1.MasterMessage.terminal_close:type_name -> gloski.agent.v1.TerminalClose
-	35, // 18: gloski.agent.v1.MasterMessage.shutdown:type_name -> gloski.agent.v1.Shutdown
-	7,  // 19: gloski.agent.v1.MasterMessage.process_request:type_name -> gloski.agent.v1.ProcessRequest
-	23, // 20: gloski.agent.v1.MasterMessage.job_ack:type_name -> gloski.agent.v1.JobAck
-	33, // 21: gloski.agent.v1.MasterMessage.terminal_resize:type_name -> gloski.agent.v1.TerminalResize
-	6,  // 22: gloski.agent.v1.MasterMessage.file_transfer:type_name -> gloski.agent.v1.FileTransfer
-	16, // 23: gloski.agent.v1.MasterMessage.check_request:type_name -> gloski.agent.v1.CheckRequest
-	4,  // 24: gloski.agent.v1.MasterMessage.policy_update:type_name -> gloski.agent.v1.PolicyUpdate
-	5,  // 25: gloski.agent.v1.MasterMessage.stats_stream:type_name -> gloski.agent.v1.StatsStreamControl
-	9,  // 26: gloski.agent.v1.MasterMessage.host_tool:type_name -> gloski.agent.v1.HostToolRequest
-	28, // 27: gloski.agent.v1.MasterMessage.terminal_detach:type_name -> gloski.agent.v1.TerminalDetach
-	29, // 28: gloski.agent.v1.MasterMessage.terminal_list:type_name -> gloski.agent.v1.TerminalListRequest
-	0,  // 29: gloski.agent.v1.FileTransfer.direction:type_name -> gloski.agent.v1.FileTransferDirection
-	13, // 30: gloski.agent.v1.RegisterRequest.jobs:type_name -> gloski.agent.v1.JobState
-	14, // 31: gloski.agent.v1.RegisterResponse.jobs:type_name -> gloski.agent.v1.JobResume
-	17, // 32: gloski.agent.v1.CheckResult.details:type_name -> gloski.agent.v1.CheckDetail
-	36, // 33: gloski.agent.v1.RunJob.env:type_name -> gloski.agent.v1.RunJob.EnvEntry
-	1,  // 34: gloski.agent.v1.FileRequest.op:type_name -> gloski.agent.v1.FileOp
-	2,  // 35: gloski.agent.v1.Agent.Connect:input_type -> gloski.agent.v1.AgentMessage
-	3,  // 36: gloski.agent.v1.Agent.Connect:output_type -> gloski.agent.v1.MasterMessage
-	36, // [36:37] is the sub-list for method output_type
-	35, // [35:36] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	12, // 0: gloski.agent.v1.AgentMessage.register:type_name -> gloski.agent.v1.RegisterRequest
+	16, // 1: gloski.agent.v1.AgentMessage.heartbeat:type_name -> gloski.agent.v1.Heartbeat
+	23, // 2: gloski.agent.v1.AgentMessage.job_output:type_name -> gloski.agent.v1.JobOutput
+	25, // 3: gloski.agent.v1.AgentMessage.job_result:type_name -> gloski.agent.v1.JobResult
+	27, // 4: gloski.agent.v1.AgentMessage.file_result:type_name -> gloski.agent.v1.FileResult
+	35, // 5: gloski.agent.v1.AgentMessage.terminal_output:type_name -> gloski.agent.v1.TerminalOutput
+	9,  // 6: gloski.agent.v1.AgentMessage.process_result:type_name -> gloski.agent.v1.ProcessResult
+	19, // 7: gloski.agent.v1.AgentMessage.check_result:type_name -> gloski.agent.v1.CheckResult
+	21, // 8: gloski.agent.v1.AgentMessage.job_started:type_name -> gloski.agent.v1.JobStarted
+	11, // 9: gloski.agent.v1.AgentMessage.host_tool_result:type_name -> gloski.agent.v1.HostToolResult
+	31, // 10: gloski.agent.v1.AgentMessage.terminal_list_result:type_name -> gloski.agent.v1.TerminalListResult
+	3,  // 11: gloski.agent.v1.AgentMessage.log_batch:type_name -> gloski.agent.v1.LogBatch
+	13, // 12: gloski.agent.v1.MasterMessage.register_response:type_name -> gloski.agent.v1.RegisterResponse
+	20, // 13: gloski.agent.v1.MasterMessage.run_job:type_name -> gloski.agent.v1.RunJob
+	22, // 14: gloski.agent.v1.MasterMessage.cancel:type_name -> gloski.agent.v1.CancelRequest
+	26, // 15: gloski.agent.v1.MasterMessage.file_request:type_name -> gloski.agent.v1.FileRequest
+	28, // 16: gloski.agent.v1.MasterMessage.terminal_open:type_name -> gloski.agent.v1.TerminalOpen
+	32, // 17: gloski.agent.v1.MasterMessage.terminal_input:type_name -> gloski.agent.v1.TerminalInput
+	33, // 18: gloski.agent.v1.MasterMessage.terminal_close:type_name -> gloski.agent.v1.TerminalClose
+	36, // 19: gloski.agent.v1.MasterMessage.shutdown:type_name -> gloski.agent.v1.Shutdown
+	8,  // 20: gloski.agent.v1.MasterMessage.process_request:type_name -> gloski.agent.v1.ProcessRequest
+	24, // 21: gloski.agent.v1.MasterMessage.job_ack:type_name -> gloski.agent.v1.JobAck
+	34, // 22: gloski.agent.v1.MasterMessage.terminal_resize:type_name -> gloski.agent.v1.TerminalResize
+	7,  // 23: gloski.agent.v1.MasterMessage.file_transfer:type_name -> gloski.agent.v1.FileTransfer
+	17, // 24: gloski.agent.v1.MasterMessage.check_request:type_name -> gloski.agent.v1.CheckRequest
+	5,  // 25: gloski.agent.v1.MasterMessage.policy_update:type_name -> gloski.agent.v1.PolicyUpdate
+	6,  // 26: gloski.agent.v1.MasterMessage.stats_stream:type_name -> gloski.agent.v1.StatsStreamControl
+	10, // 27: gloski.agent.v1.MasterMessage.host_tool:type_name -> gloski.agent.v1.HostToolRequest
+	29, // 28: gloski.agent.v1.MasterMessage.terminal_detach:type_name -> gloski.agent.v1.TerminalDetach
+	30, // 29: gloski.agent.v1.MasterMessage.terminal_list:type_name -> gloski.agent.v1.TerminalListRequest
+	0,  // 30: gloski.agent.v1.FileTransfer.direction:type_name -> gloski.agent.v1.FileTransferDirection
+	14, // 31: gloski.agent.v1.RegisterRequest.jobs:type_name -> gloski.agent.v1.JobState
+	15, // 32: gloski.agent.v1.RegisterResponse.jobs:type_name -> gloski.agent.v1.JobResume
+	18, // 33: gloski.agent.v1.CheckResult.details:type_name -> gloski.agent.v1.CheckDetail
+	37, // 34: gloski.agent.v1.RunJob.env:type_name -> gloski.agent.v1.RunJob.EnvEntry
+	1,  // 35: gloski.agent.v1.FileRequest.op:type_name -> gloski.agent.v1.FileOp
+	2,  // 36: gloski.agent.v1.Agent.Connect:input_type -> gloski.agent.v1.AgentMessage
+	4,  // 37: gloski.agent.v1.Agent.Connect:output_type -> gloski.agent.v1.MasterMessage
+	37, // [37:38] is the sub-list for method output_type
+	36, // [36:37] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_proto_agentv1_agent_proto_init() }
@@ -3085,8 +3163,9 @@ func file_proto_agentv1_agent_proto_init() {
 		(*AgentMessage_JobStarted)(nil),
 		(*AgentMessage_HostToolResult)(nil),
 		(*AgentMessage_TerminalListResult)(nil),
+		(*AgentMessage_LogBatch)(nil),
 	}
-	file_proto_agentv1_agent_proto_msgTypes[1].OneofWrappers = []any{
+	file_proto_agentv1_agent_proto_msgTypes[2].OneofWrappers = []any{
 		(*MasterMessage_RegisterResponse)(nil),
 		(*MasterMessage_RunJob)(nil),
 		(*MasterMessage_Cancel)(nil),
@@ -3112,7 +3191,7 @@ func file_proto_agentv1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_agentv1_agent_proto_rawDesc), len(file_proto_agentv1_agent_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   35,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

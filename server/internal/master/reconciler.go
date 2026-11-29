@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -60,8 +61,9 @@ func (r *serviceReconciler) Wake() {
 
 // cancelJobOnce sends CancelJob for jobID unless a cancel was already sent
 // within cancelRetryWindow, preventing duplicate stop_command runs while a
-// service is gracefully shutting down.
-func (r *serviceReconciler) cancelJobOnce(deviceID, jobID, reason string) {
+// service is gracefully shutting down. ctx carries the trace ID of the click
+// that asked for it; the reconciler loop passes a background context.
+func (r *serviceReconciler) cancelJobOnce(ctx context.Context, deviceID, jobID, reason string) {
 	if jobID == "" {
 		return
 	}
@@ -74,7 +76,7 @@ func (r *serviceReconciler) cancelJobOnce(deviceID, jobID, reason string) {
 	r.cancelling[jobID] = now
 	r.cancelMu.Unlock()
 
-	if err := r.agentService.CancelJob(deviceID, jobID, reason); err != nil {
+	if err := r.agentService.CancelJob(ctx, deviceID, jobID, reason); err != nil {
 		r.cancelMu.Lock()
 		delete(r.cancelling, jobID)
 		r.cancelMu.Unlock()
@@ -152,7 +154,7 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 				// exit instead of flipping status back to running or starting a
 				// duplicate process.
 				if target.Status == scripts.TargetRestarting {
-					r.cancelJobOnce(target.DeviceID, job.ID, "service restarted")
+					r.cancelJobOnce(context.Background(), target.DeviceID, job.ID, "service restarted")
 					return
 				}
 				if target.Status != scripts.TargetRunning {
@@ -192,7 +194,7 @@ func (r *serviceReconciler) reconcileStopped(sc scripts.Script, target scripts.T
 		if job, err := r.agentService.GetJob(target.CurrentJobID); err == nil &&
 			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) &&
 			r.agentService.Connected(target.DeviceID) {
-			r.cancelJobOnce(target.DeviceID, job.ID, "service stopped")
+			r.cancelJobOnce(context.Background(), target.DeviceID, job.ID, "service stopped")
 			return
 		}
 	}
@@ -287,7 +289,7 @@ func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, targ
 	}
 
 	cmd, cwd := scripts.EffectiveCommand(sc, &target)
-	job, err := r.agentService.RunJobWithOptions(target.DeviceID, cmd, cwd, agentstream.JobRunOptions{
+	job, err := r.agentService.RunJobWithOptions(context.Background(), target.DeviceID, cmd, cwd, agentstream.JobRunOptions{
 		ScriptID:           sc.ID,
 		RunKind:            "service",
 		Detach:             !sc.KillOnAgentExit,

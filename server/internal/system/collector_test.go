@@ -1,6 +1,10 @@
 package system
 
-import "testing"
+import (
+	"sync/atomic"
+	"testing"
+	"time"
+)
 
 func TestCounterDelta(t *testing.T) {
 	cases := []struct {
@@ -82,5 +86,54 @@ func TestByteRateRollback(t *testing.T) {
 	}
 	if got := byteRate(300, 100, 0); got != 0 {
 		t.Fatalf("zero elapsed rate = %v, want 0", got)
+	}
+}
+
+func TestDisksDoNotWaitOnABlockedReading(t *testing.T) {
+	healthy := []DiskStats{{MountPoint: "/", UsedPercent: 40}}
+	release := make(chan struct{})
+	var calls atomic.Int32
+	c := &Collector{}
+	c.readDisks = func() []DiskStats {
+		if calls.Add(1) == 2 {
+			<-release // a device that stopped answering
+		}
+		return healthy
+	}
+
+	if got := c.disks(time.Second); len(got) != 1 || got[0].MountPoint != "/" {
+		t.Fatalf("first reading = %v, want the healthy disks", got)
+	}
+
+	// The second reading blocks: the collection gives up at its deadline and
+	// reports the last known usage.
+	started := time.Now()
+	if got := c.disks(20 * time.Millisecond); len(got) != 1 {
+		t.Fatalf("blocked reading returned %v, want the last known disks", got)
+	}
+	if waited := time.Since(started); waited > 500*time.Millisecond {
+		t.Fatalf("collection waited %v on a blocked disk reading", waited)
+	}
+
+	// While it is still stuck, later collections do not wait at all and do
+	// not start another reading.
+	started = time.Now()
+	c.disks(time.Second)
+	if waited := time.Since(started); waited > 200*time.Millisecond {
+		t.Fatalf("collection waited %v again on the same stuck reading", waited)
+	}
+
+	// Once the device answers, readings resume.
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for c.diskPending != nil && time.Now().Before(deadline) {
+		c.disks(50 * time.Millisecond)
+	}
+	if c.diskPending != nil || c.diskStuck {
+		t.Fatal("the collector never recovered after the reading returned")
+	}
+	c.disks(time.Second)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("readDisks ran %d times, want 3 (no pile-up while stuck)", got)
 	}
 }

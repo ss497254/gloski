@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/database"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/system"
 )
 
 // Errors returned by fleet registration and lookup.
@@ -39,7 +41,22 @@ type Registry struct {
 	version     string
 	onChange    func()
 	online      func(deviceID string) bool
+
+	// live holds what heartbeats report. Heartbeats arrive every few seconds
+	// per device, so they only touch memory; the database copy is refreshed
+	// every statsSaveInterval and when a device goes offline, which is enough
+	// to show last-known stats after a master restart.
+	liveMu sync.Mutex
+	live   map[string]*liveDevice
 }
+
+type liveDevice struct {
+	stats    *system.Stats
+	lastSeen time.Time
+	savedAt  time.Time
+}
+
+const statsSaveInterval = time.Minute
 
 // NewService creates the fleet service.
 func NewRegistry(db *database.Database, cfg config.MasterConfig, version, dataDir string) (*Registry, error) {
@@ -53,6 +70,7 @@ func NewRegistry(db *database.Database, cfg config.MasterConfig, version, dataDi
 		join:        join,
 		interval:    cfg.HeartbeatInterval,
 		version:     version,
+		live:        make(map[string]*liveDevice),
 	}
 	reg.timeoutNs.Store(int64(time.Duration(cfg.DeviceTimeout) * time.Second))
 	return reg, nil
@@ -129,8 +147,13 @@ func (r *Registry) Register(req RegisterRequest) (*RegisterResponse, error) {
 		}
 	}
 
+	r.liveMu.Lock()
+	r.live[saved.ID] = &liveDevice{stats: req.Stats, lastSeen: now, savedAt: now}
+	r.liveMu.Unlock()
+
+	// No change event here: the caller announces the device once its stream is
+	// attached, so dashboards never see it enrolled but still offline.
 	logger.Info("Device enrolled: %s (%s) at %s", saved.Name, saved.ID, saved.URL)
-	r.changed()
 
 	return &RegisterResponse{
 		DeviceID:           saved.ID,
@@ -142,27 +165,52 @@ func (r *Registry) Register(req RegisterRequest) (*RegisterResponse, error) {
 	}, nil
 }
 
-// Heartbeat authenticates a device by token and stores its latest stats.
-func (r *Registry) Heartbeat(token string, req HeartbeatRequest) (*Device, error) {
-	dev, err := r.store.GetByToken(token)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrDeviceNotFound
-		}
-		return nil, err
-	}
-
+// Heartbeat records the latest stats of an enrolled device. Stats may be nil,
+// which only refreshes when the device was last seen.
+func (r *Registry) Heartbeat(deviceID string, stats *system.Stats) error {
 	now := time.Now().UTC()
-	if err := r.store.UpdateHeartbeat(dev.ID, req.Stats, now); err != nil {
-		return nil, err
+	r.liveMu.Lock()
+	entry := r.live[deviceID]
+	if entry == nil {
+		r.liveMu.Unlock()
+		return ErrDeviceNotFound
 	}
+	if stats != nil {
+		entry.stats = stats
+	}
+	entry.lastSeen = now
+	save := now.Sub(entry.savedAt) >= statsSaveInterval
+	if save {
+		entry.savedAt = now
+	}
+	stats = entry.stats
+	r.liveMu.Unlock()
 
-	updated, err := r.store.Get(dev.ID)
-	if err != nil {
-		return nil, err
+	if save {
+		// A failed save must not reject the heartbeat: the live state above is
+		// already correct, and the next save is a minute away.
+		if err := r.store.SaveStats(deviceID, stats, now); err != nil {
+			logger.Warn("Failed to save stats for device %s: %v", deviceID, err)
+		}
 	}
-	r.decorate(updated)
-	return updated, nil
+	return nil
+}
+
+// saveLive writes a device's unsaved heartbeat state to the database.
+func (r *Registry) saveLive(deviceID string) {
+	r.liveMu.Lock()
+	entry := r.live[deviceID]
+	if entry == nil || !entry.lastSeen.After(entry.savedAt) {
+		r.liveMu.Unlock()
+		return
+	}
+	stats, seen := entry.stats, entry.lastSeen
+	entry.savedAt = seen
+	r.liveMu.Unlock()
+
+	if err := r.store.SaveStats(deviceID, stats, seen); err != nil {
+		logger.Warn("Failed to save stats for device %s: %v", deviceID, err)
+	}
 }
 
 // List returns all devices with online/offline status applied.
@@ -171,8 +219,18 @@ func (r *Registry) List() ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One query for every deployment instead of one per device. If it fails
+	// the devices are still returned, just without their deployment records.
+	deployments, err := r.deployments.List()
+	if err != nil {
+		logger.Warn("Failed to load deployments for the device list: %v", err)
+	}
+	byID := make(map[string]*Deployment, len(deployments))
+	for i := range deployments {
+		byID[deployments[i].ID] = &deployments[i]
+	}
 	for i := range list {
-		r.decorate(&list[i])
+		r.decorate(&list[i], byID[list[i].DeployID])
 	}
 	return list, nil
 }
@@ -186,7 +244,11 @@ func (r *Registry) Get(id string) (*Device, error) {
 		}
 		return nil, err
 	}
-	r.decorate(dev)
+	var deployment *Deployment
+	if dev.DeployID != "" {
+		deployment, _ = r.deployments.Get(dev.DeployID)
+	}
+	r.decorate(dev, deployment)
 	return dev, nil
 }
 
@@ -198,6 +260,9 @@ func (r *Registry) Delete(id string) error {
 		}
 		return err
 	}
+	r.liveMu.Lock()
+	delete(r.live, id)
+	r.liveMu.Unlock()
 	logger.Info("Device removed: %s", id)
 	r.changed()
 	return nil
@@ -275,6 +340,7 @@ func (r *Registry) JoinToken() string {
 
 // SetOffline records when and why a device became unreachable.
 func (r *Registry) SetOffline(id, reason string, since time.Time) error {
+	r.saveLive(id)
 	err := r.store.SetOffline(id, reason, since)
 	if err == nil {
 		r.changed()
@@ -306,7 +372,19 @@ func (r *Registry) SetDisconnectPolicy(id, policy string, graceSec int) error {
 	return nil
 }
 
-func (r *Registry) decorate(dev *Device) {
+// decorate applies live heartbeat state, online status and the deployment
+// record (nil for a device that was not deployed over SSH).
+func (r *Registry) decorate(dev *Device, deployment *Deployment) {
+	r.liveMu.Lock()
+	if entry := r.live[dev.ID]; entry != nil {
+		if entry.stats != nil {
+			dev.Stats = entry.stats
+		}
+		if entry.lastSeen.After(dev.LastSeen) {
+			dev.LastSeen = entry.lastSeen
+		}
+	}
+	r.liveMu.Unlock()
 	switch {
 	case r.online != nil && r.online(dev.ID):
 		dev.Status = StatusOnline
@@ -319,11 +397,9 @@ func (r *Registry) decorate(dev *Device) {
 	default:
 		dev.Status = StatusOnline
 	}
-	if dev.DeployID != "" {
-		if deployment, err := r.deployments.Get(dev.DeployID); err == nil {
-			dev.Managed = true
-			dev.Deploy = deployment
-		}
+	if deployment != nil {
+		dev.Managed = true
+		dev.Deploy = deployment
 	}
 }
 

@@ -14,6 +14,7 @@ memory.
 | `<data_dir>/agent.sock` | Unix socket for the master's own agent |
 | `<data_dir>/gloski-agent` | Local agent binary written from the embedded build |
 | `<data_dir>/backups/<timestamp>/` | Nightly SQLite (`VACUUM INTO`) and join-token snapshots (newest 7 kept) |
+| `<data_dir>/logs.db` | Log lines from the master and every agent, in their own SQLite file (7 days, at most 500,000 lines; not backed up) |
 
 The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 `synchronous=NORMAL`, and immediate transactions. Pragmas must be written as
@@ -41,6 +42,7 @@ The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 | 15 | `script_targets.command_override`, `cwd_override`, and `agent_job_logs.start_offset`, `end_offset` (+ backfill) |
 | 16 | `tower_settings` |
 | 17 | `scripts.timeout_sec`, `confirm_before_run`, `exclusive`, `params_json` |
+| 18 | Job indexes: add `agent_jobs(created_at)` and `agent_jobs(device_id, status)`; drop `idx_agent_jobs_device` and `idx_agent_job_logs_job`, which other indexes already cover |
 
 ## Tables in use
 
@@ -56,13 +58,18 @@ rotates its token and keeps its ID.
 | `url` | Display label (`grpc://agent`) |
 | `token` | Device token, unique; rotated on every register |
 | `hostname`, `platform`, `version` | Reported by the agent |
-| `stats_json` | Last full device stats snapshot marshalled as JSON |
-| `created_at`, `last_seen`, `updated_at` | Timestamps; `last_seen` moves on heartbeat |
+| `stats_json` | Last saved device stats snapshot marshalled as JSON |
+| `created_at`, `last_seen`, `updated_at` | Timestamps; see below for when `last_seen` is written |
 | `deploy_id` | Link to `deployments.id`, empty for unmanaged devices |
 | `master` | `1` for the master's own device |
 | `machine_id` | Agent-reported machine identity; stored but not returned by the API |
 | `on_disconnect`, `disconnect_grace_sec` | Agent disconnect policy (`keep_running` or `stop_after_grace`) and grace seconds |
 | `offline_since`, `offline_reason` | When and why the device went offline; cleared on reconnect |
+
+Heartbeats do not write this row. The registry keeps each device's latest
+stats and last-seen time in memory and saves them to `stats_json` and
+`last_seen` once a minute and when the device goes offline, so the row is at
+most a minute behind what the API returns.
 
 `status` is not a column. It is computed: online while the agent stream is
 connected, otherwise offline. Systems without a live connection check fall back

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -169,6 +170,83 @@ func TestInstallRollsBackFreshInstall(t *testing.T) {
 			t.Errorf("failed fresh install left %s behind: %v", leftover, err)
 		}
 	}
+}
+
+func TestInstallIdempotentAndUninstallCleansUp(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	arch := runtime.GOARCH
+	if runtime.GOOS != "linux" || (arch != "amd64" && arch != "arm64" && arch != "arm") {
+		t.Skip("installer only supports Linux architectures")
+	}
+
+	dir := filepath.Join(t.TempDir(), "gloski-agent")
+	fakeAgent := []byte("#!/bin/sh\n[ \"$1\" = \"-v\" ] && exit 0\nexec tail -f /dev/null\n")
+	dist := New(fstest.MapFS{"gloski-agent-linux-" + arch: {Data: fakeAgent}}, "")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	uploadPath := filepath.Join(dir, "gloski-agent.upload")
+	if err := os.WriteFile(uploadPath, fakeAgent, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	runScript := func(name, script string) []byte {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name+".sh")
+		if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		output, err := exec.Command("sh", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s failed: %v\n%s", name, err, output)
+		}
+		return output
+	}
+	config := `{"agent":{"join_token":"test"}}`
+	output := runScript("install", dist.InstallScript(InstallParams{Dir: dir, ConfigJSON: config}))
+	if !strings.Contains(string(output), "GLOSKI_INSTALLED") {
+		t.Fatalf("install did not report success: %s", output)
+	}
+	pidPath := filepath.Join(dir, "agent.pid")
+	pidRaw, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("agent pid file missing: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+	if err != nil {
+		t.Fatalf("invalid agent pid %q: %v", pidRaw, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("installed agent is not running: %v", err)
+	}
+
+	output = runScript("reinstall", dist.InstallScript(InstallParams{Dir: dir, ConfigJSON: config}))
+	if !strings.Contains(string(output), "started=no") {
+		t.Fatalf("unchanged reinstall should leave the agent running: %s", output)
+	}
+	pidAfter, err := os.ReadFile(pidPath)
+	if err != nil || strings.TrimSpace(string(pidAfter)) != strconv.Itoa(pid) {
+		t.Fatalf("unchanged reinstall changed agent pid: %q, %v", pidAfter, err)
+	}
+
+	output = runScript("uninstall", UninstallScript(dir, false))
+	if !strings.Contains(string(output), "GLOSKI_UNINSTALLED") {
+		t.Fatalf("uninstall did not report success: %s", output)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("uninstall left agent directory behind: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("uninstalled agent pid %d is still running", pid)
 }
 
 func TestInstallScriptNamesPhases(t *testing.T) {

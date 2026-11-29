@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -22,13 +23,10 @@ func (f *fakeAgentStream) Send(msg *agentv1.AgentMessage) error {
 func (f *fakeAgentStream) CloseSend() error { return nil }
 
 func TestHeartbeatLoopDynamicStatsStream(t *testing.T) {
-	store := system.NewStore(10)
-	store.Push(&system.Stats{Hostname: "test-host"})
-
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 16)}
 	rateCh := make(chan int, 1)
 	w := &Runtime{
-		stats:       system.NewService(store, nil),
+		stats:       system.NewService(system.NewCollector()),
 		stream:      stream,
 		statsRateCh: rateCh,
 	}
@@ -92,7 +90,7 @@ func TestRunJobTimeoutAndEnv(t *testing.T) {
 	}
 
 	// Env variables are passed cleanly without shell interpolation.
-	w.startJob("job-env", &agentv1.RunJob{
+	w.startJob(context.Background(), "job-env", &agentv1.RunJob{
 		Command: `printf '%s' "$GLOSKI_PARAM_MSG"`,
 		Env:     map[string]string{"GLOSKI_PARAM_MSG": "hello;world"},
 	})
@@ -117,7 +115,7 @@ func TestRunJobTimeoutAndEnv(t *testing.T) {
 	}
 
 	// Timeout kills long-running task and reports timeout error.
-	w.startJob("job-timeout", &agentv1.RunJob{
+	w.startJob(context.Background(), "job-timeout", &agentv1.RunJob{
 		Command:    "sleep 10",
 		TimeoutSec: 1,
 	})
@@ -137,5 +135,99 @@ func TestRunJobTimeoutAndEnv(t *testing.T) {
 	}
 	if timeoutRes.GetExitCode() != -1 || timeoutRes.GetError() != "timed out after 1s" {
 		t.Fatalf("unexpected timeout result: %+v", timeoutRes)
+	}
+}
+
+func TestJobOutputIsGatheredIntoChunks(t *testing.T) {
+	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 64)}
+	w := &Runtime{stream: stream}
+	j := &job{id: "job-1"}
+	stdout := &jobOutput{runtime: w, job: j}
+	stderr := &jobOutput{runtime: w, job: j, stderr: true}
+
+	for i := 0; i < 100; i++ {
+		_, _ = stdout.Write([]byte("line\n"))
+	}
+	_, _ = stderr.Write([]byte("oops\n"))
+	w.finishJob(j, 0, "")
+
+	// 100 small writes become one chunk; the switch to stderr starts another,
+	// and finishing sends both ahead of the result.
+	first := (<-stream.sent).GetJobOutput()
+	if first == nil || first.GetSeq() != 1 || first.GetStderr() || len(first.GetChunk()) != 500 {
+		t.Fatalf("first chunk = %+v, want 500 stdout bytes with seq 1", first)
+	}
+	second := (<-stream.sent).GetJobOutput()
+	if second == nil || second.GetSeq() != 2 || !second.GetStderr() || string(second.GetChunk()) != "oops\n" {
+		t.Fatalf("second chunk = %+v, want the stderr line with seq 2", second)
+	}
+	if result := (<-stream.sent).GetJobResult(); result == nil {
+		t.Fatal("expected the job result after its output")
+	}
+
+	// Output that does not fill a chunk still goes out after the delay.
+	slow := &job{id: "job-2"}
+	_, _ = (&jobOutput{runtime: w, job: slow}).Write([]byte("tick\n"))
+	select {
+	case msg := <-stream.sent:
+		if string(msg.GetJobOutput().GetChunk()) != "tick\n" {
+			t.Fatalf("delayed chunk = %+v", msg)
+		}
+	case <-time.After(10 * jobChunkDelay):
+		t.Fatal("pending output was never sent")
+	}
+}
+
+func TestLogBufferKeepsNewestAndShipsInOrder(t *testing.T) {
+	buffer := &logBuffer{}
+	for i := 0; i < logBufferLines+3; i++ {
+		_, _ = buffer.Write([]byte{byte(i)})
+	}
+	// The three oldest lines made room for the newest.
+	first := buffer.take(2)
+	if len(first) != 2 || first[0][0] != 3 || first[1][0] != 4 {
+		t.Fatalf("first batch = %v, want lines 3 and 4", first)
+	}
+	// A batch that could not be sent goes back in front, in order.
+	buffer.putBack(first)
+	if again := buffer.take(3); len(again) != 3 || again[0][0] != 3 || again[2][0] != 5 {
+		t.Fatalf("after putBack = %v, want lines 3, 4, 5", again)
+	}
+
+	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 64)}
+	w := &Runtime{stream: stream, logs: &logBuffer{}}
+	_, _ = w.logs.Write([]byte(`{"msg":"hello"}`))
+	done := make(chan struct{})
+	go w.shipLogs(done)
+	defer close(done)
+	select {
+	case msg := <-stream.sent:
+		if lines := msg.GetLogBatch().GetLines(); len(lines) != 1 || string(lines[0]) != `{"msg":"hello"}` {
+			t.Fatalf("shipped %q", lines)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("buffered log line was not shipped")
+	}
+}
+
+func TestFlushLogsSendsEverythingBufferedAtOnce(t *testing.T) {
+	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 64)}
+	w := &Runtime{stream: stream, logs: &logBuffer{}}
+	// More than one batch, written just before the agent stops.
+	for i := 0; i < logBatchLines+5; i++ {
+		_, _ = w.logs.Write([]byte(`{"msg":"last words"}`))
+	}
+
+	w.flushLogs()
+
+	sent := 0
+	for len(stream.sent) > 0 {
+		sent += len((<-stream.sent).GetLogBatch().GetLines())
+	}
+	if sent != logBatchLines+5 {
+		t.Fatalf("flushed %d lines, want %d", sent, logBatchLines+5)
+	}
+	if left := w.logs.take(1); len(left) != 0 {
+		t.Fatalf("%d line(s) left in the buffer after a flush", len(left))
 	}
 }

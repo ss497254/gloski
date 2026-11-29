@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -99,18 +100,57 @@ func Logging(next http.Handler) http.Handler {
 		if capture {
 			requestBody = captureRequestBody(r)
 		}
+		// The request ID is the trace ID: everything this request causes, on the
+		// master and on agents, is logged with it.
+		ctx := logger.WithTrace(r.Context(), id)
 		start := time.Now()
 		wrapped := &responseWriter{ResponseWriter: w, capture: capture}
-		next.ServeHTTP(wrapped, r)
+		next.ServeHTTP(wrapped, r.WithContext(ctx))
 		elapsed := time.Since(start)
 
-		log := logger.Debug
-		if r.Method != http.MethodGet || wrapped.code() >= http.StatusBadRequest {
-			log = logger.Info
+		level := slog.LevelDebug
+		switch {
+		case !strings.HasPrefix(path, "/api/"):
+			// Page and static file requests (a missing favicon, an old
+			// bookmark) are not actions; keep them out of the default log.
+		case wrapped.code() >= http.StatusInternalServerError:
+			level = slog.LevelError
+		case wrapped.code() >= http.StatusBadRequest:
+			level = slog.LevelWarn
+		case r.Method != http.MethodGet:
+			level = slog.LevelInfo
 		}
-		log("api id=%s %s %s status=%d %s req=%s res=%s",
-			id, r.Method, path, wrapped.code(), elapsed, requestBody, loggedResponse(wrapped))
+		attrs := []slog.Attr{
+			slog.String("method", r.Method),
+			slog.String("path", path),
+			slog.Int("status", wrapped.code()),
+			slog.Int64("ms", elapsed.Milliseconds()),
+		}
+		if deviceID := devicePathID(path); deviceID != "" {
+			attrs = append(attrs, slog.String(logger.KeyDevice, deviceID))
+		}
+		if requestBody != "-" {
+			attrs = append(attrs, slog.String("req", requestBody))
+		}
+		if response := loggedResponse(wrapped); response != "-" {
+			attrs = append(attrs, slog.String("res", response))
+		}
+		slog.LogAttrs(ctx, level, "api", attrs...)
 	})
+}
+
+// devicePathID returns the device ID in /api/devices/{id}/..., or "". The
+// middleware runs before routing, so the path is read directly.
+func devicePathID(path string) string {
+	rest, ok := strings.CutPrefix(path, "/api/devices/")
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, "/")
+	if id == "deploy" {
+		return ""
+	}
+	return id
 }
 
 // logBodies reports whether a route may have its JSON bodies logged. File

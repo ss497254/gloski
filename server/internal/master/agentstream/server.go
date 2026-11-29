@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,7 @@ type Service struct {
 	onJobLog    func(delta jobs.LogDelta)
 	onJobChange func(deviceID string, job *jobs.Job, deletedID string)
 	onStats     func(deviceID string, stats *system.Stats)
+	onLogs      func(deviceID string, lines [][]byte)
 	version     string
 	interval    int
 
@@ -100,6 +102,11 @@ func (svc *Service) SetHeartbeatHook(fn func(deviceID string)) {
 func (svc *Service) SetLifecycleHooks(onConnect, onJobFinish func(id string)) {
 	svc.onConnect = onConnect
 	svc.onJobFinish = onJobFinish
+}
+
+// SetLogHook installs the receiver for log lines sent by agents.
+func (svc *Service) SetLogHook(fn func(deviceID string, lines [][]byte)) {
+	svc.onLogs = fn
 }
 
 // SetEventHooks installs callbacks invoked for real-time WebSocket broadcasts
@@ -180,7 +187,6 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		deviceID:     device.ID,
 		arch:         registration.GetArch(),
 		buildHash:    registration.GetBuildHash(),
-		token:        registered.DeviceToken,
 		stream:       stream,
 		closed:       make(chan struct{}),
 		disconnected: make(chan struct{}),
@@ -197,6 +203,10 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 	svc.connections[device.ID] = conn
 	delete(svc.rejections, registration.GetName())
 	svc.mu.Unlock()
+	// Heartbeats no longer rewrite the device row, so clear any offline mark
+	// here: one written by a late teardown of the previous stream would
+	// otherwise survive until the next real disconnect and backdate it.
+	_ = svc.fleetSvc.ClearOffline(device.ID)
 	defer svc.disconnect(conn)
 
 	resumes := svc.reconcileJobs(device.ID, registration.GetJobs())
@@ -263,7 +273,7 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 	switch payload := message.Payload.(type) {
 	case *agentv1.AgentMessage_Heartbeat:
 		stats := decodeStats(payload.Heartbeat.GetStatsJson())
-		if _, err := svc.fleetSvc.Heartbeat(conn.token, fleet.HeartbeatRequest{Stats: stats}); err != nil {
+		if err := svc.fleetSvc.Heartbeat(conn.deviceID, stats); err != nil {
 			logger.Warn("Heartbeat from %s rejected: %v", conn.deviceID, err)
 			break
 		}
@@ -299,6 +309,8 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 			logger.Warn("Failed to finish job %s: %v", message.RequestId, err)
 			break // no ack: the agent keeps the result and offers it again
 		}
+		slog.Info("job result stored", logger.KeyDevice, conn.deviceID, logger.KeyJob, message.RequestId,
+			"exit_code", result.GetExitCode(), "error", result.GetError(), "stopped", stopped)
 		svc.emitJobChange(conn.deviceID, message.RequestId)
 		if svc.onJobFinish != nil {
 			go svc.onJobFinish(message.RequestId)
@@ -320,6 +332,10 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 		conn.respond(message.RequestId, message)
 	case *agentv1.AgentMessage_TerminalOutput:
 		conn.terminalOutput(message.RequestId, payload.TerminalOutput)
+	case *agentv1.AgentMessage_LogBatch:
+		if svc.onLogs != nil {
+			svc.onLogs(conn.deviceID, payload.LogBatch.GetLines())
+		}
 	}
 }
 
@@ -366,6 +382,16 @@ func (svc *Service) disconnect(conn *connection) {
 	// Running jobs are left alone: the agent keeps them going and reports
 	// back when it reconnects.
 	_ = svc.fleetSvc.SetOffline(conn.deviceID, "agent stream disconnected", time.Now().UTC())
+	// A new stream may have attached between the check above and this write.
+	// It clears the mark after attaching, so whichever of the two writes lands
+	// last, a connected device does not stay marked offline.
+	svc.mu.RLock()
+	reconnected := svc.connections[conn.deviceID] != nil
+	svc.mu.RUnlock()
+	if reconnected {
+		_ = svc.fleetSvc.ClearOffline(conn.deviceID)
+		return
+	}
 	logger.Info("Agent disconnected: %s", conn.deviceID)
 }
 

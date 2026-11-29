@@ -129,7 +129,7 @@ func (d *deviceHandlers) handleSetDevicePolicy(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if d.agentService.Connected(deviceID) {
-		_ = d.agentService.PushDisconnectPolicy(deviceID, device.OnDisconnect, device.DisconnectGraceSec)
+		_ = d.agentService.PushDisconnectPolicy(r.Context(), deviceID, device.OnDisconnect, device.DisconnectGraceSec)
 	}
 	httpapi.SuccessWithMessage(w, device)
 }

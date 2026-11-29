@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -39,7 +40,7 @@ func TestDetachedJobSurvivesAndIsAdopted(t *testing.T) {
 		serviceDir: dir,
 	}
 
-	w.startJob("svc-1", &agentv1.RunJob{
+	w.startJob(context.Background(), "svc-1", &agentv1.RunJob{
 		Command: "echo hello-service; sleep 30",
 		Detach:  true,
 	})
@@ -120,7 +121,7 @@ func TestDisconnectGraceStopsConfiguredJob(t *testing.T) {
 	}
 	w.setDisconnectPolicy("stop_after_grace", 1)
 
-	w.startJob("svc-grace", &agentv1.RunJob{
+	w.startJob(context.Background(), "svc-grace", &agentv1.RunJob{
 		Command:            "sleep 30",
 		Detach:             true,
 		OnDisconnect:       "stop_after_grace",
@@ -187,7 +188,7 @@ func TestScanDetachedJobsSweepsGarbageAndStopAllJobsCleansUp(t *testing.T) {
 	}
 
 	// Now start a detached job, stopAllJobs, and removeAllServiceDirs.
-	w.startJob("svc-clean", &agentv1.RunJob{
+	w.startJob(context.Background(), "svc-clean", &agentv1.RunJob{
 		Command: "sleep 30",
 		Detach:  true,
 	})

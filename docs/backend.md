@@ -12,13 +12,15 @@ Terms are defined in [glossary.md](glossary.md). Routes and payloads are in
 
 | Technology | Purpose |
 |---|---|
-| Go 1.24+ | Language |
+| Go 1.26+ | Language |
 | `net/http` | Browser-facing API, SPA serving, and transfer endpoint |
 | `gorilla/websocket` | Browser terminal and fleet/stats streams |
 | gRPC + protobuf | Master ↔ agent communication |
 | `golang.org/x/crypto/ssh` | In-process SSH for agent installation |
 | `modernc.org/sqlite` | Master SQLite database |
 | `creack/pty` | PTY for terminal sessions |
+| `log/slog` + `veqryn/slog-context` | Structured logging; attributes carried in a context (the trace ID) are added to every line |
+| `natefinch/lumberjack` | Log file rotation |
 
 ## Responsibilities
 
@@ -47,9 +49,10 @@ Terms are defined in [glossary.md](glossary.md). Routes and payloads are in
    token, machine identity, architecture, build hash, and protocol version.
 5. Master registers the device, issues a fresh device token, and binds the
    stream to that device ID.
-6. Agent sends periodic heartbeats with system stats (every 10 seconds when idle,
-   or every 2 seconds while a client subscribes to stats); master updates the
-   device record, samples metrics (at most once every 10 seconds, keeping a 1-hour
+6. Agent reads the host's stats once per heartbeat and sends them (every 10
+   seconds when idle, or every 2 seconds while a client subscribes to stats);
+   master keeps the latest stats in memory (saved to the device row once a
+   minute and on disconnect), samples metrics (at most once every 10 seconds, keeping a 1-hour
    window), triggers due native probes if the dashboard was recently active, and
    pushes `device.stats` to stats subscribers.
 7. If the stream drops, the agent reconnects with backoff, reports jobs it
@@ -69,8 +72,14 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
   agent runs TCP/HTTP/DNS/TLS probe → bounded aggregation → stored as check
   results → fleet check matrix. Probes pause after 3 minutes without a
   dashboard or device-stats request.
-- **Jobs** — browser POST → master persists job → agent executes → sequenced
-  output chunks stream back → master stores logs (capped at 10 MB per job).
+- **Jobs** — browser POST → master persists job → agent executes → output is
+  gathered into sequenced chunks (up to 32 KB or 100 ms each) that stream back → master stores byte-indexed logs (capped at 10 MB
+  per job) and pushes live `job.updated` / `job.log` deltas to subscribers
+  alongside tail-first HTTP log pagination.
+- **Scripts & services** — saved tasks, cron/interval schedules, and managed
+  services run through the same job pipeline; managed services run detached on
+  the device and are reconciled by the master with restart backoff, crash-loop
+  protection, and per-device disconnect policies.
 - **Files** — listing, stat, rename, delete, and small text reads/writes (up to
   10 MB) cross the gRPC stream. Downloads and uploads use a one-time transfer
   ID: the agent makes a plain HTTP request to `/agent/transfer/{id}` on the
@@ -79,6 +88,26 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
 - **Terminal** — WebSocket text frames forward keystrokes and 5-byte binary
   frames resize the PTY; agent PTY output streams back into a bounded session
   buffer so a slow browser cannot stall the stream.
+
+## Logging and tracing
+
+Both binaries log through `log/slog`, set up in `internal/logger`: text to
+stdout or a rotating file, and the same records as JSON to a sink. On the
+master the sink is `internal/logstore`, which batches lines into
+`<data_dir>/logs.db`. On an agent the sink is a bounded buffer that is sent to
+the master every 2 seconds on the stream (`LogBatch`), including lines written
+while it was disconnected.
+
+A browser request's `X-Request-ID` is the trace ID. The HTTP middleware puts
+it in the request context; `agentstream` stamps it on each command
+(`MasterMessage.trace_id`) and logs `agent command sent` / `agent command
+answered`; the agent logs `command received`, any `command failed`, and
+`job finished` with it. `MasterMessage.Describe` in `proto/agentv1` names each
+command and marks routine ones (reads, polling), which are logged at debug.
+
+When adding code, log with `slog.InfoContext(ctx, "what happened", "key",
+value)` and the shared keys in `internal/logger` (`trace`, `device`, `request`,
+`job`), and pass the request context down to anything that talks to an agent.
 
 ## State
 
@@ -92,7 +121,9 @@ on, immediate transactions):
 | `check_results` | Latest and historical check/probe verdicts |
 | `device_actions` | Master-owned device actions and undo state |
 | `metric_samples` | 1-hour rolling window of 10-second metric history |
-| `agent_jobs` / `agent_job_logs` | Master-owned jobs and streamed output |
+| `agent_jobs` / `agent_job_logs` | Master-owned jobs and byte-indexed streamed output |
+| `scripts` / `script_targets` | Master-managed tasks, schedules, and services with per-device targets |
+| `tower_settings` | Persisted live master settings overrides |
 | `schema_migrations` | Applied migrations |
 
 Agents hold no durable state. Credentials and running jobs live only in memory.

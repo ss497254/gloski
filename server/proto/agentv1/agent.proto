@@ -25,7 +25,14 @@ message AgentMessage {
     JobStarted job_started = 10;
     HostToolResult host_tool_result = 11;
     TerminalListResult terminal_list_result = 12;
+    LogBatch log_batch = 13;
   }
+}
+
+// LogBatch carries the agent's own log lines to the master. Each line is one
+// JSON object as written by Go's slog JSON handler.
+message LogBatch {
+  repeated bytes lines = 1;
 }
 
 message MasterMessage {
@@ -50,6 +57,9 @@ message MasterMessage {
     TerminalDetach terminal_detach = 18;
     TerminalListRequest terminal_list = 19;
   }
+  // trace_id ties this command to the browser request that caused it. The
+  // agent puts it on every log line it writes while handling the command.
+  string trace_id = 20;
 }
 
 message PolicyUpdate {

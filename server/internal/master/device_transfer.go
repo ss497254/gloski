@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
@@ -33,6 +34,7 @@ var inlineTypes = map[string]string{
 // video seek without fetching the whole file.
 type agentFile struct {
 	handlers *deviceHandlers
+	ctx      context.Context // the browser request, for its trace ID
 	deviceID string
 	path     string
 	size     int64
@@ -48,7 +50,7 @@ func (f *agentFile) Read(buffer []byte) (int, error) {
 		return 0, io.EOF
 	}
 	if f.current == nil {
-		tr, err := f.handlers.startDownload(f.deviceID, f.path, f.offset, f.size-f.offset)
+		tr, err := f.handlers.startDownload(f.ctx, f.deviceID, f.path, f.offset, f.size-f.offset)
 		if err != nil {
 			return 0, err
 		}
@@ -116,7 +118,7 @@ func (d *deviceHandlers) handleDownloadFile(w http.ResponseWriter, r *http.Reque
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
-	file := &agentFile{handlers: d, deviceID: deviceID, path: path, size: stat.GetSize()}
+	file := &agentFile{handlers: d, ctx: r.Context(), deviceID: deviceID, path: path, size: stat.GetSize()}
 	defer file.Close()
 	http.ServeContent(w, r, name, time.Unix(stat.GetModTimeUnix(), 0), file)
 }
@@ -174,7 +176,7 @@ func (d *deviceHandlers) handleUploadFile(w http.ResponseWriter, r *http.Request
 // uploadToDevice feeds one browser file part to the device and waits for the
 // device to confirm that it wrote the file.
 func (d *deviceHandlers) uploadToDevice(w http.ResponseWriter, r *http.Request, deviceID, path string, content io.Reader) {
-	tr, err := d.startUpload(deviceID, path)
+	tr, err := d.startUpload(r.Context(), deviceID, path)
 	if err != nil {
 		d.writeDeviceError(w, deviceID, err)
 		return

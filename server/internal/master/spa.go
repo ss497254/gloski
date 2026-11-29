@@ -73,7 +73,7 @@ func isAppRoute(clean string) bool {
 	case "servers":
 		// Legacy redirect with a wildcard remainder.
 		return len(parts) >= 2
-	case "settings", "scripts", "health":
+	case "settings", "scripts", "health", "logs":
 		return len(parts) == 1
 	}
 	return false

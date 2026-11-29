@@ -42,16 +42,20 @@ type Sample struct {
 type Store struct {
 	db *sql.DB
 
-	// mu makes the check-then-insert atomic across overlapping heartbeat
-	// handlers, for example when an agent reconnects while its old stream is
-	// still winding down. Volume is small: at most one write per metric per
-	// SampleInterval (10 seconds), so one lock for the whole store is enough.
+	// mu guards last and makes the check-then-insert atomic across overlapping
+	// heartbeat handlers, for example when an agent reconnects while its old
+	// stream is still winding down.
 	mu sync.Mutex
+	// last is when each (device, metric) was last written. It lives in memory
+	// so the heartbeat path does not query the table to throttle itself; after
+	// a master restart the first sample may land early, which only adds one
+	// point to a chart.
+	last map[string]time.Time
 }
 
 // NewStore creates a metric history store backed by the master database.
 func NewStore(db *database.Database) *Store {
-	return &Store{db: db.DB()}
+	return &Store{db: db.DB(), last: make(map[string]time.Time)}
 }
 
 // dayKey is the UTC day a sample belongs to. It is stored explicitly because
@@ -60,32 +64,14 @@ func dayKey(ts time.Time) string {
 	return ts.UTC().Format("2006-01-02")
 }
 
-// recentMetrics returns the metrics sampled within the interval. The query is
-// covered by idx_metric_samples_latest.
-func (s *Store) recentMetrics(ctx context.Context, deviceID string, since time.Time) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT metric FROM metric_samples WHERE device_id = ? AND ts > ?`, deviceID, since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	recent := make(map[string]bool)
-	for rows.Next() {
-		var metric string
-		if err := rows.Scan(&metric); err != nil {
-			return nil, err
-		}
-		recent[metric] = true
-	}
-	return recent, rows.Err()
+func lastKey(deviceID, metric string) string {
+	return deviceID + "\x00" + metric
 }
 
 // Record saves the samples that are due for a device. Each (device, metric)
 // is throttled independently: a metric that first appears mid-interval must
-// not be dropped just because its peers were sampled a moment earlier. The
-// check reads stored timestamps, so a master restart does not shorten the
-// interval. It returns whether anything was written.
+// not be dropped just because its peers were sampled a moment earlier. It
+// returns whether anything was written.
 func (s *Store) Record(ctx context.Context, deviceID string, ts time.Time, samples []Sample) (bool, error) {
 	if len(samples) == 0 || deviceID == "" {
 		return false, nil
@@ -95,17 +81,17 @@ func (s *Store) Record(ctx context.Context, deviceID string, ts time.Time, sampl
 	ts = ts.UTC()
 	cutoff := ts.Add(-SampleInterval)
 
-	recent, err := s.recentMetrics(ctx, deviceID, cutoff)
-	if err != nil {
-		return false, err
-	}
 	due := make([]Sample, 0, len(samples))
+	seen := make(map[string]bool, len(samples)) // dedupes within one batch
 	for _, sample := range samples {
-		if sample.Metric == "" || recent[sample.Metric] {
+		if sample.Metric == "" || seen[sample.Metric] {
+			continue
+		}
+		seen[sample.Metric] = true
+		if last, ok := s.last[lastKey(deviceID, sample.Metric)]; ok && last.After(cutoff) {
 			continue
 		}
 		due = append(due, sample)
-		recent[sample.Metric] = true // also dedupes within one batch
 	}
 	if len(due) == 0 {
 		return false, nil
@@ -137,6 +123,9 @@ func (s *Store) Record(ctx context.Context, deviceID string, ts time.Time, sampl
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
+	}
+	for _, sample := range due {
+		s.last[lastKey(deviceID, sample.Metric)] = ts
 	}
 	return true, nil
 }

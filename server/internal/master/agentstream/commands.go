@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/checks"
 	"github.com/ss497254/gloski/internal/jobs"
+	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/proto/agentv1"
+	slogctx "github.com/veqryn/slog-context"
 )
 
 // JobRunOptions configures script linkage, detachment, disconnect policy,
@@ -28,12 +31,12 @@ type JobRunOptions struct {
 
 // RunJob stores a pending job, marks it running and sends it to the device. A
 // send failure is recorded as a failed job.
-func (svc *Service) RunJob(deviceID, command, cwd string) (*jobs.Job, error) {
-	return svc.RunJobWithOptions(deviceID, command, cwd, JobRunOptions{})
+func (svc *Service) RunJob(ctx context.Context, deviceID, command, cwd string) (*jobs.Job, error) {
+	return svc.RunJobWithOptions(ctx, deviceID, command, cwd, JobRunOptions{})
 }
 
 // RunJobWithOptions launches a job or detached service on a device.
-func (svc *Service) RunJobWithOptions(deviceID, command, cwd string, opts JobRunOptions) (*jobs.Job, error) {
+func (svc *Service) RunJobWithOptions(ctx context.Context, deviceID, command, cwd string, opts JobRunOptions) (*jobs.Job, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, err
@@ -60,7 +63,8 @@ func (svc *Service) RunJobWithOptions(deviceID, command, cwd string, opts JobRun
 			},
 		},
 	}
-	if err := conn.send(message); err != nil {
+	ctx = slogctx.Prepend(ctx, logger.KeyJob, job.ID)
+	if err := conn.command(ctx, message); err != nil {
 		_ = svc.jobs.Finish(job.ID, -1, err.Error(), false)
 		svc.emitJobChange(deviceID, job.ID)
 		return nil, err
@@ -70,12 +74,12 @@ func (svc *Service) RunJobWithOptions(deviceID, command, cwd string, opts JobRun
 }
 
 // PushDisconnectPolicy sends updated disconnect policy to a connected agent.
-func (svc *Service) PushDisconnectPolicy(deviceID, policy string, graceSec int) error {
+func (svc *Service) PushDisconnectPolicy(ctx context.Context, deviceID, policy string, graceSec int) error {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return err
 	}
-	return conn.send(&agentv1.MasterMessage{
+	return conn.command(ctx, &agentv1.MasterMessage{
 		Payload: &agentv1.MasterMessage_PolicyUpdate{
 			PolicyUpdate: &agentv1.PolicyUpdate{
 				OnDisconnect:       policy,
@@ -133,7 +137,7 @@ func (svc *Service) ActiveTaskStatus(deviceID string) (int, []string, error) {
 // CancelJob asks the agent to stop a running job. If the device is offline
 // the job is recorded as stopped straight away, and the agent is told to
 // stop it when it reconnects.
-func (svc *Service) CancelJob(deviceID, jobID, reason string) error {
+func (svc *Service) CancelJob(ctx context.Context, deviceID, jobID, reason string) error {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		if finishErr := svc.jobs.Finish(jobID, -1, "", true); finishErr != nil {
@@ -145,7 +149,7 @@ func (svc *Service) CancelJob(deviceID, jobID, reason string) error {
 	svc.stopMu.Lock()
 	svc.stopping[jobID] = struct{}{}
 	svc.stopMu.Unlock()
-	err = conn.send(&agentv1.MasterMessage{
+	err = conn.command(slogctx.Prepend(ctx, logger.KeyJob, jobID), &agentv1.MasterMessage{
 		RequestId: jobID,
 		Payload: &agentv1.MasterMessage_Cancel{
 			Cancel: &agentv1.CancelRequest{Reason: reason},
@@ -208,7 +212,7 @@ func (svc *Service) PruneJobs(olderThan time.Duration) (int64, error) {
 // outcome when it finishes. Only the request and the result travel on the
 // stream; the bytes use the agent HTTP port, so a big transfer cannot delay
 // terminals or commands.
-func (svc *Service) StartTransfer(deviceID string, request *agentv1.FileTransfer) (<-chan error, error) {
+func (svc *Service) StartTransfer(ctx context.Context, deviceID string, request *agentv1.FileTransfer) (<-chan error, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, err
@@ -220,7 +224,7 @@ func (svc *Service) StartTransfer(deviceID string, request *agentv1.FileTransfer
 	conn.mu.Unlock()
 
 	done := make(chan error, 1)
-	if err := conn.send(&agentv1.MasterMessage{
+	if err := conn.command(ctx, &agentv1.MasterMessage{
 		RequestId: id,
 		Payload:   &agentv1.MasterMessage_FileTransfer{FileTransfer: request},
 	}); err != nil {
@@ -358,12 +362,12 @@ const (
 )
 
 // Shutdown asks an agent to stop itself.
-func (svc *Service) Shutdown(deviceID string, mode ShutdownMode) error {
+func (svc *Service) Shutdown(ctx context.Context, deviceID string, mode ShutdownMode) error {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return err
 	}
-	return conn.send(&agentv1.MasterMessage{
+	return conn.command(ctx, &agentv1.MasterMessage{
 		Payload: &agentv1.MasterMessage_Shutdown{Shutdown: &agentv1.Shutdown{Uninstall: mode == ShutdownUninstall}},
 	})
 }
@@ -395,9 +399,34 @@ func (svc *Service) request(ctx context.Context, deviceID string, message *agent
 		conn.mu.Unlock()
 	}()
 
-	if err := conn.send(message); err != nil {
+	if err := conn.command(ctx, message); err != nil {
 		return nil, err
 	}
+	started := time.Now()
+	reply, err := awaitReply(ctx, channel, timeout, deviceID)
+
+	// The outcome is logged like the send: quietly for routine commands, but
+	// a command that got no answer is always worth a warning.
+	kind, routine := message.Describe()
+	level := slog.LevelInfo
+	if routine {
+		level = slog.LevelDebug
+	}
+	attrs := []slog.Attr{
+		slog.String("kind", kind),
+		slog.String(logger.KeyDevice, deviceID),
+		slog.String(logger.KeyRequest, id),
+		slog.Int64("ms", time.Since(started).Milliseconds()),
+	}
+	if err != nil {
+		level = slog.LevelWarn
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	slog.LogAttrs(ctx, level, "agent command answered", attrs...)
+	return reply, err
+}
+
+func awaitReply(ctx context.Context, channel <-chan *agentv1.AgentMessage, timeout time.Duration, deviceID string) (*agentv1.AgentMessage, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -433,11 +462,24 @@ func (svc *Service) WaitDisconnect(deviceID string, timeout time.Duration) bool 
 	}
 }
 
-// Disconnect hangs up a device's stream, if it has one.
+// shutdownDrain is how long Disconnect lets an agent finish on its own.
+const shutdownDrain = time.Second
+
+// Disconnect hangs up a device's stream, if it has one. It follows a
+// Shutdown, and an agent that obeys one sends its last messages (the log
+// lines saying why it stopped) and then closes the stream itself. Hanging up
+// at once would drop those, so wait briefly for the agent to finish first.
 func (svc *Service) Disconnect(deviceID string) {
-	if conn, err := svc.connection(deviceID); err == nil {
-		conn.close()
+	conn, err := svc.connection(deviceID)
+	if err != nil {
+		return
 	}
+	select {
+	case <-conn.disconnected:
+		return
+	case <-time.After(shutdownDrain):
+	}
+	conn.close()
 }
 
 // Close hangs up every agent stream so the gRPC server can stop. Agents

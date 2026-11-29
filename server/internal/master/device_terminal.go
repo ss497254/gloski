@@ -40,7 +40,7 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 
 	sessionID := query.Get("session")
 	title := query.Get("title")
-	output, id, err := d.agentService.OpenTerminal(deviceID, query.Get("cwd"), cols, rows, sessionID, title)
+	output, id, err := d.agentService.OpenTerminal(r.Context(), deviceID, query.Get("cwd"), cols, rows, sessionID, title)
 	if err != nil {
 		closeTerminalSocket(connection, websocket.CloseTryAgainLater, "agent is not connected")
 		return
@@ -116,7 +116,7 @@ func (d *deviceHandlers) handleListTerminals(w http.ResponseWriter, r *http.Requ
 }
 
 func (d *deviceHandlers) handleCloseTerminal(w http.ResponseWriter, r *http.Request) {
-	if err := d.agentService.CloseTerminal(r.PathValue("id"), r.PathValue("sessionId")); err != nil {
+	if err := d.agentService.CloseTerminal(r.Context(), r.PathValue("id"), r.PathValue("sessionId")); err != nil {
 		d.writeDeviceError(w, r.PathValue("id"), err)
 		return
 	}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/ss497254/gloski/proto/agentv1"
@@ -25,7 +26,7 @@ func fileError(err error) *agentv1.FileResult {
 
 // handleFile runs one file request from the master and sends its result back
 // on the stream.
-func (w *Runtime) handleFile(id string, request *agentv1.FileRequest) {
+func (w *Runtime) handleFile(ctx context.Context, id string, request *agentv1.FileRequest) {
 	result := &agentv1.FileResult{}
 	switch request.GetOp() {
 	case agentv1.FileOp_FILE_OP_LIST:
@@ -72,6 +73,9 @@ func (w *Runtime) handleFile(id string, request *agentv1.FileRequest) {
 		result = stat
 	default:
 		result.Code, result.Message = fileErrorCode, "unsupported file operation"
+	}
+	if result.GetCode() != 0 {
+		logCommandFailure(ctx, "file", id, request.GetPath()+": "+result.GetMessage())
 	}
 	_ = w.send(&agentv1.AgentMessage{
 		RequestId: id,
