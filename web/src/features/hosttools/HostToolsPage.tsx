@@ -193,7 +193,7 @@ export function ContainersPage() {
   return (
     <PageLayout
       title="Containers"
-      description="Docker or Podman containers on this device — stopped first"
+      description="Rootless Podman containers on this device — stopped first"
       actions={
         <Button variant="outline" size="sm" onClick={() => void refresh(true)} disabled={!enabled}>
           <RefreshCw className="mr-2 h-4 w-4" />
@@ -214,7 +214,7 @@ export function ContainersPage() {
         <Card className="p-6 text-sm text-muted-foreground">Loading containers…</Card>
       ) : items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">
-          No containers found (or neither docker nor podman is installed).
+          No containers found (or podman is not installed).
         </Card>
       ) : (
         <Card className="divide-y divide-border">

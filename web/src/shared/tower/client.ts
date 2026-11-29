@@ -299,7 +299,7 @@ export async function runDeviceService(deviceId: string, unit: string, op: HostT
   )
 }
 
-/** Containers on a device, stopped first. Works with docker or podman. */
+/** Containers on a device, stopped first. Uses the device's podman CLI. */
 export async function listDeviceContainers(deviceId: string): Promise<ContainerInfo[]> {
   const data = await request<ContainerInfo[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/containers`)
   return data ?? []

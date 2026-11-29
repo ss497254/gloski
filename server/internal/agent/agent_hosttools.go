@@ -144,14 +144,14 @@ func sortServiceRows(rows []unitRow) {
 	})
 }
 
+// containerRuntime uses Podman only. It is rootless on the owner's devices,
+// and keeping one runtime makes container actions predictable.
 func containerRuntime() (string, error) {
-	if path, err := exec.LookPath("docker"); err == nil {
-		return path, nil
+	path, err := exec.LookPath("podman")
+	if err != nil {
+		return "", errors.New("podman is not installed on this device")
 	}
-	if path, err := exec.LookPath("podman"); err == nil {
-		return path, nil
-	}
-	return "", errors.New("neither docker nor podman is installed on this device")
+	return path, nil
 }
 
 func (w *Runtime) runContainerTool(op, name string) (string, error) {
@@ -194,8 +194,8 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 	return string(raw), err
 }
 
-// parseContainers accepts Docker's line-delimited objects and Podman's single
-// JSON array without depending on which runtime is installed.
+// parseContainers accepts Podman's JSON array and, defensively, line-delimited
+// objects from older runtimes.
 func parseContainers(output []byte) []map[string]any {
 	var rows []map[string]any
 	if err := json.Unmarshal(output, &rows); err == nil {
@@ -215,8 +215,8 @@ func parseContainers(output []byte) []map[string]any {
 	return rows
 }
 
-// containerLabel returns a display name from either runtime's JSON shape:
-// Docker uses a string "Names", Podman an array of names.
+// containerLabel returns a display name from the runtime's JSON shape: Podman
+// uses an array of names; a plain string is tolerated for compatibility.
 func containerLabel(row map[string]any) string {
 	if names, ok := row["Names"].([]any); ok {
 		for _, name := range names {

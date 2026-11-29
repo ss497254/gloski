@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,11 +30,45 @@ func TestHostToolValidatesBeforeRunning(t *testing.T) {
 	}
 }
 
-func TestParseContainersDockerAndPodmanShapes(t *testing.T) {
-	docker := []byte("{\"ID\":\"abc\",\"Names\":\"web\",\"State\":\"running\"}\n{\"ID\":\"def\",\"Names\":\"db\",\"State\":\"exited\"}\n")
-	rows := parseContainers(docker)
+func TestContainerRuntimeRequiresPodman(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+
+	if _, err := containerRuntime(); err == nil || !strings.Contains(err.Error(), "podman is not installed") {
+		t.Fatalf("empty PATH error = %v", err)
+	}
+
+	docker := filepath.Join(bin, "docker")
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := containerRuntime(); err == nil {
+		t.Fatal("docker alone must not satisfy the container runtime")
+	}
+	if err := os.Remove(docker); err != nil {
+		t.Fatal(err)
+	}
+
+	podman := filepath.Join(bin, "podman")
+	if err := os.WriteFile(podman, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path, err := containerRuntime()
+	if err != nil || filepath.Base(path) != "podman" {
+		t.Fatalf("containerRuntime() = %q, %v", path, err)
+	}
+}
+
+func TestParseContainersPodmanShapes(t *testing.T) {
+	// Podman normally emits one JSON array; the line-delimited form is kept for
+	// compatibility with older output.
+	lines := []byte("{\"ID\":\"abc\",\"Names\":\"web\",\"State\":\"running\"}\n{\"ID\":\"def\",\"Names\":\"db\",\"State\":\"exited\"}\n")
+	rows := parseContainers(lines)
 	if len(rows) != 2 || containerLabel(rows[0]) != "web" {
-		t.Fatalf("docker rows = %+v", rows)
+		t.Fatalf("line-delimited rows = %+v", rows)
 	}
 
 	podman := []byte("[\n {\"Id\":\"abc\",\"Names\":[\"web\"],\"State\":\"running\"},\n {\"Id\":\"def\",\"Names\":[\"db\"],\"State\":\"exited\"}\n]\n")

@@ -80,6 +80,9 @@ Hard rules. A violation is High unless the item says otherwise:
 12. **Git workflow.** Work commits straight to `main`, no branches, no push.
     Unrelated work is in separate commits. The working tree must build after
     each commit. Never turn a review into a commit.
+13. **Container runtime.** Podman is the only container runtime by owner
+    decision; Docker is deliberately not supported for now. Do not flag a
+    missing Docker fallback as a regression. Rootless Podman is expected.
 
 Machine and test traps worth checking (Medium unless they break the build):
 

@@ -41,7 +41,7 @@ dashboard cards, and device pages.
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
 | `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |
-| `/devices/:deviceId/containers` | Docker/Podman containers, stopped first, with start/stop/restart |
+| `/devices/:deviceId/containers` | Rootless Podman containers, stopped first, with start/stop/restart |
 | `/devices/:deviceId/settings` | Device agent behaviour (disconnect policy), lifecycle controls, device info, recent activity, and removal |
 | `/settings` | Preferences (theme), live Master Behaviour settings, maintenance/backups, and Control Tower runtime info (`/settings?tab=health` redirects to `/health`) |
 
