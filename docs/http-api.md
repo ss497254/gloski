@@ -228,7 +228,7 @@ device's own error text (for example a Podman permission error).
 | Method | Path | Body | Response |
 |---|---|---|---|
 | `GET` | `/api/devices/{id}/api/jobs` | — | raw `{"jobs":[Job]}`; newest 200 |
-| `POST` | `/api/devices/{id}/api/jobs` | `command` (required), `cwd`, optional `script_id`, `run_kind`, `detach`, `stop_command`, `on_disconnect` | raw `Job`; `400` when `command` is blank |
+| `POST` | `/api/devices/{id}/api/jobs` | `command` (required), `cwd`, optional `detach`, `stop_command`, `on_disconnect` | raw `Job`; `400` when `command` is blank. Use `/api/scripts/{id}/run` for script jobs |
 | `GET` | `/api/devices/{id}/api/jobs/{jobId}` | — | raw `Job` |
 | `GET` | `/api/devices/{id}/api/jobs/{jobId}/logs` | `mode` (`tail` \| `before` \| `after`, default `tail`), `offset`, `limit` | raw `{"text":..., "start_offset":..., "end_offset":..., "total_bytes":..., "has_more_before":..., "has_more_after":...}` |
 | `POST` | `/api/devices/{id}/api/jobs/{jobId}/stop` | — | wrapped `null` |
