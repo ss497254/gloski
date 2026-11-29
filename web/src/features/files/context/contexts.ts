@@ -10,9 +10,7 @@ export interface FilesDirectoryValue {
   sortedAndFilteredEntries: FileEntry[]
   loading: boolean
   error: string
-  homeDir: string | undefined
   pinnedFolders: PinnedFolder[]
-  pinnedError: string | null
 }
 
 export interface FilesPreviewValue {
@@ -67,7 +65,7 @@ export interface FilesActionsValue {
   handleDownload: (entry: FileEntry) => void
   handleDownloadSelected: () => void
   copyPath: (path: string) => void
-  handleTogglePinEntry: (entry: FileEntry) => Promise<void>
+  handleTogglePinEntry: (entry: FileEntry) => void
   handleDropUpload: (files: File[]) => Promise<void>
   handleUpload: (e: ChangeEvent<HTMLInputElement>) => void
   fileInputRef: RefObject<HTMLInputElement | null>
@@ -82,8 +80,7 @@ export interface FilesActionsValue {
   handleToggleCheck: (entry: FileEntry, shiftKey: boolean) => void
   handleSelectAll: () => void
   handleRenameEntry: (entry: FileEntry) => void
-  handleSidebarUnpin: (id: string) => Promise<void>
-  reloadPinnedFolders: () => Promise<void>
+  handleSidebarUnpin: (id: string) => void
 }
 
 export const FilesDirectoryContext = createContext<FilesDirectoryValue | null>(null)

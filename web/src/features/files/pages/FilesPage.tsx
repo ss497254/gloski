@@ -2,7 +2,7 @@ import { EmptyState, FilesListSkeleton } from '@/shared/components'
 import { cn } from '@/shared/lib/utils'
 import { Button } from '@/ui/button'
 import { AlertCircle, Folder, Search } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import {
   BulkDeleteDialog,
   DeleteDialog,
@@ -25,8 +25,7 @@ import { useFilesStore } from '../stores/files'
  * Handles the layout and rendering of the files feature.
  */
 function FilesPageContent() {
-  const { currentPath, loading, error, homeDir, pinnedFolders, pinnedError, sortedAndFilteredEntries } =
-    useFilesDirectory()
+  const { currentPath, loading, error, pinnedFolders, sortedAndFilteredEntries } = useFilesDirectory()
   const selectedFile = useSelectedFile()
   const {
     searchQuery,
@@ -51,7 +50,6 @@ function FilesPageContent() {
     handleToggleCheck,
     handleTogglePinEntry,
     handleSidebarUnpin,
-    reloadPinnedFolders,
     handleDropUpload,
     setNewFolderDialog,
     setNewFileDialog,
@@ -72,6 +70,11 @@ function FilesPageContent() {
   const isSelected = useFilesStore((s) => s.isSelected)
   const pinnedPaths = useMemo(() => new Set(pinnedFolders.map((f) => f.path)), [pinnedFolders])
 
+  // On a phone the sidebar is a full-height drawer; never open it over the file list on arrival.
+  useEffect(() => {
+    if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false)
+  }, [setSidebarOpen])
+
   // Keyboard navigation
   useFilesKeyboard()
 
@@ -80,10 +83,7 @@ function FilesPageContent() {
       {/* Sidebar */}
       <FilesSidebar
         currentPath={currentPath}
-        homeDir={homeDir}
         pinnedFolders={pinnedFolders}
-        pinnedError={pinnedError}
-        onRetryPinned={() => void reloadPinnedFolders()}
         onNavigate={navigateTo}
         onUnpin={handleSidebarUnpin}
         open={sidebarOpen}

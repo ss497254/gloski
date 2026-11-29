@@ -1,4 +1,4 @@
-import { pinnedFolderId as toPinnedFolderId, unwrap, type FileEntry, type PinnedFolder } from '@/shared/api'
+import { unwrap, type FileEntry, type PinnedFolder } from '@/shared/api'
 import type { DeviceClient } from '@/shared/lib/device'
 import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
@@ -10,8 +10,8 @@ interface UseFileOperationsOptions {
   currentPath: string
   entries: FileEntry[]
   pinnedFolders: PinnedFolder[]
-  addPinnedFolder: (folder: PinnedFolder) => void
-  removePinnedFolder: (id: string) => void
+  pinFolder: (path: string, name: string) => boolean
+  unpinFolder: (id: string) => boolean
   closeFile: (path: string) => void
   loadDirectory: (path: string) => Promise<void>
 }
@@ -28,8 +28,8 @@ export function useFileOperations({
   currentPath,
   entries,
   pinnedFolders,
-  addPinnedFolder,
-  removePinnedFolder,
+  pinFolder,
+  unpinFolder,
   closeFile,
   loadDirectory,
 }: UseFileOperationsOptions) {
@@ -201,41 +201,26 @@ export function useFileOperations({
   }, [])
 
   const handleTogglePinEntry = useCallback(
-    async (entry: FileEntry) => {
+    (entry: FileEntry) => {
       if (entry.type !== 'directory') return
       const existing = pinnedFolders.find((f) => f.path === entry.path)
       if (existing) {
-        try {
-          unwrap(await device.getClient().files.pinned.unpin(existing.id))
-          removePinnedFolder(existing.id)
-          toast.success('Folder unpinned')
-        } catch (err) {
-          toast.error(errorMessage(err, 'Failed to unpin folder'))
-        }
+        if (unpinFolder(existing.id)) toast.success('Folder unpinned')
+        else toast.error('Could not update Quick Access in this browser')
       } else {
-        try {
-          const folder = unwrap(await device.getClient().files.pinned.pin(entry.path, entry.name))
-          addPinnedFolder(folder)
-          toast.success('Folder pinned')
-        } catch (err) {
-          toast.error(errorMessage(err, 'Failed to pin folder'))
-        }
+        if (pinFolder(entry.path, entry.name)) toast.success('Folder pinned to Quick Access')
+        else toast.error('Could not update Quick Access in this browser')
       }
     },
-    [device, pinnedFolders, removePinnedFolder, addPinnedFolder]
+    [pinnedFolders, pinFolder, unpinFolder]
   )
 
   const handleSidebarUnpin = useCallback(
-    async (id: string) => {
-      try {
-        unwrap(await device.getClient().files.pinned.unpin(toPinnedFolderId(id)))
-        removePinnedFolder(id)
-        toast.success('Folder unpinned')
-      } catch (err) {
-        toast.error(errorMessage(err, 'Failed to unpin folder'))
-      }
+    (id: string) => {
+      if (unpinFolder(id)) toast.success('Folder unpinned')
+      else toast.error('Could not update Quick Access in this browser')
     },
-    [device, removePinnedFolder]
+    [unpinFolder]
   )
 
   const handleRenameEntry = useCallback((entry: FileEntry) => {

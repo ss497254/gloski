@@ -33,8 +33,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
   const setPath = useCallback((path: string) => setSearchParams({ path }), [setSearchParams])
   const { data, loading, error, loadDirectory } = useFileDirectory(device, queryPath)
   const preview = useFilePreview(device, setPath)
-  const { pinnedFolders, homeDir, pinnedError, loadPinnedFolders, addPinnedFolder, removePinnedFolder } =
-    usePinnedFolders(device)
+  const { pinnedFolders, pinFolder, unpinFolder } = usePinnedFolders(device.id)
   const {
     tabs,
     activePath,
@@ -76,8 +75,8 @@ export function FilesProvider({ children }: FilesProviderProps) {
     currentPath,
     entries: directoryEntries,
     pinnedFolders,
-    addPinnedFolder,
-    removePinnedFolder,
+    pinFolder,
+    unpinFolder,
     closeFile: discardTab,
     loadDirectory,
   })
@@ -200,22 +199,9 @@ export function FilesProvider({ children }: FilesProviderProps) {
       sortedAndFilteredEntries,
       loading,
       error,
-      homeDir,
       pinnedFolders,
-      pinnedError,
     }),
-    [
-      currentPath,
-      queryPath,
-      data,
-      directoryEntries,
-      sortedAndFilteredEntries,
-      loading,
-      error,
-      homeDir,
-      pinnedFolders,
-      pinnedError,
-    ]
+    [currentPath, queryPath, data, directoryEntries, sortedAndFilteredEntries, loading, error, pinnedFolders]
   )
 
   const previewValue = useMemo<FilesPreviewValue>(
@@ -326,7 +312,6 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSelectAll,
       handleRenameEntry,
       handleSidebarUnpin,
-      reloadPinnedFolders: loadPinnedFolders,
     }),
     [
       navigateTo,
@@ -358,7 +343,6 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSelectAll,
       handleRenameEntry,
       handleSidebarUnpin,
-      loadPinnedFolders,
     ]
   )
 
