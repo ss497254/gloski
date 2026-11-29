@@ -53,6 +53,8 @@ export function FilesProvider({ children }: FilesProviderProps) {
     closePreview,
     closeTab,
     discardTab,
+    discardPaths,
+    confirmDiscard,
     selectTab,
     openAsText,
     cancelEdit,
@@ -72,12 +74,15 @@ export function FilesProvider({ children }: FilesProviderProps) {
 
   const operations = useFileOperations({
     device,
-    currentPath,
+    // Writes must land where the user navigated, even while a slower listing
+    // is still showing the previous directory or has failed altogether.
+    currentPath: queryPath,
     entries: directoryEntries,
     pinnedFolders,
     pinFolder,
     unpinFolder,
-    closeFile: discardTab,
+    confirmDiscard,
+    closePaths: discardPaths,
     loadDirectory,
   })
   const {

@@ -134,3 +134,93 @@ test('does not restart deployment polling when parent re-renders with new inline
   expect(deployedCount).toBe(1)
   expect(closed).toBe(true)
 })
+
+test('keeps the tailnet failure reason when discovery throws', async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith('/api/tailnet/peers')) throw new Error('tailscale down')
+    return new Response('not found', { status: 404 })
+  }) as typeof globalThis.fetch
+
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  await act(async () => {
+    root?.render(<DeployDeviceDialog open={true} onOpenChange={() => {}} onDeployed={() => {}} />)
+  })
+  for (let i = 0; i < 40; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    if (document.body.textContent?.includes('tailscale down')) break
+  }
+
+  expect(document.body.textContent).toContain('Tailnet discovery unavailable')
+  expect(document.body.textContent).toContain('tailscale down')
+})
+
+test('one failed status poll does not mark a deployment as failed', async () => {
+  let polls = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/api/tailnet/peers')) {
+      return jsonResponse({
+        available: true,
+        peers: [
+          { hostname: 'beta', dns_name: 'beta.ts.net', ips: ['100.64.0.2'], os: 'linux', online: true, self: false },
+        ],
+      })
+    }
+    if (url.endsWith('/api/devices/deploy')) return jsonResponse({ id: 'dep-2', name: 'beta', status: 'starting' })
+    if (url.endsWith('/api/deployments/dep-2')) {
+      polls += 1
+      if (polls === 1) throw new Error('Failed to fetch')
+      return jsonResponse({ id: 'dep-2', name: 'beta', status: 'running' })
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof globalThis.fetch
+
+  let deployedCount = 0
+  let closed = false
+  localStorage.setItem('gloski-ssh-user', 'root')
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  await act(async () => {
+    root?.render(
+      <DeployDeviceDialog
+        open={true}
+        onOpenChange={(open) => {
+          if (!open) closed = true
+        }}
+        onDeployed={() => {
+          deployedCount += 1
+        }}
+      />
+    )
+  })
+
+  let submitBtn: HTMLButtonElement | null = null
+  for (let i = 0; i < 40; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    submitBtn = document.body.querySelector('button[type="submit"]') as HTMLButtonElement | null
+    if (submitBtn && !submitBtn.disabled) break
+  }
+  if (!submitBtn) throw new Error('deploy submit button missing')
+  await act(async () => {
+    submitBtn?.click()
+  })
+
+  for (let i = 0; i < 60; i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    if (deployedCount > 0) break
+  }
+
+  expect(polls).toBeGreaterThanOrEqual(2)
+  expect(deployedCount).toBe(1)
+  expect(closed).toBe(true)
+  expect(document.body.textContent).not.toContain('Failed to fetch')
+})

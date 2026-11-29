@@ -4,21 +4,11 @@ import { persist } from 'zustand/middleware'
 type ViewMode = 'list' | 'grid'
 type SortBy = 'name' | 'size' | 'modified'
 type SortOrder = 'asc' | 'desc'
-type ClipboardOperation = 'copy' | 'cut'
-
-export interface ClipboardItem {
-  path: string
-  operation: ClipboardOperation
-  name: string
-  isDirectory: boolean
-}
 
 interface FilesState {
   // Selection state (not persisted)
   selectedPaths: Set<string>
   lastSelectedPath: string | null
-  selectPath: (path: string) => void
-  deselectPath: (path: string) => void
   toggleSelection: (path: string) => void
   selectAll: (paths: string[]) => void
   clearSelection: () => void
@@ -38,13 +28,6 @@ interface FilesState {
   sidebarOpen: boolean
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
-
-  // Clipboard (not persisted)
-  clipboard: ClipboardItem[]
-  clipboardOperation: ClipboardOperation | null
-  setClipboard: (items: ClipboardItem[], operation: ClipboardOperation) => void
-  clearClipboard: () => void
-  hasClipboard: () => boolean
 }
 
 export const useFilesStore = create<FilesState>()(
@@ -53,22 +36,6 @@ export const useFilesStore = create<FilesState>()(
       // Selection state
       selectedPaths: new Set(),
       lastSelectedPath: null,
-
-      selectPath: (path) => {
-        set((state) => {
-          const newSet = new Set(state.selectedPaths)
-          newSet.add(path)
-          return { selectedPaths: newSet, lastSelectedPath: path }
-        })
-      },
-
-      deselectPath: (path) => {
-        set((state) => {
-          const newSet = new Set(state.selectedPaths)
-          newSet.delete(path)
-          return { selectedPaths: newSet }
-        })
-      },
 
       toggleSelection: (path) => {
         set((state) => {
@@ -132,13 +99,6 @@ export const useFilesStore = create<FilesState>()(
       sidebarOpen: true,
       setSidebarOpen: (open) => set({ sidebarOpen: open }),
       toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
-
-      // Clipboard
-      clipboard: [],
-      clipboardOperation: null,
-      setClipboard: (items, operation) => set({ clipboard: items, clipboardOperation: operation }),
-      clearClipboard: () => set({ clipboard: [], clipboardOperation: null }),
-      hasClipboard: () => get().clipboard.length > 0,
     }),
     {
       name: 'gloski-files',

@@ -10,16 +10,12 @@ import type { FileEntry } from '@/shared/api'
 import { useEffect, useRef } from 'react'
 import {
   CheckSquare,
-  Copy,
-  CopyPlus,
   Download,
   Eye,
   FileText,
-  Info,
   Pencil,
   Pin,
   PinOff,
-  Scissors,
   Square,
   Terminal,
   Trash2,
@@ -47,10 +43,6 @@ interface FileEntryItemProps {
   onToggleCheck: (entry: FileEntry, shiftKey: boolean) => void
   onOpenTerminal: (entry: FileEntry) => void
   onTogglePin?: (entry: FileEntry) => void
-  onCopy?: (entry: FileEntry) => void
-  onCut?: (entry: FileEntry) => void
-  onDuplicate?: (entry: FileEntry) => void
-  onShowProperties?: (entry: FileEntry) => void
 }
 
 export function FileEntryItem({
@@ -71,10 +63,6 @@ export function FileEntryItem({
   onToggleCheck,
   onOpenTerminal,
   onTogglePin,
-  onCopy,
-  onCut,
-  onDuplicate,
-  onShowProperties,
 }: FileEntryItemProps) {
   const Icon = getFileIcon(entry.name, entry.type)
   const color = getFileColor(entry.name, entry.type)
@@ -238,38 +226,11 @@ export function FileEntryItem({
           <Pencil className="h-4 w-4 mr-2" />
           Rename
         </ContextMenuItem>
-        {onDuplicate && (
-          <ContextMenuItem onClick={() => onDuplicate(entry)}>
-            <CopyPlus className="h-4 w-4 mr-2" />
-            Duplicate
-          </ContextMenuItem>
-        )}
         <ContextMenuSeparator />
-        {onCopy && (
-          <ContextMenuItem onClick={() => onCopy(entry)}>
-            <Copy className="h-4 w-4 mr-2" />
-            Copy
-          </ContextMenuItem>
-        )}
-        {onCut && (
-          <ContextMenuItem onClick={() => onCut(entry)}>
-            <Scissors className="h-4 w-4 mr-2" />
-            Cut
-          </ContextMenuItem>
-        )}
         <ContextMenuItem onClick={() => onCopyPath(entry.path)}>
           <FileText className="h-4 w-4 mr-2" />
           Copy Path
         </ContextMenuItem>
-        {onShowProperties && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => onShowProperties(entry)}>
-              <Info className="h-4 w-4 mr-2" />
-              Properties
-            </ContextMenuItem>
-          </>
-        )}
         <ContextMenuSeparator />
         <ContextMenuItem className="text-destructive focus:text-destructive" onClick={() => onDelete(entry)}>
           <Trash2 className="h-4 w-4 mr-2" />

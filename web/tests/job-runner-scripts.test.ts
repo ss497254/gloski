@@ -142,6 +142,15 @@ test('saving a script with a device override keeps the shared command unless tol
   expect(result.targets[0].command_override).toBe('')
 })
 
+test('saving a disabled script does not silently enable it', async () => {
+  await updateScriptFromForm(form, script({ enabled: false }), 'dev-a', {
+    keepBase: false,
+    clearOverride: false,
+  })
+
+  expect((calls()[0][2] as { enabled: boolean }).enabled).toBe(false)
+})
+
 test('turning a task into a service drops task-only settings', async () => {
   await updateScriptFromForm({ ...form, runMode: 'service' }, script(), 'dev-a', {
     keepBase: false,

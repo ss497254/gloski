@@ -56,7 +56,9 @@ function getLanguageExtension(filename?: string): Extension | null {
   if (base === 'nginx.conf') return legacyMode(nginx)
 
   const dot = base.lastIndexOf('.')
-  const ext = dot > 0 ? base.slice(dot + 1) : ''
+  // Dotfiles like .env and .bashrc have no "stem"; treat the whole name as
+  // the extension so both editors highlight them the same way.
+  const ext = dot > 0 ? base.slice(dot + 1) : base.startsWith('.') ? base.slice(1) : ''
   if (!ext) return null
 
   switch (ext) {
@@ -132,7 +134,10 @@ function getLanguageExtension(filename?: string): Extension | null {
     // Shell
     case 'sh':
     case 'bash':
+    case 'bashrc':
     case 'zsh':
+    case 'zshrc':
+    case 'profile':
     case 'fish':
     case 'ksh':
       return legacyMode(shell)

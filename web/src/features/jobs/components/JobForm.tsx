@@ -112,7 +112,7 @@ export function JobForm() {
           value={command}
           onChange={(e) => setCommand(e.target.value)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && runMode === 'once') {
+            if (!busy && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && runMode === 'once') {
               e.preventDefault()
               void run()
             }

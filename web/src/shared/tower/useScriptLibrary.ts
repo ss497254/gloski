@@ -35,14 +35,16 @@ export function useScriptLibrary(deviceId?: string, enabled = true) {
     loading: boolean
     error: string | null
   }>({ scope: '', scripts: [], loading: true, error: null })
-  const revisionRef = useRef(0)
+  // Events that arrive while a list request is in flight; replayed on its
+  // result so a slow response cannot erase scripts added during the fetch.
+  const eventsDuringFetch = useRef<FleetEvent[]>([])
   const requestRef = useRef(0)
 
   const refresh = useCallback(
     async (showLoading = false) => {
       if (!enabled || mode !== 'tower') return
       const request = ++requestRef.current
-      const revision = revisionRef.current
+      eventsDuringFetch.current = []
       if (showLoading) {
         setState((current) => ({
           scope: scopeKey,
@@ -54,20 +56,12 @@ export function useScriptLibrary(deviceId?: string, enabled = true) {
       try {
         const next = await listScripts(deviceId)
         if (request !== requestRef.current) return
-        // Do not let a slow list response erase updates delivered while it ran.
-        if (revision === revisionRef.current) {
-          const scripts = next
-            .map((script) => scopedScript(script, deviceId))
-            .filter((script): script is Script => !!script)
-          setState({ scope: scopeKey, scripts, loading: false, error: null })
-        } else {
-          setState((current) => ({
-            scope: scopeKey,
-            scripts: current.scope === scopeKey ? current.scripts : [],
-            loading: false,
-            error: null,
-          }))
-        }
+        const scripts = next
+          .map((script) => scopedScript(script, deviceId))
+          .filter((script): script is Script => !!script)
+        // Replay events received during the fetch on top of the fresh list.
+        const merged = eventsDuringFetch.current.reduce((list, event) => applyEvent(list, event, deviceId), scripts)
+        setState({ scope: scopeKey, scripts: merged, loading: false, error: null })
       } catch (err) {
         if (request === requestRef.current) {
           setState((current) => ({
@@ -77,6 +71,8 @@ export function useScriptLibrary(deviceId?: string, enabled = true) {
             error: err instanceof Error ? err.message : 'Failed to load scripts',
           }))
         }
+      } finally {
+        if (request === requestRef.current) eventsDuringFetch.current = []
       }
     },
     [deviceId, enabled, mode, scopeKey]
@@ -84,7 +80,6 @@ export function useScriptLibrary(deviceId?: string, enabled = true) {
 
   const upsertScript = useCallback(
     (script: Script) => {
-      revisionRef.current++
       setState((state) => {
         const current = state.scope === scopeKey ? state.scripts : []
         const scoped = scopedScript(script, deviceId)
@@ -107,7 +102,7 @@ export function useScriptLibrary(deviceId?: string, enabled = true) {
     if (!subscribeTopic) return
     return subscribeTopic('scripts', (event) => {
       if (event.type !== 'script.updated' && event.type !== 'script.deleted') return
-      revisionRef.current++
+      eventsDuringFetch.current.push(event)
       setState((state) => ({
         ...state,
         scope: scopeKey,

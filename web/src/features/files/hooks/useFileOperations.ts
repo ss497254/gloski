@@ -12,7 +12,10 @@ interface UseFileOperationsOptions {
   pinnedFolders: PinnedFolder[]
   pinFolder: (path: string, name: string) => boolean
   unpinFolder: (id: string) => boolean
-  closeFile: (path: string) => void
+  /** Returns false when the user refuses to discard edits in affected open files. */
+  confirmDiscard: (paths: string[]) => boolean
+  /** Closes tabs for a path and everything below it (folder operations). */
+  closePaths: (paths: string[]) => void
   loadDirectory: (path: string) => Promise<void>
 }
 
@@ -30,7 +33,8 @@ export function useFileOperations({
   pinnedFolders,
   pinFolder,
   unpinFolder,
-  closeFile,
+  confirmDiscard,
+  closePaths,
   loadDirectory,
 }: UseFileOperationsOptions) {
   const selectedPaths = useFilesStore((s) => s.selectedPaths)
@@ -72,36 +76,39 @@ export function useFileOperations({
   }, [device, newName, currentPath, loadDirectory])
 
   const handleDelete = useCallback(async () => {
-    if (!deleteDialog) return
+    if (!deleteDialog || !confirmDiscard([deleteDialog.path])) return
     try {
       unwrap(await device.getClient().files.delete(deleteDialog.path))
       toast.success(`${deleteDialog.type === 'directory' ? 'Folder' : 'File'} deleted`)
       setDeleteDialog(null)
-      closeFile(deleteDialog.path)
+      closePaths([deleteDialog.path])
       void loadDirectory(currentPath)
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to delete'))
     }
-  }, [device, deleteDialog, currentPath, loadDirectory, closeFile])
+  }, [device, deleteDialog, currentPath, loadDirectory, confirmDiscard, closePaths])
 
   const handleRename = useCallback(async () => {
     if (!renameDialog || !newName.trim()) return
     const newPath = joinPath(getParentPath(renameDialog.path), newName)
+    // The old tab is stale after a rename; a folder also takes its child tabs.
+    if (!confirmDiscard([renameDialog.path, newPath])) return
     try {
       unwrap(await device.getClient().files.rename(renameDialog.path, newPath))
       toast.success('Renamed successfully')
       setRenameDialog(null)
       setNewName('')
-      closeFile(renameDialog.path)
+      closePaths([renameDialog.path, newPath])
       void loadDirectory(currentPath)
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to rename'))
     }
-  }, [device, renameDialog, newName, currentPath, loadDirectory, closeFile])
+  }, [device, renameDialog, newName, currentPath, loadDirectory, confirmDiscard, closePaths])
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedPaths.size === 0) return
     const paths = Array.from(selectedPaths)
+    if (!confirmDiscard(paths)) return
     let successCount = 0
     const failures: string[] = []
 
@@ -116,7 +123,7 @@ export function useFileOperations({
       results.forEach((result, index) => {
         if (result.status === 'fulfilled') {
           successCount++
-          closeFile(result.value)
+          closePaths([result.value])
         } else {
           const reason = errorMessage(result.reason, 'Failed')
           failures.push(`${batch[index]} (${reason})`)
@@ -135,7 +142,7 @@ export function useFileOperations({
       const extra = failures.length > 2 ? ` and ${failures.length - 2} more` : ''
       toast.error(`Failed to delete ${failures.length} item(s): ${preview}${extra}`)
     }
-  }, [device, selectedPaths, currentPath, loadDirectory, clearSelection, closeFile])
+  }, [device, selectedPaths, currentPath, loadDirectory, clearSelection, confirmDiscard, closePaths])
 
   const handleDropUpload = useCallback(
     async (files: File[]) => {

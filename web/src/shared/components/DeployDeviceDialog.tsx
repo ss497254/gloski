@@ -92,17 +92,18 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
       setDeployment(null)
 
       let response: Awaited<ReturnType<typeof listTailnetPeers>> | null = null
+      let discoveryError: string | null = null
       try {
         response = await listTailnetPeers()
       } catch (err) {
-        if (!cancelled) setPeersError(err instanceof Error ? err.message : 'Could not reach the tailnet API')
+        discoveryError = err instanceof Error ? err.message : 'Could not reach the tailnet API'
       }
       if (cancelled) return
 
       const availablePeers = response?.peers ?? []
       setPeers(availablePeers)
       setPeersAvailable(Boolean(response?.available))
-      setPeersError(response?.error ?? null)
+      setPeersError(response?.error ?? discoveryError)
 
       const firstPeer = availablePeers.find((peer) => peer.online && !peer.self)
       setForm({
@@ -153,8 +154,14 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
         timer = setTimeout(poll, POLL_INTERVAL_MS)
       } catch (err) {
         if (cancelled) return
-        setError(err instanceof Error ? err.message : 'Failed to read deployment status')
-        setStatus('failed')
+        // A single failed poll is not a failed deployment; keep following it.
+        attempts += 1
+        if (attempts > POLL_MAX_ATTEMPTS) {
+          setError(err instanceof Error ? err.message : 'Failed to read deployment status')
+          setStatus('failed')
+          return
+        }
+        timer = setTimeout(poll, POLL_INTERVAL_MS)
       }
     }
 

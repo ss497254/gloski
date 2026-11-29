@@ -27,6 +27,7 @@ import {
   RefreshCw,
   RotateCw,
   ScrollText,
+  Search,
   Square,
   Trash2,
 } from 'lucide-react'
@@ -207,22 +208,53 @@ export function ScriptsPage() {
         </div>
       ) : visible.length === 0 ? (
         <Card className="gap-0 py-0">
-          <EmptyState
-            icon={ScrollText}
-            title="No scripts yet"
-            description="Create a managed service (restarted automatically if it exits) or a scheduled/on-demand task."
-            action={
-              <Button
-                onClick={() => {
-                  setEditing(null)
-                  setFormOpen(true)
-                }}
-              >
-                <Plus className="mr-2 h-4 w-4" />
-                Create your first script
-              </Button>
-            }
-          />
+          {error ? (
+            <EmptyState
+              icon={CircleAlert}
+              title="Could not load scripts"
+              description={error}
+              action={
+                <Button variant="outline" onClick={() => void load(true)}>
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                  Retry
+                </Button>
+              }
+            />
+          ) : scripts.length > 0 ? (
+            <EmptyState
+              icon={Search}
+              title="No scripts match"
+              description="Try another search term or filter."
+              action={
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setQuery('')
+                    setFilter('all')
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon={ScrollText}
+              title="No scripts yet"
+              description="Create a managed service (restarted automatically if it exits) or a scheduled/on-demand task."
+              action={
+                <Button
+                  onClick={() => {
+                    setEditing(null)
+                    setFormOpen(true)
+                  }}
+                >
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create your first script
+                </Button>
+              }
+            />
+          )}
         </Card>
       ) : (
         <div className="space-y-4">

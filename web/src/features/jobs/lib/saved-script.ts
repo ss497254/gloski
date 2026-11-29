@@ -25,14 +25,14 @@ export interface ScriptFormValues {
 }
 
 /** Fields that mean the same whether the script is new or already saved. */
-function commonFields(form: ScriptFormValues) {
+function commonFields(form: ScriptFormValues, enabled = true) {
   const service = form.runMode === 'service'
   return {
     name: form.name,
     kind: service ? ('service' as const) : ('task' as const),
     stop_command: form.stopCommand.trim() || undefined,
     schedule: form.runMode === 'schedule' ? form.schedule.trim() : undefined,
-    enabled: true,
+    enabled,
     restart_policy: service ? form.restartPolicy : ('never' as const),
     kill_on_agent_exit: form.killOnAgentExit,
     on_disconnect: form.onDisconnect,
@@ -70,7 +70,7 @@ export async function updateScriptFromForm(
 ): Promise<Script> {
   const service = form.runMode === 'service'
   const saved = await updateScript(script.id, {
-    ...commonFields(form),
+    ...commonFields(form, script.enabled),
     command: options.keepBase ? script.command : form.command.trim(),
     cwd: options.keepBase ? script.cwd : form.cwd.trim() || undefined,
     // A service has no timeout, confirmation, exclusivity or parameters.

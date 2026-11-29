@@ -1,11 +1,15 @@
+import type { Job } from '@/shared/api'
+import { useDevice } from '@/shared/context'
 import { formatRelativeTime } from '@/shared/lib/utils'
+import { StatusBadge } from '@/shared/components'
+import { restartScriptTarget, runScript } from '@/shared/tower'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card, CardContent } from '@/ui/card'
-import type { Job } from '@/shared/api'
-import { StatusBadge } from '@/shared/components'
 import { RotateCcw, Square, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
 import { useJobs } from '../context'
+import { reportRunResult } from '../lib/script-run'
 
 interface JobItemProps {
   job: Job
@@ -32,9 +36,35 @@ function jobDuration(job: Job): string {
 }
 
 export function JobItem({ job }: JobItemProps) {
+  const { deviceId } = useDevice()
   const { selectedJob, selectJob, startJob, stopJob, deleteJob } = useJobs()
   const isRunning = job.status === 'running' || job.status === 'pending'
   const duration = jobDuration(job)
+
+  // A script job must go through the script endpoints: the plain job endpoint
+  // does not know about parameters, timeouts, stop commands or exclusivity,
+  // and a service started there would escape the reconciler.
+  const rerun = async () => {
+    if (!job.script_id) {
+      await startJob(job.command, job.cwd || undefined, { detach: job.detached })
+      return
+    }
+    try {
+      if (job.run_kind === 'service') {
+        await restartScriptTarget(job.script_id, deviceId)
+        toast.success('Restarting service')
+        return
+      }
+      const results = await runScript(job.script_id, {
+        device_ids: [deviceId],
+        command: job.command,
+        cwd: job.cwd || undefined,
+      })
+      reportRunResult(results, job.command, { onStarted: selectJob })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to re-run job')
+    }
+  }
 
   return (
     <Card
@@ -94,13 +124,7 @@ export function JobItem({ job }: JobItemProps) {
                 size="icon-sm"
                 title="Re-run command"
                 aria-label={`Re-run ${job.command}`}
-                onClick={() =>
-                  void startJob(job.command, job.cwd || undefined, {
-                    script_id: job.script_id,
-                    run_kind: job.run_kind,
-                    detach: job.detached,
-                  })
-                }
+                onClick={() => void rerun()}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
               </Button>

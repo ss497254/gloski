@@ -8,7 +8,7 @@ import {
   type RestartPolicy,
   type Script,
 } from '@/shared/tower'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useJobs } from '../context'
 import {
@@ -54,6 +54,9 @@ export function useJobRunner() {
   const [stopCommand, setStopCommand] = useState('')
   const [busy, setBusy] = useState(false)
   const [pendingRun, setPendingRun] = useState<PendingRun | null>(null)
+  // State updates are not a lock: a second Enter before the re-render could
+  // otherwise start the same command twice or save the same script twice.
+  const actionInFlight = useRef(false)
 
   const applyScriptToForm = useCallback(
     (sc: Script | null) => {
@@ -151,7 +154,8 @@ export function useJobRunner() {
   }
 
   const run = async () => {
-    if (!command.trim()) return
+    if (!command.trim() || actionInFlight.current) return
+    actionInFlight.current = true
     setBusy(true)
     try {
       if (saveToLibrary && !loadedScript) {
@@ -170,15 +174,16 @@ export function useJobRunner() {
           on_disconnect: onDisconnect,
           device_ids: [deviceId],
         })
+        // Adopt the saved script before starting it: if the start fails, the
+        // form still refers to the script instead of creating it again.
+        applyScriptToForm(created)
         const results = await runScript(created.id, [deviceId])
         const first = results[0]
         if (!first || first.status !== 'running') {
           toast.error(first?.error || `Saved ${created.name}, but failed to start`)
-          applyScriptToForm(created)
           return
         }
         if (first.job_id) selectJob(first.job_id)
-        applyScriptToForm(created)
         toast.success(`Saved & started ${created.name}`)
         return
       }
@@ -195,7 +200,6 @@ export function useJobRunner() {
       }
 
       const job = await startJob(command, cwd.trim() || undefined, {
-        run_kind: 'adhoc',
         detach: !killOnAgentExit,
         stop_command: stopCommand.trim() || undefined,
         on_disconnect: onDisconnect,
@@ -206,12 +210,14 @@ export function useJobRunner() {
     } catch (err) {
       toast.error(errorText(err, 'Failed to run script'))
     } finally {
+      actionInFlight.current = false
       setBusy(false)
     }
   }
 
   const saveOverrideAndRun = async () => {
-    if (!loadedScript || !command.trim()) return
+    if (!loadedScript || !command.trim() || actionInFlight.current) return
+    actionInFlight.current = true
     setBusy(true)
     try {
       const current = await saveDeviceOverride(loadedScript, deviceId, command, cwd)
@@ -228,12 +234,13 @@ export function useJobRunner() {
     } catch (err) {
       toast.error(errorText(err, 'Failed to save device override'))
     } finally {
+      actionInFlight.current = false
       setBusy(false)
     }
   }
 
   const saveScript = async (promoteOverrideToBase = false) => {
-    if (!command.trim()) return
+    if (!command.trim() || actionInFlight.current) return
     const effectiveName = name.trim() || loadedScript?.name || ''
     if (!effectiveName) {
       setShowOptions(true)
@@ -244,6 +251,7 @@ export function useJobRunner() {
       toast.error('Enter a schedule (e.g. 15m, @daily, or 0 3 * * *)')
       return
     }
+    actionInFlight.current = true
     setBusy(true)
     try {
       const form: ScriptFormValues = {
@@ -266,6 +274,9 @@ export function useJobRunner() {
           })
         : await createScriptFromForm(form, deviceId)
 
+      // Adopt the saved script first, so a failed start cannot leave the form
+      // looking new and make the next click create a duplicate.
+      applyScriptToForm(saved)
       if (runMode === 'service') {
         const outcome = await applyService(saved.id, deviceId)
         toast.success(
@@ -274,10 +285,10 @@ export function useJobRunner() {
       } else {
         await runOrPromptSavedTask(saved, { successMsg: `Saved & ran ${saved.name}` })
       }
-      applyScriptToForm(saved)
     } catch (err) {
       toast.error(errorText(err, 'Failed to save script'))
     } finally {
+      actionInFlight.current = false
       setBusy(false)
     }
   }

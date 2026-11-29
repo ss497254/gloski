@@ -124,14 +124,14 @@ export function getErrorMessage(error: unknown): string {
       return 'Cannot reach the Gloski master. Check that it is running and that this address is correct.'
     }
     if (error.message.includes('NetworkError')) {
-      return 'Network error. Check your internet connection.'
+      return 'Network error: cannot reach the Gloski master. Check that it is running and that this address is correct.'
     }
     return `Network error: ${error.message}`
   }
 
   if (error instanceof Error) {
     if (error.name === 'AbortError') {
-      return 'Request timed out. The device may be slow or unreachable.'
+      return 'Request timed out. The master may be unreachable or the request took too long.'
     }
     return error.message
   }

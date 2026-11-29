@@ -33,6 +33,16 @@ export function useFilesKeyboard() {
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
         return
       }
+      // Menus, buttons and links own their keys. File rows are divs with a
+      // role, so they keep the list shortcuts while other controls do not.
+      if (
+        target.closest('button, a, select, [role="menuitem"], [role="option"], [contenteditable="true"]') &&
+        !target.closest('[data-file-entry]')
+      ) {
+        return
+      }
+      // The preview owns Escape while it is full screen.
+      if (e.key === 'Escape' && document.querySelector('[data-files-fullscreen]')) return
 
       if (isDialogOpen || entries.length === 0) return
 

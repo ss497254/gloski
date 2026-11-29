@@ -48,6 +48,11 @@ export function FilePreview() {
   const [dismissedWarning, setDismissedWarning] = useState(false)
   const [isFullScreen, setIsFullScreen] = useState(false)
 
+  // A warning accepted for one file should not silence it for the next one.
+  useEffect(() => {
+    setDismissedWarning(false)
+  }, [activePath])
+
   // Handle escape key to exit full screen
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
@@ -83,7 +88,7 @@ export function FilePreview() {
   const showLargeFileWarning =
     shouldWarnLargeFile(selectedFile.size) &&
     !dismissedWarning &&
-    fileContent === null &&
+    !fileLoading &&
     !fileError &&
     fileType !== 'image' &&
     fileType !== 'video' &&
@@ -193,7 +198,7 @@ export function FilePreview() {
             <Button
               onClick={() => {
                 setDismissedWarning(true)
-                loadFileContent(selectedFile)
+                void loadFileContent(selectedFile, forceText)
               }}
             >
               Open Anyway
@@ -264,7 +269,10 @@ export function FilePreview() {
   }
 
   const previewContent = (
-    <div className={cn('flex flex-col bg-muted/20 h-full', isFullScreen && 'fixed inset-0 z-50 bg-background')}>
+    <div
+      data-files-fullscreen={isFullScreen ? '' : undefined}
+      className={cn('flex flex-col bg-muted/20 h-full', isFullScreen && 'fixed inset-0 z-50 bg-background')}
+    >
       {/* Open file tabs */}
       {renderTabBar()}
 

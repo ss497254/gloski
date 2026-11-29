@@ -10,7 +10,10 @@ export function monacoLanguage(filename?: string): string {
   switch (ext) {
     case 'sh':
     case 'bash':
+    case 'bashrc':
     case 'zsh':
+    case 'zshrc':
+    case 'profile':
     case 'fish':
       return 'shell'
     case 'toml':
