@@ -15,40 +15,30 @@ import (
 )
 
 const (
-	// terminalReplayBytes is the recent screen kept so a reattaching browser
-	// sees what happened while it was away.
+	// terminalReplayBytes is the recent screen kept so a browser attaching
+	// later sees what happened while nobody was watching.
 	terminalReplayBytes = 128 << 10
-	// terminalIdleTTL ends a detached session after 30 minutes without a viewer.
-	terminalIdleTTL = 30 * time.Minute
 )
 
-// PTYSession is one shell running on a pseudo-terminal. A detached session
-// keeps its PTY and a bounded replay buffer so a browser refresh or a dropped
-// stream does not kill the shell.
+// PTYSession is one shell running on a pseudo-terminal. Sessions live until a
+// browser closes them explicitly or the shell exits; a browser disconnecting
+// does not end them.
 type PTYSession struct {
 	ptmx   *os.File
 	cmd    *exec.Cmd
 	cancel context.CancelFunc
 
-	// sendMu serializes replay with live output so a reattaching browser sees
-	// one ordered stream and never mixes in a chunk from before the replay.
-	sendMu     sync.Mutex
-	mu         sync.Mutex
-	buffer     []byte
-	detached   bool
-	detachedAt time.Time
-	startedAt  time.Time
-	idleTimer  *time.Timer
-	cwd        string
+	// sendMu serializes replay with live output so a new viewer sees one
+	// ordered stream and never mixes in a chunk from before the replay.
+	sendMu    sync.Mutex
+	mu        sync.Mutex
+	buffer    []byte
+	startedAt time.Time
+	title     string
+	cwd       string
 }
 
 func (p *PTYSession) close() {
-	p.mu.Lock()
-	if p.idleTimer != nil {
-		p.idleTimer.Stop()
-		p.idleTimer = nil
-	}
-	p.mu.Unlock()
 	p.cancel()
 	_ = p.ptmx.Close()
 }
@@ -64,14 +54,8 @@ func (p *PTYSession) remember(chunk []byte) {
 	}
 }
 
-func (p *PTYSession) isDetached() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.detached
-}
-
-// openTerminal starts a shell, or reattaches to an existing detached session
-// when the master supplies its session id.
+// openTerminal starts a shell, or attaches a new browser to an existing
+// session when the master supplies its id.
 func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 	sessionID := strings.TrimSpace(request.GetSessionId())
 	if sessionID != "" {
@@ -79,7 +63,7 @@ func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 		existing := w.terms[sessionID]
 		w.mu.Unlock()
 		if existing != nil {
-			w.reattachTerminal(sessionID, existing, request)
+			w.reattachTerminal(id, sessionID, existing, request)
 			return
 		}
 	}
@@ -119,11 +103,16 @@ func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 		return
 	}
 
+	title := strings.TrimSpace(request.GetTitle())
+	if title == "" {
+		title = "Terminal"
+	}
 	session := &PTYSession{
 		ptmx:      ptmx,
 		cmd:       cmd,
 		cancel:    cancel,
 		startedAt: time.Now(),
+		title:     title,
 		cwd:       cwd,
 	}
 	if sessionID == "" {
@@ -137,26 +126,23 @@ func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 }
 
 // reattachTerminal sends the recent output to a returning browser and resumes
-// live forwarding.
-func (w *Runtime) reattachTerminal(id string, session *PTYSession, request *agentv1.TerminalOpen) {
+// live forwarding. The session's title stays shared across browsers.
+func (w *Runtime) reattachTerminal(requestID, sessionID string, session *PTYSession, request *agentv1.TerminalOpen) {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
 
 	session.mu.Lock()
-	session.detached = false
-	session.detachedAt = time.Time{}
-	if session.idleTimer != nil {
-		session.idleTimer.Stop()
-		session.idleTimer = nil
+	if title := strings.TrimSpace(request.GetTitle()); title != "" {
+		session.title = title
 	}
 	replay := append([]byte(nil), session.buffer...)
 	session.mu.Unlock()
 
 	if len(replay) > 0 {
 		_ = w.send(&agentv1.AgentMessage{
-			RequestId: id,
+			RequestId: requestID,
 			Payload: &agentv1.AgentMessage_TerminalOutput{
-				TerminalOutput: &agentv1.TerminalOutput{Data: replay},
+				TerminalOutput: &agentv1.TerminalOutput{Data: replay, ReplayFor: request.GetViewerToken()},
 			},
 		})
 	}
@@ -165,9 +151,8 @@ func (w *Runtime) reattachTerminal(id string, session *PTYSession, request *agen
 	}
 }
 
-// pumpTerminal forwards PTY output. When no browser is attached, output is
-// kept only in the replay buffer; the shell keeps running until it exits or
-// its idle timer fires.
+// pumpTerminal forwards PTY output on the stream. The master fans it out to
+// every browser attached to the session; nothing here ends the shell.
 func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
 	defer func() {
 		w.mu.Lock()
@@ -192,52 +177,21 @@ func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
 			chunk := make([]byte, n)
 			copy(chunk, buffer[:n])
 			session.remember(chunk)
-			if !session.isDetached() {
-				session.sendMu.Lock()
-				sendErr := w.send(&agentv1.AgentMessage{
-					RequestId: id,
-					Payload: &agentv1.AgentMessage_TerminalOutput{
-						TerminalOutput: &agentv1.TerminalOutput{Data: chunk},
-					},
-				})
-				session.sendMu.Unlock()
-				if sendErr != nil {
-					w.detachTerminal(id, session)
-				}
-			}
+			session.sendMu.Lock()
+			// A stream interruption must not end the PTY: returning here would
+			// run the deferred cleanup and kill the shell. Output stays in the
+			// replay buffer until a viewer reconnects.
+			_ = w.send(&agentv1.AgentMessage{
+				RequestId: id,
+				Payload: &agentv1.AgentMessage_TerminalOutput{
+					TerminalOutput: &agentv1.TerminalOutput{Data: chunk},
+				},
+			})
+			session.sendMu.Unlock()
 		}
 		if err != nil {
 			return
 		}
-	}
-}
-
-// detachTerminal marks a session as having no viewer and starts its idle
-// countdown. It is safe to call more than once.
-func (w *Runtime) detachTerminal(id string, session *PTYSession) {
-	session.mu.Lock()
-	if session.detached && session.idleTimer != nil {
-		session.mu.Unlock()
-		return
-	}
-	session.detached = true
-	session.detachedAt = time.Now()
-	if session.idleTimer != nil {
-		session.idleTimer.Stop()
-	}
-	session.idleTimer = time.AfterFunc(terminalIdleTTL, func() {
-		w.closeTerminal(id)
-	})
-	session.mu.Unlock()
-}
-
-// TerminalDetach handles the browser closing its WebSocket without ending the shell.
-func (w *Runtime) terminalDetach(id string) {
-	w.mu.Lock()
-	session := w.terms[id]
-	w.mu.Unlock()
-	if session != nil {
-		w.detachTerminal(id, session)
 	}
 }
 
@@ -272,28 +226,25 @@ func (w *Runtime) closeTerminal(id string) {
 }
 
 type terminalState struct {
-	ID         string `json:"id"`
-	CWD        string `json:"cwd"`
-	StartedAt  string `json:"started_at"`
-	DetachedAt string `json:"detached_at,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	CWD       string `json:"cwd"`
+	StartedAt string `json:"started_at"`
 }
 
-// handleTerminalList reports every live PTY so the master can offer reattach.
+// handleTerminalList reports every live PTY so any browser can offer reattach.
 func (w *Runtime) handleTerminalList(id string) {
 	w.mu.Lock()
 	states := make([]terminalState, 0, len(w.terms))
 	for sessionID, session := range w.terms {
 		session.mu.Lock()
-		state := terminalState{
+		states = append(states, terminalState{
 			ID:        sessionID,
+			Title:     session.title,
 			CWD:       session.cwd,
 			StartedAt: session.startedAt.UTC().Format(time.RFC3339),
-		}
-		if session.detached {
-			state.DetachedAt = session.detachedAt.UTC().Format(time.RFC3339)
-		}
+		})
 		session.mu.Unlock()
-		states = append(states, state)
 	}
 	w.mu.Unlock()
 	raw, _ := json.Marshal(states)

@@ -39,14 +39,15 @@ func (d *deviceHandlers) handleTerminalWS(w http.ResponseWriter, r *http.Request
 	defer connection.Close()
 
 	sessionID := query.Get("session")
-	output, id, err := d.agentService.OpenTerminal(deviceID, query.Get("cwd"), cols, rows, sessionID)
+	title := query.Get("title")
+	output, id, err := d.agentService.OpenTerminal(deviceID, query.Get("cwd"), cols, rows, sessionID, title)
 	if err != nil {
 		closeTerminalSocket(connection, websocket.CloseTryAgainLater, "agent is not connected")
 		return
 	}
-	// A closed browser tab detaches the shell; it is killed only on explicit
-	// close or after the agent's idle timeout.
-	defer func() { _ = d.agentService.DetachTerminal(deviceID, id) }()
+	// A closed browser tab removes only this viewer. The shared PTY keeps
+	// running until a browser closes it explicitly.
+	defer func() { d.agentService.RemoveTerminalViewer(deviceID, id, output) }()
 
 	stop := make(chan struct{})
 	defer close(stop)

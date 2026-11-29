@@ -185,7 +185,8 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		closed:       make(chan struct{}),
 		disconnected: make(chan struct{}),
 		pending:      make(map[string]chan *agentv1.AgentMessage),
-		terms:        make(map[string]*TerminalOutput),
+		terms:        make(map[string]*terminalSubscribers),
+		replayViews:  make(map[string]*TerminalOutput),
 	}
 	svc.mu.Lock()
 	if previous := svc.connections[device.ID]; previous != nil {
@@ -349,9 +350,12 @@ func (svc *Service) disconnect(conn *connection) {
 		close(channel)
 		delete(conn.pending, id)
 	}
-	for id, terminal := range conn.terms {
-		terminal.close()
+	for id, subscribers := range conn.terms {
+		subscribers.close()
 		delete(conn.terms, id)
+	}
+	for token := range conn.replayViews {
+		delete(conn.replayViews, token)
 	}
 	conn.mu.Unlock()
 

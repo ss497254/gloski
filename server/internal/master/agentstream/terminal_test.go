@@ -1,57 +1,67 @@
 package agentstream
 
 import (
-	"bytes"
-	"strings"
 	"testing"
+
+	"github.com/ss497254/gloski/proto/agentv1"
 )
 
-func TestTerminalOutputBatchesAndCloses(t *testing.T) {
-	output := newTerminalOutput()
-	output.push([]byte("one "))
-	output.push([]byte("two"))
-
-	data, ok := output.Next(nil)
-	if !ok || string(data) != "one two" {
-		t.Fatalf("Next = %q, %v", data, ok)
+func TestReplayGoesOnlyToTheNewViewer(t *testing.T) {
+	subs := newTerminalSubscribers()
+	existing := newTerminalOutput()
+	newcomer := newTerminalOutput()
+	subs.add(existing)
+	subs.add(newcomer)
+	conn := &connection{
+		terms:       map[string]*terminalSubscribers{"s1": subs},
+		replayViews: map[string]*TerminalOutput{"token": newcomer},
 	}
 
-	// Output pushed before the session ends is still delivered.
-	output.push([]byte("last"))
-	output.close()
-	if data, ok := output.Next(nil); !ok || string(data) != "last" {
-		t.Fatalf("Next before close = %q, %v", data, ok)
+	conn.terminalOutput("s1", &agentv1.TerminalOutput{Data: []byte("replayed"), ReplayFor: "token"})
+	chunk, ok := newcomer.Next(make(chan struct{}))
+	if !ok || string(chunk) != "replayed" {
+		t.Fatalf("new viewer received %q, ok=%v", chunk, ok)
 	}
-	if _, ok := output.Next(nil); ok {
-		t.Fatal("Next after a drained, closed session reported more output")
+	stopped := make(chan struct{})
+	close(stopped)
+	if _, ok := existing.Next(stopped); ok {
+		t.Fatal("existing viewer received another browser's replay")
+	}
+	if len(conn.replayViews) != 0 {
+		t.Fatal("replay token was not consumed")
 	}
 }
 
-func TestTerminalOutputSkipsWhenBrowserFallsBehind(t *testing.T) {
-	output := newTerminalOutput()
-	piece := bytes.Repeat([]byte("x"), 1<<20)
-	for i := 0; i < 6; i++ {
-		output.push(piece)
-	}
-	output.push([]byte("TAIL"))
+func TestTerminalSubscribersShareOutput(t *testing.T) {
+	subs := newTerminalSubscribers()
+	first := newTerminalOutput()
+	second := newTerminalOutput()
+	subs.add(first)
+	subs.add(second)
 
-	data, ok := output.Next(nil)
-	if !ok {
-		t.Fatal("no output")
+	subs.push([]byte("shared output"))
+	for name, output := range map[string]*TerminalOutput{"first": first, "second": second} {
+		chunk, ok := output.Next(make(chan struct{}))
+		if !ok || string(chunk) != "shared output" {
+			t.Fatalf("%s received %q, ok=%v", name, chunk, ok)
+		}
 	}
-	if len(data) > maxTerminalBacklog+len(terminalSkipNotice) {
-		t.Fatalf("backlog grew to %d bytes", len(data))
-	}
-	if !strings.HasPrefix(string(data), terminalSkipNotice) || !strings.HasSuffix(string(data), "TAIL") {
-		t.Fatal("overflow should drop the oldest output, say so, and keep the newest")
-	}
-}
 
-func TestTerminalOutputStops(t *testing.T) {
-	output := newTerminalOutput()
+	// Closing one browser must not end the other's view.
+	subs.remove(first)
 	stop := make(chan struct{})
 	close(stop)
-	if _, ok := output.Next(stop); ok {
-		t.Fatal("Next ignored stop")
+	if _, ok := first.Next(stop); ok {
+		t.Fatal("removed viewer should be closed")
+	}
+	subs.push([]byte("still running"))
+	chunk, ok := second.Next(make(chan struct{}))
+	if !ok || string(chunk) != "still running" {
+		t.Fatalf("remaining viewer received %q, ok=%v", chunk, ok)
+	}
+
+	subs.close()
+	if _, ok := second.Next(stop); ok {
+		t.Fatal("explicit close must end every viewer")
 	}
 }

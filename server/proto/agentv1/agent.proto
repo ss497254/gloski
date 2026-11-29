@@ -278,9 +278,13 @@ message TerminalOpen {
   string cwd = 1;
   uint32 cols = 2;
   uint32 rows = 3;
-  // session_id reattaches to an existing detached PTY instead of starting a
-  // new shell. The master keeps it stable across browser refreshes.
+  // session_id attaches to an existing PTY instead of starting a new shell.
+  // The master keeps it stable across browsers and refreshes.
   string session_id = 4;
+  // title is shared state; every browser sees the same name for a session.
+  string title = 5;
+  // viewer_token routes replay to only the browser that just attached.
+  string viewer_token = 6;
 }
 
 // TerminalDetach keeps the PTY running in the agent after the browser closes
@@ -307,6 +311,8 @@ message TerminalResize {
 message TerminalOutput {
   bytes data = 1;
   bool closed = 2;
+  // replay_for identifies the viewer that should receive this replay only.
+  string replay_for = 3;
 }
 
 message Shutdown {

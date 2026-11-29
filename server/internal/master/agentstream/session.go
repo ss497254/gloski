@@ -25,10 +25,11 @@ type connection struct {
 	closeOnce    sync.Once
 	disconnected chan struct{}
 
-	sendMu  sync.Mutex // gRPC streams do not allow concurrent SendMsg
-	mu      sync.Mutex
-	pending map[string]chan *agentv1.AgentMessage
-	terms   map[string]*TerminalOutput
+	sendMu      sync.Mutex // gRPC streams do not allow concurrent SendMsg
+	mu          sync.Mutex
+	pending     map[string]chan *agentv1.AgentMessage
+	terms       map[string]*terminalSubscribers
+	replayViews map[string]*TerminalOutput
 }
 
 // close makes the stream handler return, which ends the RPC for the agent.
@@ -57,16 +58,27 @@ func (conn *connection) respond(id string, message *agentv1.AgentMessage) {
 
 func (conn *connection) terminalOutput(id string, output *agentv1.TerminalOutput) {
 	conn.mu.Lock()
-	terminal := conn.terms[id]
+	if token := output.GetReplayFor(); token != "" {
+		// Replay belongs only to the browser that just attached; existing
+		// viewers already have this text on their screen.
+		viewer := conn.replayViews[token]
+		delete(conn.replayViews, token)
+		conn.mu.Unlock()
+		if viewer != nil {
+			viewer.push(output.GetData())
+		}
+		return
+	}
+	subscribers := conn.terms[id]
 	if output.GetClosed() {
 		delete(conn.terms, id)
 	}
 	conn.mu.Unlock()
-	if terminal == nil {
+	if subscribers == nil {
 		return
 	}
-	terminal.push(output.GetData())
+	subscribers.push(output.GetData())
 	if output.GetClosed() {
-		terminal.close()
+		subscribers.close()
 	}
 }

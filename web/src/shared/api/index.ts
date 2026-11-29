@@ -124,6 +124,7 @@ export type {
   SystemStats,
   // Terminal types
   TerminalEvents,
+  TerminalInfo,
   TerminalOptions,
   UpgradeInfo,
   // Upload types

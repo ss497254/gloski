@@ -287,14 +287,8 @@ func (w *Runtime) detach() {
 		_ = stream.CloseSend()
 	}
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	// Terminals survive a dropped stream: mark them detached so their PTYs keep
-	// running into the replay buffer until a viewer returns or the idle timer
-	// ends them.
-	for id, session := range w.terms {
-		w.detachTerminal(id, session)
-	}
+	// Terminal PTYs are deliberately left running. Output goes into their
+	// replay buffer while the stream is down and is sent when a viewer returns.
 }
 
 func (w *Runtime) send(message *agentv1.AgentMessage) error {
@@ -416,8 +410,6 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		w.terminalInput(message.RequestId, payload.TerminalInput.GetData())
 	case *agentv1.MasterMessage_TerminalResize:
 		w.resizeTerminal(message.RequestId, payload.TerminalResize.GetCols(), payload.TerminalResize.GetRows())
-	case *agentv1.MasterMessage_TerminalDetach:
-		w.terminalDetach(message.RequestId)
 	case *agentv1.MasterMessage_TerminalList:
 		go w.handleTerminalList(message.RequestId)
 	case *agentv1.MasterMessage_TerminalClose:

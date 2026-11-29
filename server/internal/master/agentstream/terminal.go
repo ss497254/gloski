@@ -17,12 +17,9 @@ const (
 	terminalSkipNotice = "\r\n[gloski: output skipped, the browser fell behind]\r\n"
 )
 
-// TerminalOutput is the output side of one PTY session. The agent stream
+// TerminalOutput is one browser's view of a PTY session. The agent stream
 // pushes into it without ever blocking, because that stream also carries
-// every other message for the device; the browser connection drains it at
-// its own pace. If the backlog grows past the limit the oldest output is
-// discarded and a notice takes its place, the way a real terminal skips
-// ahead under a flood.
+// every other message for the device; the browser drains it at its own pace.
 type TerminalOutput struct {
 	mu      sync.Mutex
 	chunks  [][]byte
@@ -101,8 +98,61 @@ func (o *TerminalOutput) Next(stop <-chan struct{}) ([]byte, bool) {
 	}
 }
 
-// OpenTerminal starts a PTY session on an agent and returns its output.
-func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32, sessionID string) (*TerminalOutput, string, error) {
+// terminalSubscribers fans one PTY's output out to every attached browser.
+// Closing a browser removes only its own view; the PTY keeps running.
+type terminalSubscribers struct {
+	mu   sync.Mutex
+	subs map[*TerminalOutput]struct{}
+}
+
+func newTerminalSubscribers() *terminalSubscribers {
+	return &terminalSubscribers{subs: make(map[*TerminalOutput]struct{})}
+}
+
+func (t *terminalSubscribers) add(output *TerminalOutput) {
+	t.mu.Lock()
+	t.subs[output] = struct{}{}
+	t.mu.Unlock()
+}
+
+func (t *terminalSubscribers) remove(output *TerminalOutput) {
+	t.mu.Lock()
+	delete(t.subs, output)
+	remaining := len(t.subs)
+	t.mu.Unlock()
+	if remaining == 0 {
+		output.close()
+	}
+}
+
+func (t *terminalSubscribers) push(data []byte) {
+	t.mu.Lock()
+	outputs := make([]*TerminalOutput, 0, len(t.subs))
+	for output := range t.subs {
+		outputs = append(outputs, output)
+	}
+	t.mu.Unlock()
+	for _, output := range outputs {
+		output.push(data)
+	}
+}
+
+func (t *terminalSubscribers) close() {
+	t.mu.Lock()
+	outputs := make([]*TerminalOutput, 0, len(t.subs))
+	for output := range t.subs {
+		outputs = append(outputs, output)
+	}
+	t.subs = make(map[*TerminalOutput]struct{})
+	t.mu.Unlock()
+	for _, output := range outputs {
+		output.close()
+	}
+}
+
+// OpenTerminal attaches a browser to a PTY session, starting it on the agent
+// if sessionID is empty. The returned output belongs to this browser only.
+func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32, sessionID, title string) (*TerminalOutput, string, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, "", err
@@ -113,22 +163,52 @@ func (svc *Service) OpenTerminal(deviceID, cwd string, cols, rows uint32, sessio
 	}
 	output := newTerminalOutput()
 	conn.mu.Lock()
-	conn.terms[id] = output
+	subscribers := conn.terms[id]
+	if subscribers == nil {
+		subscribers = newTerminalSubscribers()
+		conn.terms[id] = subscribers
+	}
+	subscribers.add(output)
+	viewerToken := uuid.NewString()
+	conn.replayViews[viewerToken] = output
 	conn.mu.Unlock()
 
 	message := &agentv1.MasterMessage{
 		RequestId: id,
 		Payload: &agentv1.MasterMessage_TerminalOpen{
-			TerminalOpen: &agentv1.TerminalOpen{Cwd: cwd, Cols: cols, Rows: rows, SessionId: sessionID},
+			TerminalOpen: &agentv1.TerminalOpen{
+				Cwd: cwd, Cols: cols, Rows: rows, SessionId: sessionID, Title: title, ViewerToken: viewerToken,
+			},
 		},
 	}
 	if err := conn.send(message); err != nil {
 		conn.mu.Lock()
-		delete(conn.terms, id)
+		if current := conn.terms[id]; current != nil {
+			current.remove(output)
+		}
+		delete(conn.replayViews, viewerToken)
 		conn.mu.Unlock()
 		return nil, "", err
 	}
 	return output, id, nil
+}
+
+// RemoveTerminalViewer detaches one browser from a shared session.
+func (svc *Service) RemoveTerminalViewer(deviceID, id string, output *TerminalOutput) {
+	conn, err := svc.connection(deviceID)
+	if err != nil || output == nil {
+		return
+	}
+	conn.mu.Lock()
+	if subscribers := conn.terms[id]; subscribers != nil {
+		subscribers.remove(output)
+	}
+	for token, viewer := range conn.replayViews {
+		if viewer == output {
+			delete(conn.replayViews, token)
+		}
+	}
+	conn.mu.Unlock()
 }
 
 // TerminalInput forwards keystrokes to an agent PTY.
@@ -159,24 +239,12 @@ func (svc *Service) ResizeTerminal(deviceID, id string, cols, rows uint32) error
 	})
 }
 
-// DetachTerminal leaves an agent PTY running while no browser is attached.
-func (svc *Service) DetachTerminal(deviceID, id string) error {
-	conn, err := svc.connection(deviceID)
-	if err != nil {
-		return err
-	}
-	return conn.send(&agentv1.MasterMessage{
-		RequestId: id,
-		Payload:   &agentv1.MasterMessage_TerminalDetach{TerminalDetach: &agentv1.TerminalDetach{}},
-	})
-}
-
 // TerminalInfo describes one live PTY on a device.
 type TerminalInfo struct {
-	ID         string `json:"id"`
-	CWD        string `json:"cwd"`
-	StartedAt  string `json:"started_at"`
-	DetachedAt string `json:"detached_at,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	CWD       string `json:"cwd"`
+	StartedAt string `json:"started_at"`
 }
 
 // ListTerminals returns the PTY sessions still alive on an agent.
@@ -201,7 +269,7 @@ func (svc *Service) ListTerminals(ctx context.Context, deviceID string) ([]Termi
 	return info, nil
 }
 
-// CloseTerminal closes an agent PTY session.
+// CloseTerminal closes an agent PTY session for every browser.
 func (svc *Service) CloseTerminal(deviceID, id string) error {
 	conn, err := svc.connection(deviceID)
 	if err != nil {

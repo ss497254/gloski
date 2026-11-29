@@ -1,10 +1,10 @@
+import type { TerminalConnection } from '@/shared/api'
 import { EmptyState, StatusDot } from '@/shared/components'
 import { useDevice } from '@/shared/context'
 import { cn } from '@/shared/lib/utils'
 import { useTower } from '@/shared/tower'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
-import type { TerminalConnection } from '@/shared/api'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from '@xterm/xterm'
@@ -12,6 +12,7 @@ import '@xterm/xterm/css/xterm.css'
 import { Plus, RefreshCw, Terminal as TerminalIcon, WifiOff, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { toast } from 'sonner'
 
 interface TerminalTab {
   id: string
@@ -27,13 +28,12 @@ interface TerminalInstance {
 
 function getTerminalTheme(isDarkMode: boolean) {
   if (isDarkMode) {
-    // Dark theme - optimized for readability
     return {
       background: '#0a0a0a',
       foreground: '#e0e0e0',
       cursor: '#3b82f6',
       cursorAccent: '#1a1a1a',
-      selectionBackground: '#3b82f6' + '40', // 25% opacity
+      selectionBackground: '#3b82f6' + '40',
       black: '#4b5563',
       red: '#ff6b6b',
       green: '#51cf66',
@@ -51,31 +51,29 @@ function getTerminalTheme(isDarkMode: boolean) {
       brightCyan: '#4dd0e1',
       brightWhite: '#f8f8f8',
     }
-  } else {
-    // Light theme - optimized for readability on light background
-    return {
-      background: '#ffffff',
-      foreground: '#1f2937',
-      cursor: '#2563eb',
-      cursorAccent: '#ffffff',
-      selectionBackground: '#2563eb' + '30', // 20% opacity
-      black: '#1f2937',
-      red: '#dc2626',
-      green: '#16a34a',
-      yellow: '#d97706',
-      blue: '#2563eb',
-      magenta: '#9333ea',
-      cyan: '#0891b2',
-      white: '#e5e7eb',
-      brightBlack: '#6b7280',
-      brightRed: '#ef4444',
-      brightGreen: '#22c55e',
-      brightYellow: '#eab308',
-      brightBlue: '#3b82f6',
-      brightMagenta: '#a855f7',
-      brightCyan: '#06b6d4',
-      brightWhite: '#f3f4f6',
-    }
+  }
+  return {
+    background: '#ffffff',
+    foreground: '#1f2937',
+    cursor: '#2563eb',
+    cursorAccent: '#ffffff',
+    selectionBackground: '#2563eb' + '30',
+    black: '#1f2937',
+    red: '#dc2626',
+    green: '#16a34a',
+    yellow: '#d97706',
+    blue: '#2563eb',
+    magenta: '#9333ea',
+    cyan: '#0891b2',
+    white: '#e5e7eb',
+    brightBlack: '#6b7280',
+    brightRed: '#ef4444',
+    brightGreen: '#22c55e',
+    brightYellow: '#eab308',
+    brightBlue: '#3b82f6',
+    brightMagenta: '#a855f7',
+    brightCyan: '#06b6d4',
+    brightWhite: '#f3f4f6',
   }
 }
 
@@ -91,28 +89,9 @@ function getTerminalConfig(): ITerminalOptions & ITerminalInitOnlyOptions {
   }
 }
 
-type TabStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
+type TabStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'idle'
 
-function terminalTabsKey(deviceId: string): string {
-  return `gloski-terminal-tabs:${deviceId}`
-}
-
-/** Tabs use random ids so a refresh reattaches to its own PTY, never another tab's. */
-function loadTabs(deviceId: string, cwd: string): TerminalTab[] {
-  try {
-    const raw = sessionStorage.getItem(terminalTabsKey(deviceId))
-    if (raw) {
-      const parsed = JSON.parse(raw) as TerminalTab[]
-      const valid = parsed.filter(
-        (tab) => typeof tab?.id === 'string' && tab.id.length > 0 && typeof tab.title === 'string'
-      )
-      if (valid.length > 0) return valid
-    }
-  } catch {
-    // Fall through to a fresh session.
-  }
-  return [{ id: crypto.randomUUID(), title: 'Terminal 1', cwd }]
-}
+const SESSION_REFRESH_MS = 5000
 
 export function TerminalPage() {
   const { device, deviceId } = useDevice()
@@ -122,62 +101,102 @@ export function TerminalPage() {
   const [searchParams] = useSearchParams()
   const initialCwd = searchParams.get('cwd') || ''
 
-  const [tabs, setTabs] = useState<TerminalTab[]>(() => loadTabs(deviceId, initialCwd))
-  const [activeTab, setActiveTab] = useState(() => tabs[0]?.id ?? '')
-  const [statuses, setStatuses] = useState<Record<string, TabStatus>>(() =>
-    Object.fromEntries(tabs.map((tab) => [tab.id, 'connecting' as TabStatus]))
-  )
-
-  useEffect(() => {
-    if (!deviceId) return
-    try {
-      sessionStorage.setItem(terminalTabsKey(deviceId), JSON.stringify(tabs))
-    } catch {
-      // Storage can be disabled; sessions then live only until refresh.
-    }
-  }, [deviceId, tabs])
+  // Sessions are owned by the device, not by this browser. Tabs are a local
+  // view of the live PTYs reported by the agent.
+  const [tabs, setTabs] = useState<TerminalTab[]>([])
+  const [activeTab, setActiveTab] = useState('')
+  const [statuses, setStatuses] = useState<Record<string, TabStatus>>({})
 
   const terminalRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const instancesRef = useRef<Map<string, TerminalInstance>>(new Map())
   const viewportRef = useRef<HTMLDivElement>(null)
+  const refreshRef = useRef<() => void>(() => {})
+  const seenRemote = useRef<Set<string>>(new Set())
+  const tabsRef = useRef<TerminalTab[]>([])
+
+  useEffect(() => {
+    tabsRef.current = tabs
+  }, [tabs])
+
+  const refreshSessions = useCallback(async () => {
+    if (!deviceId) return
+    const result = await device.getClient().terminal.list()
+    if (result.error) return
+    const sessions = result.data
+    const remote = new Map(sessions.map((session) => [session.id, session]))
+    sessions.forEach((session) => seenRemote.current.add(session.id))
+
+    // Keep locally created tabs until the agent reports them; drop only
+    // sessions that were once remote and have since been closed.
+    let next = tabsRef.current
+      .filter((tab) => !seenRemote.current.has(tab.id) || remote.has(tab.id))
+      .map((tab) => {
+        const session = remote.get(tab.id)
+        return session ? { ...tab, title: session.title || tab.title, cwd: session.cwd || tab.cwd } : tab
+      })
+    for (const session of sessions) {
+      if (!next.some((tab) => tab.id === session.id)) {
+        next = [...next, { id: session.id, title: session.title || 'Terminal', cwd: session.cwd }]
+      }
+    }
+    // A brand-new device starts with one terminal; everything after that
+    // comes from the device so all browsers see the same sessions.
+    if (next.length === 0) {
+      next = [{ id: crypto.randomUUID(), title: 'Terminal 1', cwd: initialCwd }]
+    }
+    tabsRef.current = next
+    setTabs(next)
+    setActiveTab((current) => (next.some((tab) => tab.id === current) ? current : next[0].id))
+  }, [device, deviceId, initialCwd])
+
+  useEffect(() => {
+    refreshRef.current = () => void refreshSessions()
+  }, [refreshSessions])
+
+  useEffect(() => {
+    if (!isOnline) return
+    refreshRef.current()
+    const interval = window.setInterval(() => refreshRef.current(), SESSION_REFRESH_MS)
+    const onFocus = () => refreshRef.current()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [isOnline, deviceId])
 
   const attachConnection = useCallback(
-    (tabId: string, term: Terminal, cwd?: string) => {
+    (tab: TerminalTab, term: Terminal) => {
       const connection = device.getClient().terminal.connect({
-        cwd,
-        sessionId: tabId,
+        cwd: tab.cwd,
+        sessionId: tab.id,
+        title: tab.title,
         autoReconnect: true,
         maxReconnectAttempts: 5,
         reconnectDelay: 1000,
       })
 
       connection.on('open', () => {
-        setStatuses((prev) => ({ ...prev, [tabId]: 'connected' }))
+        setStatuses((prev) => ({ ...prev, [tab.id]: 'connected' }))
         connection.resize(term.cols, term.rows)
       })
-
-      connection.on('data', (data: string) => {
-        term.write(data)
-      })
-
+      connection.on('data', (data: string) => term.write(data))
       connection.on('close', () => {
-        setStatuses((prev) => ({ ...prev, [tabId]: 'disconnected' }))
+        setStatuses((prev) => ({ ...prev, [tab.id]: 'disconnected' }))
         term.writeln('')
         term.writeln('\x1b[31mConnection closed\x1b[0m')
+        refreshRef.current()
       })
-
       connection.on('error', () => {
-        setStatuses((prev) => ({ ...prev, [tabId]: 'disconnected' }))
+        setStatuses((prev) => ({ ...prev, [tab.id]: 'disconnected' }))
         term.writeln('\x1b[31mConnection error\x1b[0m')
       })
-
       connection.on('reconnecting', (attempt: number) => {
-        setStatuses((prev) => ({ ...prev, [tabId]: 'reconnecting' }))
+        setStatuses((prev) => ({ ...prev, [tab.id]: 'reconnecting' }))
         term.writeln(`\x1b[33mReconnecting (attempt ${attempt})...\x1b[0m`)
       })
-
       connection.on('reconnected', () => {
-        setStatuses((prev) => ({ ...prev, [tabId]: 'connected' }))
+        setStatuses((prev) => ({ ...prev, [tab.id]: 'connected' }))
         term.writeln('\x1b[32mReconnected!\x1b[0m')
       })
 
@@ -187,27 +206,18 @@ export function TerminalPage() {
   )
 
   const createTerminalInstance = useCallback(
-    (tabId: string, container: HTMLDivElement, cwd?: string) => {
+    (tabId: string, container: HTMLDivElement, tab: TerminalTab) => {
       const term = new Terminal(getTerminalConfig())
-
       const fitAddon = new FitAddon()
       const webLinksAddon = new WebLinksAddon()
-
       term.loadAddon(fitAddon)
       term.loadAddon(webLinksAddon)
       term.open(container)
       fitAddon.fit()
 
-      const connection = attachConnection(tabId, term, cwd)
-
-      term.onData((data) => {
-        instancesRef.current.get(tabId)?.connection?.write(data)
-      })
-
-      term.onResize(({ cols, rows }) => {
-        instancesRef.current.get(tabId)?.connection?.resize(cols, rows)
-      })
-
+      const connection = attachConnection(tab, term)
+      term.onData((data) => instancesRef.current.get(tabId)?.connection?.write(data))
+      term.onResize(({ cols, rows }) => instancesRef.current.get(tabId)?.connection?.resize(cols, rows))
       instancesRef.current.set(tabId, { terminal: term, fitAddon, connection })
     },
     [attachConnection]
@@ -216,12 +226,12 @@ export function TerminalPage() {
   const reconnectTab = useCallback(
     (tabId: string) => {
       const instance = instancesRef.current.get(tabId)
-      const tab = tabs.find((t) => t.id === tabId)
+      const tab = tabs.find((item) => item.id === tabId)
       if (!instance) return
       instance.connection?.close()
       setStatuses((prev) => ({ ...prev, [tabId]: 'connecting' }))
       instance.terminal.writeln('\x1b[36mReconnecting terminal…\x1b[0m')
-      instance.connection = attachConnection(tabId, instance.terminal, tab?.cwd)
+      if (tab) instance.connection = attachConnection(tab, instance.terminal)
     },
     [attachConnection, tabs]
   )
@@ -235,37 +245,27 @@ export function TerminalPage() {
     }
   }, [])
 
-  // Destroy terminal instances when device goes offline so returning online
-  // cleanly creates fresh xterm + WebSocket instances inside the newly mounted panels.
   useEffect(() => {
     if (isOnline) return
-    const instances = instancesRef.current
-    const tabIds = Array.from(instances.keys())
+    const tabIds = Array.from(instancesRef.current.keys())
     tabIds.forEach((tabId) => destroyTerminalInstance(tabId))
     terminalRefs.current.clear()
   }, [isOnline, destroyTerminalInstance])
 
-  // Handle tab changes and terminal creation
   useEffect(() => {
     if (!isOnline) return
     const container = terminalRefs.current.get(activeTab)
     if (!container) return
-
-    // Check if instance already exists
-    if (instancesRef.current.has(activeTab)) {
-      // Just fit the existing terminal
-      const instance = instancesRef.current.get(activeTab)
-      instance?.fitAddon.fit()
-      instance?.terminal.focus()
+    const instance = instancesRef.current.get(activeTab)
+    if (instance) {
+      instance.fitAddon.fit()
+      instance.terminal.focus()
       return
     }
-
-    // Create new terminal instance
-    const tab = tabs.find((t) => t.id === activeTab)
-    createTerminalInstance(activeTab, container, tab?.cwd)
+    const tab = tabs.find((item) => item.id === activeTab)
+    if (tab) createTerminalInstance(activeTab, container, tab)
   }, [activeTab, tabs, isOnline, createTerminalInstance])
 
-  // Handle window and container resize (e.g. sidebar collapse or mobile keyboard)
   useEffect(() => {
     const handleResize = () => {
       const instance = instancesRef.current.get(activeTab)
@@ -274,67 +274,68 @@ export function TerminalPage() {
         instance.connection?.resize(instance.terminal.cols, instance.terminal.rows)
       }
     }
-
     window.addEventListener('resize', handleResize)
     const viewport = viewportRef.current
-    const observer = viewport && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => handleResize()) : null
-    if (viewport && observer) {
-      observer.observe(viewport)
-    }
+    const observer = viewport && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null
+    if (viewport && observer) observer.observe(viewport)
     return () => {
       window.removeEventListener('resize', handleResize)
       observer?.disconnect()
     }
   }, [activeTab])
 
-  // Cleanup on unmount
   useEffect(() => {
     const instances = instancesRef.current
     return () => {
+      // Dropping a viewer does not end the PTY; it stays on the device.
       instances.forEach((_, tabId) => destroyTerminalInstance(tabId))
     }
   }, [destroyTerminalInstance])
 
-  // Update terminal theme when dark/light mode toggles
   useEffect(() => {
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (mutation.attributeName === 'class') {
-          const isDark = document.documentElement.classList.contains('dark')
-          const newTheme = getTerminalTheme(isDark)
-          instancesRef.current.forEach((instance) => {
-            instance.terminal.options.theme = newTheme
-          })
-        }
-      }
+    const observer = new MutationObserver(() => {
+      const isDark = document.documentElement.classList.contains('dark')
+      const newTheme = getTerminalTheme(isDark)
+      instancesRef.current.forEach((instance) => {
+        instance.terminal.options.theme = newTheme
+      })
     })
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class'],
-    })
-
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
     return () => observer.disconnect()
   }, [])
 
   const addTab = useCallback(() => {
-    const newId = crypto.randomUUID()
-    setTabs((prev) => [...prev, { id: newId, title: `Terminal ${prev.length + 1}` }])
-    setActiveTab(newId)
-  }, [])
+    const tab: TerminalTab = {
+      id: crypto.randomUUID(),
+      title: `Terminal ${tabs.length + 1}`,
+      cwd: initialCwd,
+    }
+    setTabs((prev) => {
+      tabsRef.current = [...prev, tab]
+      return tabsRef.current
+    })
+    setActiveTab(tab.id)
+  }, [tabs.length, initialCwd])
 
   const closeTab = useCallback(
-    (tabId: string, e: React.MouseEvent) => {
-      e.stopPropagation()
-      if (tabs.length === 1) return // Don't close last tab.
-
-      const remainingTabs = tabs.filter((tab) => tab.id !== tabId)
+    async (tabId: string, event: React.MouseEvent) => {
+      event.stopPropagation()
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab) return
+      if (!window.confirm(`Close ${tab.title}? It will end for every browser attached.`)) return
+      const result = await device.getClient().terminal.close(tabId)
+      if (result.error) {
+        toast.error(result.error.message)
+        return
+      }
       destroyTerminalInstance(tabId)
       terminalRefs.current.delete(tabId)
-      setTabs(remainingTabs)
-      if (activeTab === tabId) setActiveTab(remainingTabs[remainingTabs.length - 1].id)
+      setTabs((prev) => {
+        tabsRef.current = prev.filter((item) => item.id !== tabId)
+        return tabsRef.current
+      })
     },
-    [activeTab, destroyTerminalInstance, tabs]
+    [tabs, device, destroyTerminalInstance]
   )
 
   const activeStatus = statuses[activeTab] ?? 'connecting'
@@ -352,9 +353,9 @@ export function TerminalPage() {
       <div className="flex h-full items-center justify-center p-6">
         <EmptyState
           icon={WifiOff}
-          title={`${fleetDevice?.name ?? 'Device'} is offline`}
+          title={`${fleetDevice.name} is offline`}
           description={
-            fleetDevice?.offline_reason ||
+            fleetDevice.offline_reason ||
             'Start or diagnose the agent from the device bar above to open a terminal session.'
           }
         />
@@ -364,7 +365,6 @@ export function TerminalPage() {
 
   return (
     <div className="h-full flex flex-col bg-background">
-      {/* Tab bar */}
       <div className="terminal-tab-bar flex items-center bg-muted/40 border-b">
         <div
           role="tablist"
@@ -372,7 +372,7 @@ export function TerminalPage() {
           className="min-w-0 flex-1 flex items-center h-full overflow-x-auto"
         >
           {tabs.map((tab) => {
-            const tabStatus = statuses[tab.id] ?? 'connecting'
+            const tabStatus = tab.id === activeTab ? (statuses[tab.id] ?? 'connecting') : (statuses[tab.id] ?? 'idle')
             return (
               <div key={tab.id} className="flex h-full items-center border-r border-border">
                 <button
@@ -391,11 +391,9 @@ export function TerminalPage() {
                     else if (event.key === 'Home') nextIndex = 0
                     else if (event.key === 'End') nextIndex = tabs.length - 1
                     else return
-
                     event.preventDefault()
-                    const nextTab = tabs[nextIndex]
-                    setActiveTab(nextTab.id)
-                    document.getElementById(`terminal-tab-${nextTab.id}`)?.focus()
+                    setActiveTab(tabs[nextIndex].id)
+                    document.getElementById(`terminal-tab-${tabs[nextIndex].id}`)?.focus()
                   }}
                   className={cn(
                     'flex items-center gap-2 px-4 h-9 text-sm transition-colors',
@@ -413,16 +411,15 @@ export function TerminalPage() {
                   <TerminalIcon className="h-3.5 w-3.5" />
                   <span className="truncate max-w-32">{tab.title}</span>
                 </button>
-                {tabs.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={(e) => closeTab(tab.id, e)}
-                    className="mr-1 p-1 rounded transition-colors hover:bg-muted-foreground/20 hover:text-foreground"
-                    aria-label={`Close ${tab.title}`}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={(event) => void closeTab(tab.id, event)}
+                  className="mr-1 p-1 rounded transition-colors hover:bg-muted-foreground/20 hover:text-foreground"
+                  aria-label={`Close ${tab.title}`}
+                  title="Close for everyone"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             )
           })}
@@ -449,22 +446,32 @@ export function TerminalPage() {
         </div>
       </div>
 
-      {/* Terminal containers */}
       <div ref={viewportRef} className="terminal-viewport flex-1 relative overflow-hidden">
-        {tabs.map((tab) => (
-          <div
-            key={tab.id}
-            id={`terminal-panel-${tab.id}`}
-            role="tabpanel"
-            aria-labelledby={`terminal-tab-${tab.id}`}
-            aria-hidden={activeTab !== tab.id}
-            ref={(el) => {
-              if (el) terminalRefs.current.set(tab.id, el)
-              else terminalRefs.current.delete(tab.id)
-            }}
-            className={cn('absolute inset-0 p-1', activeTab === tab.id ? 'visible' : 'invisible')}
-          />
-        ))}
+        {tabs.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+            <TerminalIcon className="h-8 w-8" />
+            No terminal sessions.
+            <Button variant="outline" size="sm" onClick={addTab}>
+              <Plus className="mr-1 h-4 w-4" />
+              New terminal
+            </Button>
+          </div>
+        ) : (
+          tabs.map((tab) => (
+            <div
+              key={tab.id}
+              id={`terminal-panel-${tab.id}`}
+              role="tabpanel"
+              aria-labelledby={`terminal-tab-${tab.id}`}
+              aria-hidden={activeTab !== tab.id}
+              ref={(el) => {
+                if (el) terminalRefs.current.set(tab.id, el)
+                else terminalRefs.current.delete(tab.id)
+              }}
+              className={cn('absolute inset-0 p-1', activeTab === tab.id ? 'visible' : 'invisible')}
+            />
+          ))
+        )}
       </div>
     </div>
   )

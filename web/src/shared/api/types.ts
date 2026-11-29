@@ -482,11 +482,20 @@ export type WebSocketConnectionState = 'connecting' | 'open' | 'closing' | 'clos
 // Terminal Types
 // =============================================================================
 
+export interface TerminalInfo {
+  id: string
+  title: string
+  cwd: string
+  started_at: string
+}
+
 export interface TerminalOptions {
   /** Initial working directory */
   cwd?: string
-  /** Stable session id; reattaches to a live PTY after a refresh or reconnect */
+  /** Stable session id; attaches to a live PTY shared by all browsers */
   sessionId?: string
+  /** Shared name shown in every browser attached to the session */
+  title?: string
   /** Auto-reconnect on disconnect (default: true) */
   autoReconnect?: boolean
   /** Max reconnect attempts (default: 5) */

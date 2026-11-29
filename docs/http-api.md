@@ -241,19 +241,21 @@ inline; SVG and HTML are downloads on purpose.
 
 ### Terminal
 
-`GET /api/devices/{id}/api/terminal?cwd=...&cols=80&rows=24&session=<id>` upgrades
-to a WebSocket. Supplying `session` reattaches to a live PTY; the browser keeps
-the id stable across refreshes and reconnects.
+`GET /api/devices/{id}/api/terminal?cwd=...&cols=80&rows=24&session=<id>&title=...`
+upgrades to a WebSocket. Supplying `session` attaches to a live PTY; sessions
+are owned by the device, not by a browser.
 
 - Client to master: text frames are keystrokes. A 5-byte binary frame is a
   resize: `[0x01, cols_hi, cols_lo, rows_hi, rows_lo]`.
-- Master to client: binary frames are PTY output. On reattach the agent first
+- Master to client: binary frames are PTY output. On attach the agent first
   replays up to 128 KB of recent output.
-- Closing the socket detaches the PTY, which keeps running for 30 minutes
-  without a viewer. The socket closes when the shell exits.
-- `GET /api/devices/{id}/api/terminals` lists live sessions with start and
-  detach times. `POST /api/devices/{id}/api/terminals/{sessionId}/close`
-  ends one explicitly.
+- Every browser attached to a session receives the same output, and any of
+  them can type into it. Closing one browser's socket removes only that
+  viewer: the PTY keeps running until it is closed explicitly or the shell
+  exits.
+- `GET /api/devices/{id}/api/terminals` lists live sessions with their shared
+  title and start time. `POST /api/devices/{id}/api/terminals/{sessionId}/close`
+  ends one for every browser.
 - The socket fails with `502` before the upgrade when the agent is offline.
 
 ## WebSockets

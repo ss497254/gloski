@@ -1,5 +1,6 @@
+import { safe } from '../errors'
 import type { HttpClient } from '../http'
-import type { TerminalEvents, TerminalOptions } from '../types'
+import type { Result, TerminalEvents, TerminalInfo, TerminalOptions } from '../types'
 import { WebSocketConnection } from './base-ws'
 
 /**
@@ -17,28 +18,21 @@ export class TerminalConnection extends WebSocketConnection<TerminalEvents> {
     })
   }
 
-  /**
-   * Send data to the terminal (user input)
-   * @param data - String data to send
-   */
+  /** Send data to the terminal (user input) */
   write(data: string): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(data)
     }
   }
 
-  /**
-   * Send resize event to the terminal
-   * @param cols - Number of columns
-   * @param rows - Number of rows
-   */
+  /** Send a resize event to the terminal */
   resize(cols: number, rows: number): void {
     this.lastSize = { cols, rows }
 
     if (this.ws?.readyState === WebSocket.OPEN) {
       // Binary protocol: [0x01, cols_high, cols_low, rows_high, rows_low]
       const data = new Uint8Array(5)
-      data[0] = 0x01 // resize command
+      data[0] = 0x01
       data[1] = (cols >> 8) & 0xff
       data[2] = cols & 0xff
       data[3] = (rows >> 8) & 0xff
@@ -68,9 +62,7 @@ export class TerminalConnection extends WebSocketConnection<TerminalEvents> {
   }
 }
 
-/**
- * Terminal resource
- */
+/** Terminal resource */
 export class TerminalResource {
   private http: HttpClient
 
@@ -78,11 +70,8 @@ export class TerminalResource {
     this.http = http
   }
 
-  /**
-   * Get WebSocket URL for terminal connection
-   * @param cwd - Initial working directory (optional)
-   */
-  getWebSocketUrl(cwd?: string, sessionId?: string): string {
+  /** Get the WebSocket URL for a session; a session id attaches to a live PTY. */
+  getWebSocketUrl(cwd?: string, sessionId?: string, title?: string): string {
     const params: Record<string, string> = {}
     if (cwd) {
       params.cwd = cwd
@@ -90,15 +79,29 @@ export class TerminalResource {
     if (sessionId) {
       params.session = sessionId
     }
+    if (title) {
+      params.title = title
+    }
     return this.http.buildWebSocketUrl('/terminal', params)
   }
 
-  /**
-   * Create a managed terminal connection with auto-reconnect
-   * @param options - Terminal options
-   */
+  /** List PTY sessions alive on the device (shared by all browsers). */
+  async list(): Promise<Result<TerminalInfo[]>> {
+    return safe(
+      this.http.request<{ terminals: TerminalInfo[] }>('/terminals').then((response) => response.terminals ?? [])
+    )
+  }
+
+  /** Close a PTY session for every browser. */
+  async close(sessionId: string): Promise<Result<null>> {
+    return safe(
+      this.http.request<null>(`/terminals/${encodeURIComponent(sessionId)}/close`, { method: 'POST' }).then(() => null)
+    )
+  }
+
+  /** Create a managed terminal connection with auto-reconnect */
   connect(options: TerminalOptions = {}): TerminalConnection {
-    const url = this.getWebSocketUrl(options.cwd, options.sessionId)
+    const url = this.getWebSocketUrl(options.cwd, options.sessionId, options.title)
     return new TerminalConnection(url, options)
   }
 }

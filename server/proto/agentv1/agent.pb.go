@@ -2303,9 +2303,13 @@ type TerminalOpen struct {
 	Cwd   string                 `protobuf:"bytes,1,opt,name=cwd,proto3" json:"cwd,omitempty"`
 	Cols  uint32                 `protobuf:"varint,2,opt,name=cols,proto3" json:"cols,omitempty"`
 	Rows  uint32                 `protobuf:"varint,3,opt,name=rows,proto3" json:"rows,omitempty"`
-	// session_id reattaches to an existing detached PTY instead of starting a
-	// new shell. The master keeps it stable across browser refreshes.
-	SessionId     string `protobuf:"bytes,4,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// session_id attaches to an existing PTY instead of starting a new shell.
+	// The master keeps it stable across browsers and refreshes.
+	SessionId string `protobuf:"bytes,4,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// title is shared state; every browser sees the same name for a session.
+	Title string `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
+	// viewer_token routes replay to only the browser that just attached.
+	ViewerToken   string `protobuf:"bytes,6,opt,name=viewer_token,json=viewerToken,proto3" json:"viewer_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2364,6 +2368,20 @@ func (x *TerminalOpen) GetRows() uint32 {
 func (x *TerminalOpen) GetSessionId() string {
 	if x != nil {
 		return x.SessionId
+	}
+	return ""
+}
+
+func (x *TerminalOpen) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *TerminalOpen) GetViewerToken() string {
+	if x != nil {
+		return x.ViewerToken
 	}
 	return ""
 }
@@ -2619,9 +2637,11 @@ func (x *TerminalResize) GetRows() uint32 {
 }
 
 type TerminalOutput struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
-	Closed        bool                   `protobuf:"varint,2,opt,name=closed,proto3" json:"closed,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Data   []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	Closed bool                   `protobuf:"varint,2,opt,name=closed,proto3" json:"closed,omitempty"`
+	// replay_for identifies the viewer that should receive this replay only.
+	ReplayFor     string `protobuf:"bytes,3,opt,name=replay_for,json=replayFor,proto3" json:"replay_for,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2668,6 +2688,13 @@ func (x *TerminalOutput) GetClosed() bool {
 		return x.Closed
 	}
 	return false
+}
+
+func (x *TerminalOutput) GetReplayFor() string {
+	if x != nil {
+		return x.ReplayFor
+	}
+	return ""
 }
 
 type Shutdown struct {
@@ -2900,13 +2927,15 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\fentries_json\x18\x04 \x01(\tR\ventriesJson\x12\x12\n" +
 	"\x04size\x18\x05 \x01(\x03R\x04size\x12\"\n" +
 	"\rmod_time_unix\x18\x06 \x01(\x03R\vmodTimeUnix\x12\x15\n" +
-	"\x06is_dir\x18\a \x01(\bR\x05isDir\"g\n" +
+	"\x06is_dir\x18\a \x01(\bR\x05isDir\"\xa0\x01\n" +
 	"\fTerminalOpen\x12\x10\n" +
 	"\x03cwd\x18\x01 \x01(\tR\x03cwd\x12\x12\n" +
 	"\x04cols\x18\x02 \x01(\rR\x04cols\x12\x12\n" +
 	"\x04rows\x18\x03 \x01(\rR\x04rows\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x04 \x01(\tR\tsessionId\"\x10\n" +
+	"session_id\x18\x04 \x01(\tR\tsessionId\x12\x14\n" +
+	"\x05title\x18\x05 \x01(\tR\x05title\x12!\n" +
+	"\fviewer_token\x18\x06 \x01(\tR\vviewerToken\"\x10\n" +
 	"\x0eTerminalDetach\"\x15\n" +
 	"\x13TerminalListRequest\"(\n" +
 	"\x12TerminalListResult\x12\x12\n" +
@@ -2916,10 +2945,12 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\rTerminalClose\"8\n" +
 	"\x0eTerminalResize\x12\x12\n" +
 	"\x04cols\x18\x01 \x01(\rR\x04cols\x12\x12\n" +
-	"\x04rows\x18\x02 \x01(\rR\x04rows\"<\n" +
+	"\x04rows\x18\x02 \x01(\rR\x04rows\"[\n" +
 	"\x0eTerminalOutput\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12\x16\n" +
-	"\x06closed\x18\x02 \x01(\bR\x06closed\"B\n" +
+	"\x06closed\x18\x02 \x01(\bR\x06closed\x12\x1d\n" +
+	"\n" +
+	"replay_for\x18\x03 \x01(\tR\treplayFor\"B\n" +
 	"\bShutdown\x12\x18\n" +
 	"\arestart\x18\x01 \x01(\bR\arestart\x12\x1c\n" +
 	"\tuninstall\x18\x02 \x01(\bR\tuninstall*\x8a\x01\n" +

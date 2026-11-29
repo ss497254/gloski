@@ -38,7 +38,7 @@ dashboard cards, and device pages.
 | `/health` | Master self-test, fleet health verdict, and per-device check matrix |
 | `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (including per-mount disk & load), disks & filesystems, host & network interfaces |
 | `/devices/:deviceId/files` | File browser and editor: collapsible sidebar, multiple open-file tabs, Monaco on desktop (lazy-loaded; find/replace, minimap, highlighting) and CodeMirror on mobile, save (`Ctrl/Cmd+S`), and "Open as text" for unknown or binary-looking files |
-| `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
+| `/devices/:deviceId/terminal` | Interactive PTY terminals shared across browsers: the device owns sessions, all attached browsers see the same output and can type, and sessions stay alive until closed explicitly |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
 | `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |
 | `/devices/:deviceId/containers` | Rootless Podman containers, stopped first, with start/stop/restart |
