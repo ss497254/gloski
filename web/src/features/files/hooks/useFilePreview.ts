@@ -4,123 +4,190 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { getFileType } from '../lib/file-types'
 
-/** Owns preview/editor state and ensures reads only apply to the latest file. */
+/** One open file in the editor. Tabs keep their own content so switching is instant. */
+export interface FileTab {
+  path: string
+  name: string
+  size: number
+  modified: string
+  content: string | null
+  editedContent: string
+  error: string | null
+  loading: boolean
+  isEditing: boolean
+  forceText: boolean
+}
+
+function toTab(entry: FileEntry): FileTab {
+  return {
+    path: entry.path,
+    name: entry.name,
+    size: entry.size,
+    modified: entry.modified,
+    content: null,
+    editedContent: '',
+    error: null,
+    loading: false,
+    isEditing: false,
+    forceText: false,
+  }
+}
+
+function tabIsDirty(tab: FileTab): boolean {
+  return tab.isEditing && tab.content !== null && !tab.error && tab.editedContent !== tab.content
+}
+
+/** Owns the editor tabs, their content and saves. Reads only apply to the latest request per path. */
 export function useFilePreview(device: DeviceClient, navigateTo: (path: string) => void) {
-  const [selectedFile, setSelectedFile] = useState<FileEntry | null>(null)
-  const [fileContent, setFileContent] = useState<string | null>(null)
-  const [fileError, setFileError] = useState<string | null>(null)
-  const [fileLoading, setFileLoading] = useState(false)
-  const [isEditing, setIsEditing] = useState(false)
-  const [editedContent, setEditedContent] = useState('')
+  const [tabs, setTabs] = useState<FileTab[]>([])
+  const [activePath, setActivePath] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const requestRef = useRef(0)
-  const selectedPathRef = useRef<string | null>(null)
+  const loadIds = useRef<Map<string, number>>(new Map())
+  const nextLoadId = useRef(0)
   const deviceIdRef = useRef(device.id)
-  const hasUnsavedChanges = isEditing && fileContent !== null && !fileError && editedContent !== fileContent
 
   useEffect(() => {
     if (deviceIdRef.current === device.id) return
     deviceIdRef.current = device.id
-    requestRef.current++
-    selectedPathRef.current = null
-    setSelectedFile(null)
-    setFileContent(null)
-    setFileError(null)
-    setFileLoading(false)
-    setIsEditing(false)
-    setEditedContent('')
+    loadIds.current.clear()
+    setTabs([])
+    setActivePath(null)
     setSaving(false)
   }, [device.id])
 
-  const clearPreview = useCallback(() => {
-    requestRef.current++
-    selectedPathRef.current = null
-    setSelectedFile(null)
-    setFileContent(null)
-    setFileError(null)
-    setFileLoading(false)
-    setIsEditing(false)
-    setEditedContent('')
+  const updateTab = useCallback((path: string, patch: Partial<FileTab>) => {
+    setTabs((prev) => prev.map((tab) => (tab.path === path ? { ...tab, ...patch } : tab)))
   }, [])
 
   const loadFileContent = useCallback(
-    async (entry: FileEntry): Promise<boolean> => {
-      const request = ++requestRef.current
-      setFileLoading(true)
-      setFileError(null)
+    async (entry: FileEntry, forceText = false): Promise<boolean> => {
+      const loadId = ++nextLoadId.current
+      loadIds.current.set(entry.path, loadId)
+      setTabs((prev) => {
+        const existing = prev.find((tab) => tab.path === entry.path)
+        if (!existing) return [...prev, { ...toTab(entry), loading: true, forceText }]
+        return prev.map((tab) =>
+          tab.path === entry.path ? { ...tab, loading: true, error: null, forceText: forceText || tab.forceText } : tab
+        )
+      })
       try {
-        const result = unwrap(await device.getClient().files.read(entry.path))
-        if (request !== requestRef.current || deviceIdRef.current !== device.id) return false
-        setFileContent(result.content)
-        setEditedContent(result.content)
-        setFileError(null)
+        const result = unwrap(await device.getClient().files.read(entry.path, undefined, forceText))
+        if (loadIds.current.get(entry.path) !== loadId || deviceIdRef.current !== device.id) return false
+        updateTab(entry.path, {
+          content: result.content,
+          editedContent: result.content,
+          error: null,
+          loading: false,
+        })
         return true
       } catch (err) {
-        if (request === requestRef.current && deviceIdRef.current === device.id) {
-          setFileContent(null)
-          setEditedContent('')
-          setIsEditing(false)
-          setFileError(err instanceof Error ? err.message : 'Failed to load file')
+        if (loadIds.current.get(entry.path) === loadId && deviceIdRef.current === device.id) {
+          updateTab(entry.path, {
+            content: null,
+            editedContent: '',
+            isEditing: false,
+            loading: false,
+            error: err instanceof Error ? err.message : 'Failed to load file',
+          })
         }
         return false
-      } finally {
-        if (request === requestRef.current && deviceIdRef.current === device.id) setFileLoading(false)
       }
     },
-    [device]
+    [device, updateTab]
   )
 
-  const handleEntrySelect = useCallback(
-    async (entry: FileEntry): Promise<boolean> => {
+  const openFile = useCallback(
+    async (entry: FileEntry, options: { edit?: boolean; forceText?: boolean } = {}) => {
       if (entry.type === 'directory') {
-        clearPreview()
         navigateTo(entry.path)
         return false
       }
 
-      requestRef.current++
-      selectedPathRef.current = entry.path
-      setSelectedFile(entry)
-      setFileContent(null)
-      setFileError(null)
-      setEditedContent('')
-      setIsEditing(false)
+      const existing = tabs.find((tab) => tab.path === entry.path)
+      if (!existing) {
+        setTabs((prev) => (prev.some((tab) => tab.path === entry.path) ? prev : [...prev, toTab(entry)]))
+      }
+      setActivePath(entry.path)
 
       const fileType = getFileType(entry.name)
-      if (fileType === 'code' || fileType === 'text') {
-        return await loadFileContent(entry)
-      } else {
-        requestRef.current++
-        setFileLoading(false)
-        return true
+      const needsLoad = options.forceText || fileType === 'code' || fileType === 'text'
+      if (needsLoad && existing?.content == null) {
+        const loaded = await loadFileContent(entry, options.forceText ?? false)
+        if (loaded && options.edit) updateTab(entry.path, { isEditing: true })
+        return loaded
       }
+      if (options.edit && existing?.content != null) {
+        updateTab(entry.path, { isEditing: true })
+      }
+      return true
     },
-    [clearPreview, loadFileContent, navigateTo]
+    [tabs, loadFileContent, navigateTo, updateTab]
   )
 
-  const handleEdit = useCallback(
-    async (entry: FileEntry) => {
-      const loaded = await handleEntrySelect(entry)
-      if (
-        loaded &&
-        entry.type === 'file' &&
-        selectedPathRef.current === entry.path &&
-        (getFileType(entry.name) === 'code' || getFileType(entry.name) === 'text')
-      ) {
-        setIsEditing(true)
+  const handleEntrySelect = useCallback((entry: FileEntry) => openFile(entry), [openFile])
+
+  const handleEdit = useCallback((entry: FileEntry) => openFile(entry, { edit: true }), [openFile])
+
+  const openAsText = useCallback(
+    (entry: FileEntry) => {
+      void openFile(entry, { forceText: true })
+    },
+    [openFile]
+  )
+
+  const selectTab = useCallback((path: string) => setActivePath(path), [])
+
+  const closeTab = useCallback(
+    (path: string) => {
+      const index = tabs.findIndex((tab) => tab.path === path)
+      if (index === -1) return
+      if (tabIsDirty(tabs[index]) && !window.confirm('You have unsaved changes. Close this file anyway?')) {
+        return
+      }
+      const next = tabs.filter((tab) => tab.path !== path)
+      loadIds.current.delete(path)
+      setTabs(next)
+      if (activePath === path) {
+        setActivePath(next[Math.min(index, next.length - 1)]?.path ?? null)
       }
     },
-    [handleEntrySelect]
+    [activePath, tabs]
+  )
+
+  const activeTab = tabs.find((tab) => tab.path === activePath) ?? null
+  const fileContent = activeTab?.content ?? null
+  const editedContent = activeTab?.editedContent ?? ''
+  const fileError = activeTab?.error ?? null
+  const isEditing = activeTab?.isEditing ?? false
+  const hasUnsavedChanges = activeTab ? tabIsDirty(activeTab) : false
+  const selectedFile: FileEntry | null = activeTab
+    ? {
+        name: activeTab.name,
+        path: activeTab.path,
+        type: 'file',
+        size: activeTab.size,
+        modified: activeTab.modified,
+        permissions: '',
+      }
+    : null
+
+  const setEditedContent = useCallback(
+    (content: string) => {
+      if (!activePath) return
+      updateTab(activePath, { editedContent: content })
+    },
+    [activePath, updateTab]
   )
 
   const handleSave = useCallback(async () => {
-    if (deviceIdRef.current !== device.id || !selectedFile || fileContent === null || fileError) return
+    const tab = tabs.find((candidate) => candidate.path === activePath)
+    if (!tab || tab.content === null || tab.error) return
+    const path = tab.path
     setSaving(true)
     try {
-      unwrap(await device.getClient().files.write(selectedFile.path, editedContent))
+      unwrap(await device.getClient().files.write(path, tab.editedContent))
       if (deviceIdRef.current !== device.id) return
-      setFileContent(editedContent)
-      setIsEditing(false)
+      updateTab(path, { content: tab.editedContent, isEditing: false })
       toast.success('File saved successfully')
     } catch (err) {
       if (deviceIdRef.current !== device.id) return
@@ -128,47 +195,44 @@ export function useFilePreview(device: DeviceClient, navigateTo: (path: string) 
     } finally {
       if (deviceIdRef.current === device.id) setSaving(false)
     }
-  }, [device, editedContent, fileContent, fileError, selectedFile])
+  }, [activePath, device, tabs, updateTab])
 
   const closePreview = useCallback(() => {
-    if (hasUnsavedChanges && !window.confirm('You have unsaved changes. Are you sure you want to close?')) return
-    clearPreview()
-  }, [clearPreview, hasUnsavedChanges])
+    if (activePath) closeTab(activePath)
+  }, [activePath, closeTab])
 
   const cancelEdit = useCallback(() => {
-    setIsEditing(false)
-    setEditedContent(fileContent ?? '')
-  }, [fileContent])
+    if (!activeTab) return
+    updateTab(activeTab.path, { isEditing: false, editedContent: activeTab.content ?? '' })
+  }, [activeTab, updateTab])
 
   const startEdit = useCallback(() => {
-    if (deviceIdRef.current !== device.id) return
-    if (fileContent === null || fileError) return
-    setIsEditing(true)
-  }, [device.id, fileContent, fileError])
-
-  const deviceIsCurrent = deviceIdRef.current === device.id
+    if (!activeTab || activeTab.content === null || activeTab.error) return
+    updateTab(activeTab.path, { isEditing: true })
+  }, [activeTab, updateTab])
 
   return {
-    selectedFile: deviceIsCurrent ? selectedFile : null,
-    setSelectedFile,
-    fileContent: deviceIsCurrent ? fileContent : null,
-    setFileContent,
-    fileError: deviceIsCurrent ? fileError : null,
-    fileLoading: deviceIsCurrent && fileLoading,
-    setFileLoading,
-    isEditing: deviceIsCurrent && isEditing,
-    setIsEditing,
-    editedContent: deviceIsCurrent ? editedContent : '',
+    tabs,
+    activePath,
+    selectedFile,
+    fileContent,
+    fileError,
+    fileLoading: activeTab?.loading ?? false,
+    isEditing,
+    editedContent,
+    saving,
+    hasUnsavedChanges,
+    forceText: activeTab?.forceText ?? false,
     setEditedContent,
-    saving: deviceIsCurrent && saving,
-    hasUnsavedChanges: deviceIsCurrent && hasUnsavedChanges,
-    clearPreview,
-    handleEntrySelect,
-    handleEdit,
     handleSave,
     closePreview,
+    closeTab,
+    selectTab,
+    openAsText,
     cancelEdit,
     startEdit,
     loadFileContent,
+    handleEntrySelect,
+    handleEdit,
   }
 }

@@ -1,5 +1,6 @@
 import type { FileEntry, ListResponse, PinnedFolder } from '@/shared/api'
 import { createContext, useContext, type ChangeEvent, type RefObject } from 'react'
+import type { FileTab } from '../hooks/useFilePreview'
 
 export interface FilesDirectoryValue {
   currentPath: string
@@ -23,12 +24,18 @@ export interface FilesPreviewValue {
   fileLoading: boolean
   saving: boolean
   hasUnsavedChanges: boolean
+  forceText: boolean
+  tabs: FileTab[]
+  activePath: string | null
   setEditedContent: (content: string) => void
   handleSave: () => Promise<void>
   closePreview: () => void
+  closeTab: (path: string) => void
+  selectTab: (path: string) => void
+  openAsText: (entry: FileEntry) => void
   cancelEdit: () => void
   startEdit: () => void
-  loadFileContent: (entry: FileEntry) => Promise<boolean>
+  loadFileContent: (entry: FileEntry, forceText?: boolean) => Promise<boolean>
 }
 
 export interface FilesUiValue {

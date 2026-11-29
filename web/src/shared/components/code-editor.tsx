@@ -1,5 +1,6 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { bracketMatching, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { bracketMatching, defaultHighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/language'
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState, type Extension } from '@codemirror/state'
 import { oneDark } from '@codemirror/theme-one-dark'
 import {
@@ -27,13 +28,35 @@ import { sql } from '@codemirror/lang-sql'
 import { xml } from '@codemirror/lang-xml'
 import { yaml } from '@codemirror/lang-yaml'
 
+// Homelab file grammars live in the legacy stream modes.
+import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
+import { nginx } from '@codemirror/legacy-modes/mode/nginx'
+import { properties } from '@codemirror/legacy-modes/mode/properties'
+import { shell } from '@codemirror/legacy-modes/mode/shell'
+import { toml } from '@codemirror/legacy-modes/mode/toml'
+
 import { cn } from '@/shared/lib/utils'
+
+// @codemirror/legacy-modes ships its own StreamParser types, which the
+// StreamLanguage in @codemirror/language does not structurally accept. The
+// runtime shape is identical, so narrow once here instead of at every mode.
+function legacyMode(mode: unknown): Extension {
+  return StreamLanguage.define(mode as Parameters<typeof StreamLanguage.define>[0])
+}
 
 // Map file extensions to language support
 function getLanguageExtension(filename?: string): Extension | null {
   if (!filename) return null
 
-  const ext = filename.split('.').pop()?.toLowerCase()
+  const base = filename.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+  if (!base) return null
+  if (base === 'dockerfile' || base === 'containerfile' || base.startsWith('dockerfile.')) {
+    return legacyMode(dockerFile)
+  }
+  if (base === 'nginx.conf') return legacyMode(nginx)
+
+  const dot = base.lastIndexOf('.')
+  const ext = dot > 0 ? base.slice(dot + 1) : ''
   if (!ext) return null
 
   switch (ext) {
@@ -106,6 +129,24 @@ function getLanguageExtension(filename?: string): Extension | null {
     case 'sql':
       return sql()
 
+    // Shell
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+    case 'fish':
+    case 'ksh':
+      return legacyMode(shell)
+
+    // Config files
+    case 'toml':
+      return legacyMode(toml)
+    case 'ini':
+    case 'cfg':
+    case 'conf':
+    case 'env':
+    case 'properties':
+      return legacyMode(properties)
+
     default:
       return null
   }
@@ -154,9 +195,10 @@ export function CodeEditor({
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       highlightActiveLine(),
       highlightActiveLineGutter(),
+      highlightSelectionMatches(),
 
       // Keymaps
-      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
 
       // Editor styling
       EditorView.theme({

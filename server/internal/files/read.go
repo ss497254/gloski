@@ -4,9 +4,10 @@ import (
 	"os"
 )
 
-// Read returns a text file as a string. Files above MaxFileSize and files
-// containing a NUL byte are refused.
-func (s *Service) Read(path string) (string, error) {
+// Read returns a text file as a string. Files above MaxFileSize are refused.
+// A file containing a NUL byte is refused unless forceText is set, which the
+// editor uses for text files whose extension it does not recognise.
+func (s *Service) Read(path string, forceText bool) (string, error) {
 	absPath, err := s.validatePath(path)
 	if err != nil {
 		return "", err
@@ -30,7 +31,7 @@ func (s *Service) Read(path string) (string, error) {
 		return "", err
 	}
 
-	if isBinary(content) {
+	if !forceText && isBinary(content) {
 		return "", ErrBinaryFile
 	}
 

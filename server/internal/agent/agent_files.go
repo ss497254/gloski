@@ -41,7 +41,7 @@ func (w *Runtime) handleFile(id string, request *agentv1.FileRequest) {
 		}
 		result.EntriesJson = string(raw)
 	case agentv1.FileOp_FILE_OP_READ:
-		content, err := w.files.Read(request.GetPath())
+		content, err := w.files.Read(request.GetPath(), request.GetForceText())
 		if err != nil {
 			result = fileError(err)
 			break

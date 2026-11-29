@@ -224,7 +224,7 @@ A job ID from another device returns `404`. Job fields and statuses are in
 |---|---|---|---|
 | `GET` | `/api/devices/{id}/api/files` | `path` (default `~`) | raw `{"path":"...","entries":[FileEntry]}` |
 | `DELETE` | `/api/devices/{id}/api/files` | `path` | wrapped `null` |
-| `GET` | `/api/devices/{id}/api/files/read` | `path` | raw `{"content":"...","path":"..."}`; text only, 10 MB limit |
+| `GET` | `/api/devices/{id}/api/files/read` | `path`, `text=1` | raw `{"content":"...","path":"..."}`; text only, 10 MB limit; `text=1` also returns files that contain a NUL byte |
 | `GET` | `/api/devices/{id}/api/files/download` | `path` | binary; supports `Range`; media is inline, everything else attachment |
 | `POST` | `/api/devices/{id}/api/files/write` | `path`, `content` | wrapped `null`; JSON body limited to 32 MiB |
 | `POST` | `/api/devices/{id}/api/files/mkdir` | `path` | wrapped `null`; creates parents |

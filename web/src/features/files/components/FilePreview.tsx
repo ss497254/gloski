@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useFilesPreview } from '../context'
-import { formatFileSize, getFileType, isTextFile, shouldWarnLargeFile } from '../lib/file-types'
+import { formatFileSize, getFileType, shouldWarnLargeFile } from '../lib/file-types'
 import { formatDate, formatSize } from '../lib/file-utils'
 import { AudioPreview, BinaryPreview, ImagePreview, PdfPreview, TextPreview, VideoPreview } from './previews'
 
@@ -31,9 +31,15 @@ export function FilePreview() {
     isEditing,
     saving,
     hasUnsavedChanges,
+    forceText,
+    tabs,
+    activePath,
     setEditedContent,
     handleSave,
     closePreview,
+    closeTab,
+    selectTab,
+    openAsText,
     cancelEdit,
     startEdit,
     loadFileContent,
@@ -79,8 +85,11 @@ export function FilePreview() {
     !dismissedWarning &&
     fileContent === null &&
     !fileError &&
-    isTextFile(selectedFile.name)
-  const canEdit = isTextFile(selectedFile.name) && fileContent !== null && !fileError
+    fileType !== 'image' &&
+    fileType !== 'video' &&
+    fileType !== 'audio' &&
+    fileType !== 'pdf'
+  const canEdit = fileContent !== null && !fileError
 
   const handleClose = () => {
     closePreview()
@@ -93,6 +102,46 @@ export function FilePreview() {
   const toggleFullScreen = () => {
     setIsFullScreen(!isFullScreen)
   }
+
+  const tabIsDirty = (path: string) => {
+    const tab = tabs.find((candidate) => candidate.path === path)
+    return !!tab && tab.isEditing && tab.content !== null && !tab.error && tab.editedContent !== tab.content
+  }
+
+  const renderTabBar = () => (
+    <div className="flex items-stretch overflow-x-auto border-b bg-muted/40 text-xs">
+      {tabs.map((tab) => (
+        <div
+          key={tab.path}
+          className={cn(
+            'group flex min-w-0 shrink-0 items-center gap-1 border-r px-2 py-1.5',
+            tab.path === activePath ? 'bg-background font-medium' : 'text-muted-foreground hover:bg-background/60'
+          )}
+        >
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-1.5"
+            onClick={() => selectTab(tab.path)}
+            title={tab.path}
+          >
+            {tabIsDirty(tab.path) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />}
+            <span className="max-w-40 truncate">{tab.name}</span>
+          </button>
+          <button
+            type="button"
+            className="rounded p-0.5 opacity-60 hover:bg-muted hover:opacity-100"
+            onClick={(e) => {
+              e.stopPropagation()
+              closeTab(tab.path)
+            }}
+            aria-label={`Close ${tab.name}`}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
 
   const renderPreviewContent = () => {
     // Loading state
@@ -113,14 +162,19 @@ export function FilePreview() {
             <h3 className="font-medium">Could not load file</h3>
             <p className="text-sm text-muted-foreground break-words">{fileError}</p>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void loadFileContent(selectedFile)}>
-            Retry
-          </Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => void loadFileContent(selectedFile)}>
+              Retry
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => openAsText(selectedFile)}>
+              Open as text
+            </Button>
+          </div>
         </div>
       )
     }
 
-    // Large file warning for text files
+    // Large file warning
     if (showLargeFileWarning) {
       return (
         <div className="h-full flex flex-col items-center justify-center gap-4 p-8 text-center">
@@ -184,12 +238,25 @@ export function FilePreview() {
 
       case 'binary':
       default:
+        // A binary-looking file may still have been opened as text.
+        if (fileContent !== null) {
+          return (
+            <TextPreview
+              key={selectedFile.path}
+              content={isEditing ? editedContent : fileContent}
+              onChange={setEditedContent}
+              readOnly={!isEditing}
+              filename={selectedFile.name}
+            />
+          )
+        }
         return (
           <BinaryPreview
             key={selectedFile.path}
             filename={selectedFile.name}
             size={selectedFile.size}
             onDownload={handleDownload}
+            onOpenAsText={() => openAsText(selectedFile)}
           />
         )
     }
@@ -197,6 +264,9 @@ export function FilePreview() {
 
   const previewContent = (
     <div className={cn('flex flex-col bg-muted/20 h-full', isFullScreen && 'fixed inset-0 z-50 bg-background')}>
+      {/* Open file tabs */}
+      {renderTabBar()}
+
       {/* Header */}
       <div className="p-3 border-b flex flex-wrap items-center gap-2 sm:gap-3 bg-background">
         <FileText className="h-5 w-5 shrink-0 text-muted-foreground" />
@@ -208,10 +278,15 @@ export function FilePreview() {
                 {hasUnsavedChanges ? 'Unsaved' : 'Editing'}
               </Badge>
             )}
+            {forceText && (
+              <Badge variant="outline" className="text-[10px] shrink-0">
+                Text mode
+              </Badge>
+            )}
           </div>
           <p className="text-xs text-muted-foreground truncate">
             {formatSize(selectedFile.size)} &bull; {formatDate(selectedFile.modified)}
-            {isEditing && <span className="hidden sm:inline"> · Ctrl/Cmd+S to save</span>}
+            {isEditing && <span className="hidden sm:inline"> · Ctrl/Cmd+S to save · Ctrl/Cmd+F to find</span>}
           </p>
         </div>
 
@@ -259,6 +334,13 @@ export function FilePreview() {
           </Button>
         </div>
       </div>
+
+      {forceText && fileContent !== null && (
+        <div className="flex items-center gap-2 border-b bg-warning/10 px-3 py-1.5 text-xs text-muted-foreground">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
+          Opened as text because the file type is unknown. Saving may alter binary data.
+        </div>
+      )}
 
       {/* Preview Content */}
       <div className="flex-1 overflow-hidden">{renderPreviewContent()}</div>

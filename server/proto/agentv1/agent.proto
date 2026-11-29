@@ -258,6 +258,9 @@ message FileRequest {
   string new_path = 4;
   // 5 to 7 belonged to the removed piece operations.
   reserved 5, 6, 7;
+  // force_text returns the file even when it looks binary, so the editor can
+  // open text files with an unknown extension.
+  bool force_text = 8;
 }
 
 message FileResult {

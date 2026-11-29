@@ -37,7 +37,7 @@ dashboard cards, and device pages.
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
 | `/health` | Master self-test, fleet health verdict, and per-device check matrix |
 | `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (including per-mount disk & load), disks & filesystems, host & network interfaces |
-| `/devices/:deviceId/files` | File browser and text/media viewer & editor |
+| `/devices/:deviceId/files` | File browser and editor: multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
 | `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |

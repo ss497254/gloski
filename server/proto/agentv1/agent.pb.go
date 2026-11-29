@@ -2128,11 +2128,14 @@ func (x *JobResult) GetError() string {
 }
 
 type FileRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Op            FileOp                 `protobuf:"varint,1,opt,name=op,proto3,enum=gloski.agent.v1.FileOp" json:"op,omitempty"`
-	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	Content       []byte                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
-	NewPath       string                 `protobuf:"bytes,4,opt,name=new_path,json=newPath,proto3" json:"new_path,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Op      FileOp                 `protobuf:"varint,1,opt,name=op,proto3,enum=gloski.agent.v1.FileOp" json:"op,omitempty"`
+	Path    string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	Content []byte                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
+	NewPath string                 `protobuf:"bytes,4,opt,name=new_path,json=newPath,proto3" json:"new_path,omitempty"`
+	// force_text returns the file even when it looks binary, so the editor can
+	// open text files with an unknown extension.
+	ForceText     bool `protobuf:"varint,8,opt,name=force_text,json=forceText,proto3" json:"force_text,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2193,6 +2196,13 @@ func (x *FileRequest) GetNewPath() string {
 		return x.NewPath
 	}
 	return ""
+}
+
+func (x *FileRequest) GetForceText() bool {
+	if x != nil {
+		return x.ForceText
+	}
+	return false
 }
 
 type FileResult struct {
@@ -2874,12 +2884,14 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\x06JobAck\">\n" +
 	"\tJobResult\x12\x1b\n" +
 	"\texit_code\x18\x01 \x01(\x05R\bexitCode\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\x91\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xb0\x01\n" +
 	"\vFileRequest\x12'\n" +
 	"\x02op\x18\x01 \x01(\x0e2\x17.gloski.agent.v1.FileOpR\x02op\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\fR\acontent\x12\x19\n" +
-	"\bnew_path\x18\x04 \x01(\tR\anewPathJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\a\x10\b\"\xc6\x01\n" +
+	"\bnew_path\x18\x04 \x01(\tR\anewPath\x12\x1d\n" +
+	"\n" +
+	"force_text\x18\b \x01(\bR\tforceTextJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\a\x10\b\"\xc6\x01\n" +
 	"\n" +
 	"FileResult\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x18\n" +

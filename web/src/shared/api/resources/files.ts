@@ -94,9 +94,12 @@ export class FilesResource {
   /**
    * Read file content
    * @param path - File path
+   * @param options - Request options
+   * @param forceText - Return the file even when it looks binary
    */
-  async read(path: string, options?: RequestOptions): Promise<Result<FileContent>> {
-    return safe(this.http.request<FileContent>(`/files/read?path=${encodeURIComponent(path)}`, options))
+  async read(path: string, options?: RequestOptions, forceText = false): Promise<Result<FileContent>> {
+    const query = `path=${encodeURIComponent(path)}${forceText ? '&text=1' : ''}`
+    return safe(this.http.request<FileContent>(`/files/read?${query}`, options))
   }
 
   /**

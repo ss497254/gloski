@@ -26,8 +26,8 @@ func fileListRequest(path string) *agentv1.FileRequest {
 	return &agentv1.FileRequest{Op: agentv1.FileOp_FILE_OP_LIST, Path: path}
 }
 
-func fileReadRequest(path string) *agentv1.FileRequest {
-	return &agentv1.FileRequest{Op: agentv1.FileOp_FILE_OP_READ, Path: path}
+func fileReadRequest(path string, forceText bool) *agentv1.FileRequest {
+	return &agentv1.FileRequest{Op: agentv1.FileOp_FILE_OP_READ, Path: path, ForceText: forceText}
 }
 
 func fileWriteRequest(path string, content []byte) *agentv1.FileRequest {
@@ -78,7 +78,8 @@ func (d *deviceHandlers) handleListFiles(w http.ResponseWriter, r *http.Request)
 
 func (d *deviceHandlers) handleReadFile(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	result := d.performFile(r.Context(), w, r.PathValue("id"), fileReadRequest(path))
+	forceText := r.URL.Query().Get("text") == "1"
+	result := d.performFile(r.Context(), w, r.PathValue("id"), fileReadRequest(path, forceText))
 	if result == nil {
 		return
 	}

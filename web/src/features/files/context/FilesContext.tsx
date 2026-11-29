@@ -36,20 +36,25 @@ export function FilesProvider({ children }: FilesProviderProps) {
   const { pinnedFolders, homeDir, pinnedError, loadPinnedFolders, addPinnedFolder, removePinnedFolder } =
     usePinnedFolders(device)
   const {
+    tabs,
+    activePath,
     selectedFile,
     fileContent,
     fileError,
     fileLoading,
     isEditing,
     editedContent,
-    setEditedContent,
     saving,
     hasUnsavedChanges,
-    clearPreview,
+    forceText,
+    setEditedContent,
     handleEntrySelect,
     handleEdit,
     handleSave,
     closePreview,
+    closeTab,
+    selectTab,
+    openAsText,
     cancelEdit,
     startEdit,
     loadFileContent,
@@ -69,11 +74,10 @@ export function FilesProvider({ children }: FilesProviderProps) {
     device,
     currentPath,
     entries: directoryEntries,
-    selectedFile,
     pinnedFolders,
     addPinnedFolder,
     removePinnedFolder,
-    clearPreview,
+    closeFile: closeTab,
     loadDirectory,
   })
   const {
@@ -155,10 +159,9 @@ export function FilesProvider({ children }: FilesProviderProps) {
 
   const navigateTo = useCallback(
     (path: string) => {
-      clearPreview()
       setPath(path)
     },
-    [clearPreview, setPath]
+    [setPath]
   )
 
   const goUp = useCallback(() => {
@@ -224,9 +227,15 @@ export function FilesProvider({ children }: FilesProviderProps) {
       fileLoading,
       saving,
       hasUnsavedChanges,
+      forceText,
+      tabs,
+      activePath,
       setEditedContent,
       handleSave,
       closePreview,
+      closeTab,
+      selectTab,
+      openAsText,
       cancelEdit,
       startEdit,
       loadFileContent,
@@ -240,9 +249,15 @@ export function FilesProvider({ children }: FilesProviderProps) {
       fileLoading,
       saving,
       hasUnsavedChanges,
+      forceText,
+      tabs,
+      activePath,
       setEditedContent,
       handleSave,
       closePreview,
+      closeTab,
+      selectTab,
+      openAsText,
       cancelEdit,
       startEdit,
       loadFileContent,
