@@ -118,16 +118,8 @@ export interface PaginateOptions {
  * @param fetcher - Function that fetches a page given (limit, offset)
  * @param options - Pagination options
  *
- * @example
- * ```ts
- * // Iterate over all installed packages in pages of 50
- * for await (const page of paginate(
- *   (limit, offset) => client.packages.listInstalled(limit),
- *   { limit: 50 }
- * )) {
- *   console.log(`Got ${page.length} packages`)
- * }
- * ```
+ * Supply a fetcher for an endpoint that accepts `limit` and `offset`; none of
+ * the master's current routes use this helper.
  */
 export async function* paginate<T>(
   fetcher: (limit: number, offset: number) => Promise<Result<T[]>>,
