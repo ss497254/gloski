@@ -43,7 +43,13 @@ export function FilesSidebar({
 
   return (
     <>
-      <aside className={cn('hidden shrink-0 flex-col border-r bg-background md:flex md:w-56', className)}>
+      <aside
+        className={cn(
+          'hidden shrink-0 flex-col border-r bg-background md:w-56',
+          open ? 'md:flex' : 'md:hidden',
+          className
+        )}
+      >
         <SidebarItems
           currentPath={currentPath}
           homeDir={homeDir}

@@ -213,9 +213,7 @@ export function ContainersPage() {
       ) : loading && items.length === 0 ? (
         <Card className="p-6 text-sm text-muted-foreground">Loading containers…</Card>
       ) : items.length === 0 ? (
-        <Card className="p-6 text-sm text-muted-foreground">
-          No containers found (or podman is not installed).
-        </Card>
+        <Card className="p-6 text-sm text-muted-foreground">No containers found (or podman is not installed).</Card>
       ) : (
         <Card className="divide-y divide-border">
           {items.map((container, index) => {

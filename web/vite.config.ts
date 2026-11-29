@@ -31,7 +31,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('@codemirror')) {
+          if (id.includes('monaco-editor') || id.includes('@monaco-editor')) {
+            // Monaco is large and desktop-only; keep it out of the shared
+            // vendor chunk so the lazy editor import is the only loader.
+            return 'vendor.monaco'
+          } else if (id.includes('@codemirror')) {
             return 'vendor.code-editor'
           } else if (id.includes('@xterm')) {
             return 'vendor.xterm'

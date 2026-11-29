@@ -119,13 +119,13 @@ export function FilesToolbar() {
         <>
           {/* Navigation Bar */}
           <div className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-3">
-            {/* Sidebar toggle (mobile) */}
+            {/* Sidebar toggle */}
             <Button
               variant="ghost"
               size="icon"
               onClick={toggleSidebar}
-              className="shrink-0 md:hidden"
-              aria-label="Open file navigation"
+              className="shrink-0"
+              aria-label="Toggle file navigation"
             >
               <Menu className="h-4 w-4" />
             </Button>

@@ -231,6 +231,7 @@ export function FilePreview() {
             key={selectedFile.path}
             content={isEditing ? editedContent : fileContent}
             onChange={setEditedContent}
+            onSave={() => void handleSave()}
             readOnly={!isEditing}
             filename={selectedFile.name}
           />
