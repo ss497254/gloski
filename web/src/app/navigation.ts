@@ -5,6 +5,7 @@ import {
   FolderOpen,
   LayoutDashboard,
   ListTodo,
+  Logs,
   Radar,
   ScrollText,
   Settings,
@@ -42,6 +43,12 @@ export const mainNavItems: NavItem[] = [
     name: 'Health',
     icon: Activity,
     path: '/health',
+  },
+  {
+    id: 'logs',
+    name: 'Logs',
+    icon: Logs,
+    path: '/logs',
   },
 ]
 

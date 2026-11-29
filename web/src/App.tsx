@@ -98,6 +98,12 @@ const router = createBrowserRouter([
         element: <LegacyRedirect prefix="/servers" />,
       },
       {
+        path: '/logs',
+        lazy: {
+          Component: async () => (await import('@/features/logviewer')).LogsPage,
+        },
+      },
+      {
         path: '/health',
         lazy: {
           Component: async () => (await import('@/features/dashboard')).HealthPage,
