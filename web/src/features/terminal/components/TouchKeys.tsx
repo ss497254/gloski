@@ -31,8 +31,12 @@ interface TouchKeysProps {
 export function TouchKeys({ ctrlArmed, onToggleCtrl, onSend }: TouchKeysProps) {
   const keyClass =
     'h-9 min-w-10 shrink-0 rounded-md border border-border bg-muted/40 px-2.5 font-mono text-xs text-foreground active:bg-accent'
-  // Keeping focus on the terminal stops the on-screen keyboard from closing on every tap.
-  const keepFocus = (event: React.PointerEvent) => event.preventDefault()
+  // Keep focus on the terminal (so the on-screen keyboard stays open), but send
+  // the key from pointerdown because preventing its default can suppress click.
+  const sendOnPointerDown = (event: React.PointerEvent, action: () => void) => {
+    event.preventDefault()
+    action()
+  }
 
   return (
     <div
@@ -44,8 +48,10 @@ export function TouchKeys({ ctrlArmed, onToggleCtrl, onSend }: TouchKeysProps) {
         type="button"
         aria-pressed={ctrlArmed}
         aria-label="Ctrl: applies to the next key you type"
-        onPointerDown={keepFocus}
-        onClick={onToggleCtrl}
+        onPointerDown={(event) => sendOnPointerDown(event, onToggleCtrl)}
+        onClick={(event) => {
+          if (event.detail === 0) onToggleCtrl()
+        }}
         className={cn(keyClass, ctrlArmed && 'border-primary bg-primary text-primary-foreground')}
       >
         ctrl
@@ -55,8 +61,10 @@ export function TouchKeys({ ctrlArmed, onToggleCtrl, onSend }: TouchKeysProps) {
           key={key.label}
           type="button"
           aria-label={key.name}
-          onPointerDown={keepFocus}
-          onClick={() => onSend(key.seq, key.cursor)}
+          onPointerDown={(event) => sendOnPointerDown(event, () => onSend(key.seq, key.cursor))}
+          onClick={(event) => {
+            if (event.detail === 0) onSend(key.seq, key.cursor)
+          }}
           className={keyClass}
         >
           {key.label}
