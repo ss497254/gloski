@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+func TestParseLevel(t *testing.T) {
+	cases := map[string]slog.Level{
+		"Debug":    slog.LevelDebug,
+		"INFO":     slog.LevelInfo,
+		"warn":     slog.LevelWarn,
+		"WARNING":  slog.LevelWarn,
+		"error":    slog.LevelError,
+		"nonsense": slog.LevelInfo,
+	}
+	for input, want := range cases {
+		if got := ParseLevel(input); got != want {
+			t.Errorf("ParseLevel(%q) = %v, want %v", input, got, want)
+		}
+	}
+}
+
 func TestSinkReceivesJSONWithTraceFromContext(t *testing.T) {
 	var buffer bytes.Buffer
 	SetSink(&buffer)

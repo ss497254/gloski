@@ -29,7 +29,9 @@ type Aggregator struct {
 
 // Add records one probe run and returns the verdict for this interval. A
 // single critical sample in the recent window dominates, so a service that
-// flaps still looks broken. Never-run and skipped samples are neutral.
+// flaps still looks broken. Skipped and unknown samples are neutral in that
+// count, but the current verdict is never upgraded to ok: a run that produced
+// no answer must say so.
 func (a *Aggregator) Add(result Result, now time.Time) Result {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -68,6 +70,8 @@ func (a *Aggregator) Add(result Result, now time.Time) Result {
 		verdict = StatusCritical
 	case warning > 0:
 		verdict = StatusWarning
+	case result.Status == StatusSkipped || result.Status == StatusUnknown:
+		verdict = result.Status
 	}
 	failures := critical + warning
 	aggregated := result

@@ -46,6 +46,24 @@ func TestProbeTCP(t *testing.T) {
 	}
 }
 
+func TestProbeFailureSummaryIsTheError(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := Definition{Kind: ProbeTCP, Target: address}.Run(context.Background(), "dev")
+	if got.Status != StatusCritical {
+		t.Fatalf("status = %q, want critical", got.Status)
+	}
+	if got.Summary == "critical" || !strings.Contains(got.Summary, "tcp connect failed") {
+		t.Fatalf("summary = %q, want the connection error", got.Summary)
+	}
+}
+
 func TestProbeHTTPAcceptedStatuses(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -87,6 +105,31 @@ func TestProbeUnknownKind(t *testing.T) {
 	got := Definition{Kind: ProbeKind("bogus"), Target: "x"}.Run(context.Background(), "dev")
 	if got.Status != StatusUnknown {
 		t.Fatalf("unknown kind = %+v, want unknown", got)
+	}
+}
+
+func TestAggregatorPreservesSkippedAndUnknown(t *testing.T) {
+	var agg Aggregator
+	now := time.Now()
+	for _, status := range []Status{StatusSkipped, StatusUnknown} {
+		got := agg.Add(Result{Status: status, Summary: "no verdict"}, now)
+		if got.Status != status {
+			t.Fatalf("aggregated %q as %q", status, got.Status)
+		}
+		now = now.Add(time.Minute)
+	}
+	if got := agg.Add(Result{Status: StatusOK, Summary: "up"}, now); got.Status != StatusOK {
+		t.Fatalf("ok after a skipped run = %q", got.Status)
+	}
+}
+
+func TestAggregatorKeepsRecentFailureWhenCurrentResultIsSkipped(t *testing.T) {
+	var agg Aggregator
+	now := time.Now()
+	agg.Add(Result{Status: StatusCritical, Summary: "down"}, now.Add(-time.Minute))
+	got := agg.Add(Result{Status: StatusSkipped, Summary: "not applicable"}, now)
+	if got.Status != StatusCritical {
+		t.Fatalf("skipped result hid a recent critical: %+v", got)
 	}
 }
 

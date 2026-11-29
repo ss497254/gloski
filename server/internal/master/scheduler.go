@@ -11,7 +11,9 @@ import (
 	"github.com/ss497254/gloski/internal/scripts"
 )
 
-const schedulerInterval = 15 * time.Second
+// schedulerInterval must be at most scripts.minInterval (10s) so that an
+// "@every 10s" task can fire on every slot. Cron schedules are evaluated in UTC.
+const schedulerInterval = 10 * time.Second
 
 // taskScheduler evaluates enabled scheduled task scripts and dispatches runs
 // to online targets while recording offline targets as skipped.
@@ -60,7 +62,8 @@ func (s *taskScheduler) tick(now time.Time) {
 		return
 	}
 	for _, sc := range due {
-		if err := s.scripts.MarkScheduled(sc.ID, now); err != nil {
+		markAt := scripts.ScheduledAt(sc.Schedule, sc.LastScheduledAt, now)
+		if err := s.scripts.MarkScheduled(sc.ID, markAt); err != nil {
 			logger.Warn("scheduler: failed to mark script %s scheduled: %v", sc.ID, err)
 			continue
 		}

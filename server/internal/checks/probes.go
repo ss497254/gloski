@@ -102,8 +102,13 @@ func (d Definition) Run(ctx context.Context, deviceID string) Result {
 	}
 	result.DurationMS = time.Since(started).Milliseconds()
 	result.Details = detail
-	if len(detail) > 0 {
-		result.Summary = detail[0].Value
+	// The first detail is often the "status" pseudo-entry ("critical"); the
+	// human-readable reason follows it. Never use the status word as summary.
+	for _, line := range detail {
+		if line.Key != "status" {
+			result.Summary = line.Value
+			break
+		}
 	}
 	for _, line := range detail {
 		if line.Key == "status" {

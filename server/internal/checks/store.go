@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/ss497254/gloski/internal/database"
@@ -155,7 +156,57 @@ func (s *Store) Prune(ctx context.Context, keep int) (int64, error) {
 			return 0, err
 		}
 	}
-	return int64(len(stale)), nil
+	// A deleted device leaves no owner for its results. Remove them in the
+	// same maintenance pass instead of showing stale verdicts in the matrix.
+	deleted, err := s.db.ExecContext(ctx, `
+		DELETE FROM check_results
+		WHERE device_id NOT IN (SELECT id FROM devices)
+		  AND EXISTS (SELECT 1 FROM devices)`)
+	if err != nil {
+		return 0, err
+	}
+	orphaned, _ := deleted.RowsAffected()
+	return int64(len(stale)) + orphaned, nil
+}
+
+// DeleteDevice removes every check result belonging to a device. Call it when
+// a device is deleted so the matrix does not keep its verdicts until the next
+// maintenance pass.
+func (s *Store) DeleteDevice(ctx context.Context, deviceID string) (int64, error) {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM check_results WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// PruneUnknownChecks removes results for probe check IDs that are no longer
+// configured, for example after a probe target changes and its stable ID moves.
+// An empty active set is only a full prune when pruneAll is set: shell checks
+// may also use this table and must survive.
+func (s *Store) PruneUnknownChecks(ctx context.Context, activeCheckIDs []string, pruneAll bool) (int64, error) {
+	if len(activeCheckIDs) == 0 {
+		if !pruneAll {
+			return 0, nil
+		}
+		result, err := s.db.ExecContext(ctx, `DELETE FROM check_results WHERE substr(check_id, 1, 8) = 'connect_'`)
+		if err != nil {
+			return 0, err
+		}
+		return result.RowsAffected()
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(activeCheckIDs)), ",")
+	args := make([]interface{}, len(activeCheckIDs))
+	for i, id := range activeCheckIDs {
+		args[i] = id
+	}
+	args = append([]interface{}{"connect_"}, args...)
+	result, err := s.db.ExecContext(ctx,
+		`DELETE FROM check_results WHERE substr(check_id, 1, 8) = ? AND check_id NOT IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 type scanner interface {

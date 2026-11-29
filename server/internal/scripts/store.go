@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/database"
+	"github.com/ss497254/gloski/internal/logger"
 )
 
 // Store persists scripts and per-device targets in the master SQLite database.
@@ -592,7 +593,11 @@ func (s *Store) ListDueScheduled(now time.Time) ([]Script, error) {
 			continue
 		}
 		due, err := Due(sc.Schedule, sc.LastScheduledAt, now)
-		if err != nil || !due {
+		if err != nil {
+			logger.Warn("Scheduled script %s skipped: invalid schedule %q: %v", sc.ID, sc.Schedule, err)
+			continue
+		}
+		if !due {
 			continue
 		}
 		out = append(out, sc)

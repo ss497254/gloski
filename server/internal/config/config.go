@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -65,9 +66,6 @@ type Config struct {
 
 	// Logging
 	LogLevel string `json:"log_level"` // debug, info, warn, error
-
-	// API settings
-	DetailedErrors bool `json:"detailed_errors"` // Include detailed error messages in API responses (useful for development)
 
 	// Master settings
 	Master MasterConfig `json:"master"`
@@ -172,16 +170,17 @@ func (c *Config) MasterDBPath() string {
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
 
-	// If config file exists, load it
+	// An explicitly requested config file must exist and must not carry keys
+	// we do not understand; silently using defaults hides operator mistakes.
 	if path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			if !os.IsNotExist(err) {
-				return nil, fmt.Errorf("failed to read config file: %w", err)
-			}
-			// File doesn't exist, use defaults
-		} else if err := json.Unmarshal(data, cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse config file: %w", err)
+			return nil, fmt.Errorf("failed to read config file %q: %w", path, err)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(cfg); err != nil {
+			return nil, fmt.Errorf("failed to parse config file %q: %w", path, err)
 		}
 	}
 
@@ -220,7 +219,7 @@ func (c *Config) validate() error {
 			c.Agent.HeartbeatInterval = 10
 		}
 	default:
-		return fmt.Errorf("invalid mode %q (expected master or agent; standalone mode was removed)", c.Mode)
+		return fmt.Errorf("invalid mode %q (expected master or agent)", c.Mode)
 	}
 
 	// Load JWT public key from file if specified

@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	slogctx "github.com/veqryn/slog-context"
@@ -39,18 +40,20 @@ const (
 	KeyJob = "job"
 )
 
-// ParseLevel converts a string log level to slog.Level.
+// ParseLevel converts a string log level to slog.Level. Unknown values are
+// reported rather than quietly downgrading the log level to info.
 func ParseLevel(s string) slog.Level {
-	switch s {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "info":
+		return slog.LevelInfo
 	case "debug":
 		return slog.LevelDebug
-	case "info":
-		return slog.LevelInfo
-	case "warn":
+	case "warn", "warning":
 		return slog.LevelWarn
 	case "error":
 		return slog.LevelError
 	default:
+		fmt.Fprintf(os.Stderr, "warning: invalid log level %q, using info\n", s)
 		return slog.LevelInfo
 	}
 }

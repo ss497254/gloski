@@ -66,6 +66,22 @@ func TestParseOutputDetailsKeepOrderAndPlainLines(t *testing.T) {
 	}
 }
 
+func TestParseOutputColonSeparatorWinsOverEquals(t *testing.T) {
+	result := ParseOutput("http", "dev", "site down\nurl: http://x/?a=b\ntoken=abc", 2, time.Now(), 0, 0)
+	want := []Detail{
+		{Key: "url", Value: "http://x/?a=b"},
+		{Key: "token", Value: "abc"},
+	}
+	if len(result.Details) != len(want) {
+		t.Fatalf("details = %+v, want %+v", result.Details, want)
+	}
+	for i := range want {
+		if result.Details[i] != want[i] {
+			t.Fatalf("details[%d] = %+v, want %+v", i, result.Details[i], want[i])
+		}
+	}
+}
+
 func TestParseOutputWithNoOutputIsUnknown(t *testing.T) {
 	result := ParseOutput("ping", "dev", "  \n", 0, time.Now(), 0, 0)
 	if result.Status != StatusUnknown || result.Summary == "" {

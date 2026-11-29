@@ -124,22 +124,24 @@ func statusForExit(code int) Status {
 }
 
 // parseDetails keeps the command's order. "key=value" and "key: value" become
-// key/value pairs; other lines keep their text as the value.
+// key/value pairs; other lines keep their text as the value. The separator
+// that appears first wins, so an "=" inside a "key: value" (a URL query, for
+// example) stays part of the value.
 func parseDetails(lines []string) []Detail {
 	var details []Detail
 	for _, line := range lines {
 		if line == "" {
 			continue
 		}
-		if key, value, ok := strings.Cut(line, "="); ok {
-			details = append(details, Detail{Key: strings.TrimSpace(key), Value: strings.TrimSpace(value)})
-			continue
+		eq, colon := strings.Index(line, "="), strings.Index(line, ": ")
+		switch {
+		case colon >= 0 && (eq < 0 || colon < eq):
+			details = append(details, Detail{Key: strings.TrimSpace(line[:colon]), Value: strings.TrimSpace(line[colon+2:])})
+		case eq >= 0:
+			details = append(details, Detail{Key: strings.TrimSpace(line[:eq]), Value: strings.TrimSpace(line[eq+1:])})
+		default:
+			details = append(details, Detail{Value: line})
 		}
-		if key, value, ok := strings.Cut(line, ": "); ok {
-			details = append(details, Detail{Key: strings.TrimSpace(key), Value: strings.TrimSpace(value)})
-			continue
-		}
-		details = append(details, Detail{Value: line})
 	}
 	return details
 }

@@ -24,7 +24,6 @@ func (c *Config) loadCommonEnv() {
 	envString("GLOSKI_SHELL", &c.Shell)
 	envString("GLOSKI_LOG_LEVEL", &c.LogLevel)
 	envInt("GLOSKI_SHUTDOWN_TIMEOUT", &c.ShutdownTimeout)
-	envBool("GLOSKI_DETAILED_ERRORS", &c.DetailedErrors)
 }
 
 func (c *Config) loadFeatureEnv() {
@@ -88,11 +87,29 @@ func envInt(key string, target *int) {
 }
 
 func envBool(key string, target *bool) {
-	value := os.Getenv(key)
+	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
 		return
 	}
-	*target = value == "true" || value == "1"
+	parsed, err := parseBool(value)
+	if err != nil {
+		warnInvalidEnv(key, value, err)
+		return
+	}
+	*target = parsed
+}
+
+// parseBool accepts the spellings operators actually use, case-insensitively.
+// An unrecognised value is reported instead of silently becoming false.
+func parseBool(value string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "t", "true", "yes", "y", "on":
+		return true, nil
+	case "0", "f", "false", "no", "n", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("expected a boolean value")
+	}
 }
 
 func warnInvalidEnv(key, value string, err error) {

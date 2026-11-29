@@ -22,7 +22,6 @@ import (
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/database"
 	"github.com/ss497254/gloski/internal/fleet"
-	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/logstore"
@@ -115,8 +114,6 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		db.Close()
 		return nil, fmt.Errorf("failed to initialize auth service: %w", err)
 	}
-
-	httpapi.SetDetailedErrors(cfg.DetailedErrors)
 
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -358,7 +355,8 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	}
 	t.loadTowerSettings()
 
-	if definitions := probeDefinitions(cfg.Probes); len(definitions) > 0 {
+	definitions := probeDefinitions(cfg.Probes)
+	if len(definitions) > 0 {
 		runner := newProbeRunner(definitions, t.agentService.Check)
 		agentService.SetHeartbeatHook(func(deviceID string) {
 			if !t.probesActive() {
@@ -366,6 +364,17 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 			}
 			runner.run(t.ctx, deviceID, t.checkStore)
 		})
+	}
+	// A changed probe target gets a new check ID. Drop results for probes that
+	// are no longer configured so a device does not show stale health forever.
+	activeChecks := make([]string, 0, len(definitions))
+	for _, definition := range definitions {
+		activeChecks = append(activeChecks, definition.ID())
+	}
+	if removed, err := t.checkStore.PruneUnknownChecks(ctx, activeChecks, len(definitions) == 0); err != nil {
+		logger.Warn("Could not prune results for removed probes: %v", err)
+	} else if removed > 0 {
+		logger.Info("Removed %d results for probes that are no longer configured", removed)
 	}
 
 	fleetSvc.SetOnChange(func() {
