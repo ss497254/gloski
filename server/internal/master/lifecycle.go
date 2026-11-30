@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -45,6 +46,7 @@ type deviceState struct {
 	nextTry      time.Time
 	failures     int
 	busy         bool
+	lastReason   string
 }
 
 func newLifecycle(tower *Tower) *lifecycle {
@@ -112,7 +114,11 @@ func (l *lifecycle) tick(now time.Time) {
 			_ = t.fleetSvc.SetDeploymentRunning(deployment.ID, deployment.RemotePID)
 		}
 		if act {
-			logger.Info("lifecycle: installing agent on %s (%s) because %s", deployment.Name, deployment.Host, reason)
+			attrs := []any{"deployment", deployment.ID, "host", deployment.Host, "reason", reason}
+			if deployment.DeviceID != "" {
+				attrs = append(attrs, logger.KeyDevice, deployment.DeviceID)
+			}
+			slog.InfoContext(context.Background(), "lifecycle: installing agent", attrs...)
 			go routine.SafeWrap(func() { _, _ = l.install(&deployment, false, true) })
 		}
 	}
@@ -252,7 +258,24 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 
 	now := time.Now()
 	if message != "" {
-		logger.Warn("lifecycle: %s (%s): %s", deployment.Name, deployment.Host, message)
+		level := slog.LevelWarn
+		l.mu.Lock()
+		state := l.states[deployment.ID]
+		if state == nil {
+			state = &deviceState{}
+			l.states[deployment.ID] = state
+		}
+		if state.lastReason == message {
+			level = slog.LevelDebug
+		} else {
+			state.lastReason = message
+		}
+		l.mu.Unlock()
+		attrs := []any{"deployment", deployment.ID, "host", deployment.Host, "error", message}
+		if deployment.DeviceID != "" {
+			attrs = append(attrs, logger.KeyDevice, deployment.DeviceID)
+		}
+		slog.Log(ctx, level, "lifecycle: agent did not connect", attrs...)
 		if statusErr := t.fleetSvc.SetDeploymentStatus(deployment.ID, fleet.DeployFailed, message); statusErr != nil {
 			logger.Warn("lifecycle: cannot record failure for %s: %v", deployment.Name, statusErr)
 		}
@@ -267,6 +290,11 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 	if statusErr := t.fleetSvc.SetDeploymentRunning(deployment.ID, result.PID); statusErr != nil {
 		logger.Warn("lifecycle: cannot record install for %s: %v", deployment.Name, statusErr)
 	}
+	l.mu.Lock()
+	if state := l.states[deployment.ID]; state != nil {
+		state.lastReason = ""
+	}
+	l.mu.Unlock()
 	logger.Info("lifecycle: agent on %s (%s) is installed and running (pid %s, %s)", deployment.Name, deployment.Host, result.PID, result.Arch)
 	return result, nil
 }
