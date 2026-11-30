@@ -89,9 +89,12 @@ in `docs/wip/goals.md`.
   listens on localhost only. `GLOSKI_API_KEY` is unset.
 - Fleet: x86 servers and mini PCs, Raspberry Pi and other ARM boards, VMs and
   LXC containers, NAS appliances. Agents run as a mix of root and normal users.
-- Every device can run Tailscale. By default the master binds the agent port to
-  its Tailscale IPs only (`agent_grpc_host` empty) and retries until Tailscale
-  is up.
+- The master binds the agent port on every local unicast address (the set
+  `ip addr` shows), including Tailscale, LAN and bridge addresses, and binds
+  new addresses if they appear later. `agent_grpc_url` is the explicit override
+  for the address agents dial; otherwise Tailscale DNS is preferred when the
+  `tailscale0` interface exists, and `agent_grpc_host` is the configured
+  fallback. A deploy is refused if none of those yields a usable address.
 - Tailscale SSH authenticates deployment without SSH keys: `x/crypto/ssh` tries
   "none" auth first and the tailnet accepts it. Keys remain a fallback for
   devices without Tailscale SSH. This is the rescue path when an agent is down
@@ -253,11 +256,12 @@ Live test recipe (the `live-test` skill has the full steps):
 - `scripts/ui.sh <path> [--phone] [step...]` opens one page of that scratch
   master in headless Chromium, clicks and types, and writes a screenshot, the
   page text and failed API calls (with trace IDs) to `web/.ui-check/`.
-- By hand: run `bin/gloski` with `GLOSKI_DATA_DIR` set to a scratch directory,
-  `GLOSKI_PORT=18080` and `GLOSKI_MASTER_AGENT_GRPC_HOST=127.0.0.1`. Without the
-  last one the agent port only opens on Tailscale addresses. Start extra agents
-  with `GLOSKI_AGENT_MASTER_URL=http://127.0.0.1:<port>` and the join token
-  from `<data_dir>/master-join-token`.
+- By hand: run `bin/gloski` with `GLOSKI_DATA_DIR` set to a scratch directory
+  and `GLOSKI_PORT=18080`. The agent port opens on every local address;
+  `GLOSKI_MASTER_AGENT_GRPC_HOST` is only the fallback address advertised to
+  agents when Tailscale is absent, and loopback is refused for that role.
+  Start extra agents with `GLOSKI_AGENT_MASTER_URL=http://127.0.0.1:<port>` and
+  the join token from `<data_dir>/master-join-token`.
 
 Pitfalls already hit:
 

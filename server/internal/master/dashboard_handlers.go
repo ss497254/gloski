@@ -26,6 +26,8 @@ type dashboardHandlers struct {
 	dist         *agentdist.Dist
 	maintenance  func() (time.Time, error)
 	logReady     func() bool
+	agentAddrs   func() []string
+	agentURL     func() (string, error)
 	ctx          context.Context
 
 	samplesMu      sync.Mutex

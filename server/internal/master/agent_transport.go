@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,15 @@ const (
 	agentShutdownWait   = 3 * time.Second
 	agentKillWait       = 2 * time.Second
 	agentFinalWait      = 5 * time.Second
-	agentTailnetRetry   = 15 * time.Second
+	agentAddressRetry   = 15 * time.Second
+)
+
+// The interface lookups are variables so tests can exercise the advertise rule
+// without creating a real tailscale0 interface on the machine running them.
+var (
+	localInterfaces    = net.Interfaces
+	lookupInterface    = net.InterfaceByName
+	interfaceAddresses = func(i *net.Interface) ([]net.Addr, error) { return i.Addrs() }
 )
 
 func (t *Tower) startAgentTransport(cfg *config.Config) {
@@ -51,48 +60,113 @@ func (t *Tower) startAgentTransport(cfg *config.Config) {
 		port = 9090
 	}
 
-	// An explicit host is honoured as-is. Otherwise the stream is plaintext
-	// h2c, so it is only offered on this machine's Tailscale addresses.
-	if host := strings.TrimSpace(cfg.Master.AgentGRPCHost); host != "" {
-		t.listenAgentTCP(host, port)
-		return
+	// Bind every local address. Which addresses exist is a fact about this
+	// machine, not a config choice: a device may reach us over Tailscale, a
+	// LAN address or a bridge, and we cannot know which one works for it.
+	if len(t.bindAgentAddresses(port)) == 0 {
+		logger.Error("No local address could bind the agent gRPC port %d; remote agents cannot connect", port)
 	}
-	if t.listenAgentTailnet(port) {
-		return
-	}
-	logger.Warn("Tailscale is not up; remote agents cannot connect until it is (set GLOSKI_MASTER_AGENT_GRPC_HOST to bind an address explicitly)")
+	// An interface can appear after startup (Tailscale is the common case).
+	// Keep looking so an advertised address always has a listener behind it.
 	go routine.SafeWrap(func() {
-		ticker := time.NewTicker(agentTailnetRetry)
+		ticker := time.NewTicker(agentAddressRetry)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-t.stop:
 				return
 			case <-ticker.C:
-				if t.listenAgentTailnet(port) {
-					return
-				}
+				t.bindAgentAddresses(port)
 			}
 		}
 	})
 }
 
-// listenAgentTailnet binds the remote agent port on every Tailscale address
-// of this machine. It reports whether at least one listener started.
-func (t *Tower) listenAgentTailnet(port int) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	self, err := t.tailnetClient.Self(ctx)
-	if err != nil || len(self.IPs) == 0 {
-		return false
+// bindAgentAddresses binds any local address that does not have a listener
+// yet and returns the newly bound ones. Rebinding is safe and idempotent.
+func (t *Tower) bindAgentAddresses(port int) []string {
+	addrs, err := localAgentAddresses()
+	if err != nil {
+		logger.Warn("Could not list local addresses for the agent port: %v", err)
+		return nil
 	}
-	started := false
-	for _, ip := range self.IPs {
-		if t.listenAgentTCP(ip, port) {
-			started = true
+	t.listenersMu.Lock()
+	already := append([]string(nil), t.agentBoundAddrs...)
+	t.listenersMu.Unlock()
+	fresh := agentAddressesToBind(addrs, already)
+	bound := make([]string, 0, len(fresh))
+	for _, addr := range fresh {
+		if t.listenAgentTCP(addr, port) {
+			bound = append(bound, addr)
 		}
 	}
-	return started
+	if len(bound) > 0 {
+		t.listenersMu.Lock()
+		t.agentBoundAddrs = append(t.agentBoundAddrs, bound...)
+		t.listenersMu.Unlock()
+		for _, addr := range bound {
+			logger.Info("Agent gRPC bound to a new local address %s", addr)
+		}
+	}
+	return bound
+}
+
+// agentAddressesToBind is the set difference, kept separate for tests.
+func agentAddressesToBind(all, bound []string) []string {
+	known := make(map[string]bool, len(bound))
+	for _, addr := range bound {
+		known[addr] = true
+	}
+	fresh := []string{}
+	for _, addr := range all {
+		if !known[addr] {
+			fresh = append(fresh, addr)
+		}
+	}
+	return fresh
+}
+
+// localAgentAddresses returns every usable local unicast address, in a stable
+// order. Unspecified and link-local addresses cannot be dialled by a device.
+func localAgentAddresses() ([]string, error) {
+	interfaces, err := localInterfaces()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(interfaces, func(i, j int) bool { return interfaces[i].Name < interfaces[j].Name })
+	seen := make(map[string]bool)
+	addresses := []string{}
+	for i := range interfaces {
+		addrs, err := interfaceAddresses(&interfaces[i])
+		if err != nil {
+			logger.Warn("Could not read addresses on interface %s: %v", interfaces[i].Name, err)
+			continue
+		}
+		for _, addr := range addrs {
+			ip := ipFromAddr(addr)
+			if ip == nil || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				continue
+			}
+			if seen[ip.String()] {
+				continue
+			}
+			seen[ip.String()] = true
+			addresses = append(addresses, ip.String())
+		}
+	}
+	sort.Strings(addresses)
+	return addresses, nil
+}
+
+func ipFromAddr(addr net.Addr) net.IP {
+	switch value := addr.(type) {
+	case *net.IPNet:
+		return value.IP
+	case *net.IPAddr:
+		return value.IP
+	default:
+		return nil
+	}
 }
 
 func (t *Tower) listenAgentTCP(host string, port int) bool {
@@ -129,19 +203,22 @@ func (t *Tower) serveGRPC(listener net.Listener, label string) {
 	logger.Info("Agent gRPC listening on %s", label)
 }
 
-// agentGRPCURL returns the address remote agents should dial. It never guesses
-// 127.0.0.1: a wrong address written into a remote agent's config leaves that
-// device unable to connect, with no plain reason in the deployment record.
+// agentGRPCURL returns the address remote agents should dial. The rule is
+// fixed and never depends on which addresses bound or on whether a tailnet API
+// call happened to succeed at startup: an explicit URL, then Tailscale when the
+// interface exists, then the configured fallback host. A wrong address in a
+// remote agent's config leaves that device unable to connect with no plain
+// reason, so we refuse to guess.
 func (t *Tower) agentGRPCURL() (string, error) {
-	if t.cfg.Master.AgentGRPCURL != "" {
-		return strings.TrimRight(t.cfg.Master.AgentGRPCURL, "/"), nil
+	if override := strings.TrimSpace(t.cfg.Master.AgentGRPCURL); override != "" {
+		return strings.TrimRight(override, "/"), nil
 	}
-	host := t.tailnetAgentHost()
+	host := t.tailnetAdvertiseHost()
 	if host == "" {
 		host = strings.TrimSpace(t.cfg.Master.AgentGRPCHost)
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		return "", errors.New("cannot work out the master's address")
+	if !usableRemoteHost(host) {
+		return "", errors.New("no master address for remote agents: set agent_grpc_url or agent_grpc_host, or start Tailscale")
 	}
 	port := t.cfg.Master.AgentGRPCPort
 	if port <= 0 {
@@ -150,15 +227,51 @@ func (t *Tower) agentGRPCURL() (string, error) {
 	return fmt.Sprintf("http://%s", net.JoinHostPort(host, strconv.Itoa(port))), nil
 }
 
-func (t *Tower) tailnetAgentHost() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	self, err := t.tailnetClient.Self(ctx)
+func usableRemoteHost(host string) bool {
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return false
+	}
+	// A remote agent dialing its own loopback can never reach the master.
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return false
+	}
+	return true
+}
+
+// tailnetAdvertiseHost is chosen by the presence of the tailscale0 interface,
+// not by whether the tailnet API was reachable when the master started. The
+// DNS name is preferred; the interface's own IPv4 address is the fallback.
+func (t *Tower) tailnetAdvertiseHost() string {
+	iface, err := lookupInterface("tailscale0")
+	if err != nil || iface == nil {
+		return ""
+	}
+	addrs, err := interfaceAddresses(iface)
 	if err != nil {
 		return ""
 	}
-	if self.DNSName != "" {
-		return self.DNSName
+	ipv4 := ""
+	for _, addr := range addrs {
+		ip := ipFromAddr(addr)
+		if ip == nil || !usableRemoteHost(ip.String()) || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		if ip.To4() != nil && ipv4 == "" {
+			ipv4 = ip.String()
+		}
 	}
-	return tailnet.PrimaryIP(self.IPs)
+	if ipv4 == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if self, err := t.tailnetClient.Self(ctx); err == nil {
+		if name := tailnet.CleanDNSName(self.DNSName); name != "" {
+			return name
+		}
+	}
+	return ipv4
 }

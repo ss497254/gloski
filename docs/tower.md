@@ -138,7 +138,7 @@ keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`.
 | `GLOSKI_MASTER_LOCAL_AGENT_NAME` | hostname | Override display name for the master device |
 | `GLOSKI_MASTER_AGENT_BINARY` | next to master | Agent binary used only when the master was built without embedded agents |
 | `GLOSKI_MASTER_SSH_KEY_FILE` | (none) | Optional SSH key when Tailscale SSH is not enabled on a device |
-| `GLOSKI_MASTER_AGENT_GRPC_HOST` | Tailscale IPs | Remote agent gRPC bind; set to override |
+| `GLOSKI_MASTER_AGENT_GRPC_HOST` | (none) | Fallback host advertised to agents when there is no `tailscale0` interface; the port itself binds every local address |
 | `GLOSKI_MASTER_AGENT_GRPC_PORT` | `9090` | Remote agent gRPC port |
 | `GLOSKI_MASTER_AGENT_GRPC_URL` | auto | Override the agent-facing gRPC URL |
 | `GLOSKI_TAILSCALE_SOCKET` | auto | tailscaled LocalAPI socket |
@@ -199,9 +199,10 @@ backoff. Remote agents reconnect to the master on their own.
 ## Security
 
 Keep the dashboard on the tailnet and use `tailscale serve` for HTTPS, or put it
-behind a reverse proxy that enforces a login. The agent gRPC port is h2c and is
-only bound to Tailscale addresses unless you override the host. Host keys are
-trusted on first use and stored in `<data_dir>/known_hosts`.
+behind a reverse proxy that enforces a login. The agent gRPC port is h2c and
+binds every local address (LAN, bridges and Tailscale), so only run the master
+on networks you trust. Host keys are trusted on first use and stored in
+`<data_dir>/known_hosts`.
 
 The master rejects writes and WebSocket handshakes whose `Origin` does not match
 the request, so another website cannot drive the dashboard through your

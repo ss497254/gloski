@@ -104,8 +104,9 @@ type MasterConfig struct {
 	LocalAgent bool `json:"local_agent"`
 	// LocalAgentName overrides the display name of the master device.
 	LocalAgentName string `json:"local_agent_name"`
-	// AgentGRPCHost/Port is where remote agents connect to the master. An empty
-	// host binds only to this machine's Tailscale addresses.
+	// AgentGRPCPort is the remote agent port. The master binds it on every
+	// local address; AgentGRPCHost is only the fallback host advertised to
+	// agents when there is no tailscale0 interface.
 	AgentGRPCHost string `json:"agent_grpc_host"`
 	AgentGRPCPort int    `json:"agent_grpc_port"`
 	// AgentGRPCURL overrides the address given to deployed agents.

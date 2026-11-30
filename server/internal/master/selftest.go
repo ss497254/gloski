@@ -39,7 +39,7 @@ func selfTestSection(key string) string {
 	switch key {
 	case "database", "size", "data-dir", "free-space", "backups", "maintenance":
 		return sectionData
-	case "join-token", "local-agent", "builds":
+	case "join-token", "local-agent", "builds", "agent-address":
 		return sectionAgents
 	default:
 		return sectionOther
@@ -83,6 +83,7 @@ func (d *dashboardHandlers) selfTest(ctx context.Context) selfTestResult {
 	d.selfTestFreeSpace(add)
 	d.selfTestBackups(add)
 	d.selfTestLocalAgent(add)
+	d.selfTestAgentAddress(add)
 	d.selfTestBuilds(add)
 	d.selfTestLog(add)
 	d.selfTestMaintenance(add)
@@ -386,6 +387,37 @@ func (d *dashboardHandlers) selfTestLocalAgent(add func(selfTestLine)) {
 		Key: "local-agent", Title: "Master agent", Status: diagOK,
 		Summary: "The local agent is connected and runs the master's build.",
 	})
+}
+
+// selfTestAgentAddress makes the relation between the address advertised to
+// devices and the addresses actually bound visible in one line.
+func (d *dashboardHandlers) selfTestAgentAddress(add func(selfTestLine)) {
+	if d.agentURL == nil {
+		return
+	}
+	url, err := d.agentURL()
+	if err != nil {
+		add(selfTestLine{
+			Key: "agent-address", Title: "Remote agent address", Status: diagWarning,
+			Summary: "No address is configured for remote agents.",
+			Detail:  err.Error() + " The deploy button refuses until this is set.",
+		})
+		return
+	}
+	bound := []string{}
+	if d.agentAddrs != nil {
+		bound = d.agentAddrs()
+	}
+	line := selfTestLine{
+		Key: "agent-address", Title: "Remote agent address", Status: diagOK,
+		Summary: fmt.Sprintf("Remote agents are told to dial %s.", url),
+		Detail:  "Bound on " + strings.Join(bound, ", ") + ".",
+	}
+	if len(bound) == 0 {
+		line.Status = diagWarning
+		line.Detail = "No local address could bind the agent port; remote devices cannot connect."
+	}
+	add(line)
 }
 
 func (d *dashboardHandlers) selfTestBuilds(add func(selfTestLine)) {

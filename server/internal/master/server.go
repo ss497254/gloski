@@ -64,6 +64,7 @@ type Tower struct {
 	agentSocketPath   string
 	listenersMu       sync.Mutex
 	listeners         []net.Listener
+	agentBoundAddrs   []string
 	localAgentProcess *localAgent
 	lifecycle         *lifecycle
 
@@ -346,7 +347,13 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		dist:         dist,
 		maintenance:  t.maintenanceState,
 		logReady:     func() bool { return t.logStore != nil },
-		ctx:          ctx,
+		agentAddrs: func() []string {
+			t.listenersMu.Lock()
+			defer t.listenersMu.Unlock()
+			return append([]string(nil), t.agentBoundAddrs...)
+		},
+		agentURL: t.agentGRPCURL,
+		ctx:      ctx,
 	}
 
 	if cfg.Master.DeployTimeout > 0 {
