@@ -11,8 +11,21 @@ import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { verdictCopy } from './fleet-health-utils'
 
+function extraLine(label: string, value?: string): string {
+  return value ? `${label}: ${value}` : ''
+}
+
 async function copyIssue(issue: DashboardIssue) {
-  const text = [issue.title, issue.detail, issue.advice ? `Advice: ${issue.advice}` : ''].filter(Boolean).join('\n')
+  const extra = issue.evidence
+    ? [
+        extraLine('Configured master URL', issue.evidence.master_url),
+        issue.evidence.agent_alive === undefined ? '' : `Agent process alive: ${issue.evidence.agent_alive}`,
+        extraLine('Agent dial error', issue.evidence.dial_error),
+        extraLine('Collection error', issue.evidence.collect_error),
+        issue.evidence.log_tail ? `Agent log tail:\n${issue.evidence.log_tail}` : '',
+      ].filter(Boolean).join('\n')
+    : ''
+  const text = [issue.title, issue.detail, issue.advice ? `Advice: ${issue.advice}` : '', extra].filter(Boolean).join('\n\n')
   try {
     await navigator.clipboard.writeText(text)
     toast.success('Item copied')
@@ -89,6 +102,26 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
                   <p className="truncate text-xs text-muted-foreground">{issue.detail}</p>
                   {issue.advice && <p className="mt-1 text-xs text-foreground/80">→ {issue.advice}</p>}
                 </Link>
+                {issue.evidence && (
+                  <details className="min-w-0 flex-1 basis-full text-xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none text-foreground/80">Agent's own error</summary>
+                    <div className="mt-1 space-y-1">
+                      {issue.evidence.master_url && (
+                        <p>Agent configured master URL: {issue.evidence.master_url}</p>
+                      )}
+                      {issue.evidence.agent_alive !== undefined && (
+                        <p>Agent process alive: {String(issue.evidence.agent_alive)}</p>
+                      )}
+                      {issue.evidence.dial_error && <p>{issue.evidence.dial_error}</p>}
+                      {issue.evidence.collect_error && <p>{issue.evidence.collect_error}</p>}
+                      {issue.evidence.log_tail && (
+                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 text-[11px]">
+                          {issue.evidence.log_tail}
+                        </pre>
+                      )}
+                    </div>
+                  </details>
+                )}
                 <button
                   type="button"
                   title="Copy this item"

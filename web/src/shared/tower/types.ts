@@ -43,6 +43,7 @@ export interface Deployment {
   remote_pid?: string
   device_id?: string
   error?: string
+  connect_diag?: string
   created_at: string
   updated_at: string
 }
@@ -243,6 +244,14 @@ export interface DeployRequest {
   agent_port?: number
 }
 
+export interface ConnectEvidence {
+  master_url?: string
+  agent_alive?: boolean
+  dial_error?: string
+  log_tail?: string
+  collect_error?: string
+}
+
 export interface DashboardIssue {
   id: string
   severity: 'error' | 'warning' | 'info'
@@ -251,6 +260,7 @@ export interface DashboardIssue {
   advice?: string
   action?: string
   device_id?: string
+  evidence?: ConnectEvidence
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'critical' | 'skipped' | 'unknown'

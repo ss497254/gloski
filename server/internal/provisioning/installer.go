@@ -221,6 +221,70 @@ func (i *Installer) readMergedConfig(client *ssh.Client, target Target, supplied
 	return string(merged), nil
 }
 
+// ConnectEvidence is the structured information collected when an installed
+// agent never connected. The raw log tail is kept only as detail.
+type ConnectEvidence struct {
+	MasterURL    string `json:"master_url"`
+	AgentAlive   bool   `json:"agent_alive"`
+	DialError    string `json:"dial_error"`
+	LogTail      string `json:"log_tail"`
+	CollectError string `json:"collect_error,omitempty"`
+}
+
+// CollectConnectEvidence reads the device side of a failed connection. It never
+// changes anything on the device. A failed SSH connection is reported inside the
+// struct instead of as an error, so the caller can keep a previously collected
+// bundle when the collection itself fails.
+func (i *Installer) CollectConnectEvidence(ctx context.Context, target Target) ConnectEvidence {
+	client, err := i.connect(ctx, target)
+	if err != nil {
+		return ConnectEvidence{CollectError: err.Error()}
+	}
+	defer client.Close()
+
+	configPath := path.Join(target.RemoteBase, "agent.json")
+	configOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then cat %s; fi", quote(configPath), quote(configPath)), nil)
+	masterURL := ""
+	if text := strings.TrimSpace(configOutput); text != "" {
+		var cfg map[string]any
+		if json.Unmarshal([]byte(text), &cfg) == nil {
+			if agent, ok := cfg["agent"].(map[string]any); ok {
+				if value, ok := agent["master_url"].(string); ok {
+					masterURL = value
+				}
+			}
+		}
+	}
+
+	pidCommand := fmt.Sprintf("if [ -f %s/agent.pid ]; then pid=$(cat %s/agent.pid 2>/dev/null); if [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null; then echo alive; else echo dead; fi; else echo nopid; fi", target.RemoteBase, target.RemoteBase)
+	pidOutput, _ := i.runCommandOn(client, pidCommand, nil)
+	agentAlive := strings.TrimSpace(pidOutput) == "alive"
+
+	logPath := path.Join(target.RemoteBase, "agent.log")
+	logOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then tail -n 20 %s; fi", quote(logPath), quote(logPath)), nil)
+	logTail := strings.TrimSpace(logOutput)
+
+	dialError := ""
+	for _, line := range strings.Split(logTail, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(line, "failed to connect to master") ||
+			strings.Contains(line, "master refused this agent") ||
+			strings.Contains(line, "Agent stream closed") {
+			dialError = line
+		}
+	}
+
+	if len(logTail) > 3000 {
+		logTail = logTail[len(logTail)-3000:]
+	}
+	return ConnectEvidence{
+		MasterURL:  masterURL,
+		AgentAlive: agentAlive,
+		DialError:  dialError,
+		LogTail:    logTail,
+	}
+}
+
 // Stop stops the remote agent but leaves it installed. The boolean reports
 // whether a process was actually stopped.
 func (i *Installer) Stop(ctx context.Context, target Target) (bool, error) {

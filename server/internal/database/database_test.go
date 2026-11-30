@@ -38,15 +38,15 @@ func TestBaselineMigrationCreatesCurrentSchema(t *testing.T) {
 	}
 	defer db.Close()
 
-	if LatestVersion() != 1 {
-		t.Fatalf("LatestVersion() = %d, want 1", LatestVersion())
+	if LatestVersion() != 2 {
+		t.Fatalf("LatestVersion() = %d, want 2", LatestVersion())
 	}
 	var applied, count int
-	if err := db.DB().QueryRow(`SELECT version, (SELECT COUNT(*) FROM schema_migrations) FROM schema_migrations`).Scan(&applied, &count); err != nil {
+	if err := db.DB().QueryRow(`SELECT COALESCE(MAX(version), 0), (SELECT COUNT(*) FROM schema_migrations) FROM schema_migrations`).Scan(&applied, &count); err != nil {
 		t.Fatal(err)
 	}
-	if applied != 1 || count != 1 {
-		t.Fatalf("schema_migrations = version %d with %d rows, want version 1 with 1 row", applied, count)
+	if applied != 2 || count != 2 {
+		t.Fatalf("schema_migrations = version %d with %d rows, want version 2 with 2 rows", applied, count)
 	}
 
 	rows, err := db.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
@@ -80,6 +80,7 @@ func TestBaselineMigrationCreatesCurrentSchema(t *testing.T) {
 
 	columns := map[string][]string{
 		"devices":        {"machine_id", "on_disconnect", "offline_since", "offline_reason", "deploy_id", "master"},
+		"deployments":    {"connect_diag"},
 		"agent_jobs":     {"last_seq", "log_bytes", "log_truncated", "script_id", "run_kind", "pid", "detached"},
 		"agent_job_logs": {"start_offset", "end_offset"},
 		"scripts":        {"timeout_sec", "confirm_before_run", "exclusive", "params_json"},

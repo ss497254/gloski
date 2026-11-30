@@ -77,6 +77,11 @@ var migrations = []migration{
 		name:    "initial_schema",
 		sql:     initialSchema,
 	},
+	{
+		version: 2,
+		name:    "deployment_connect_diag",
+		sql:     `ALTER TABLE deployments ADD COLUMN connect_diag TEXT NOT NULL DEFAULT ''`,
+	},
 }
 
 const initialSchema = `

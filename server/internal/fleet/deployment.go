@@ -21,19 +21,20 @@ const (
 // Deployment records how a device was provisioned over SSH. Tokens are never
 // persisted here.
 type Deployment struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Host      string    `json:"host"`
-	User      string    `json:"user"`
-	SSHPort   int       `json:"ssh_port"`
-	AgentPort int       `json:"agent_port"`
-	MasterURL string    `json:"master_url"`
-	Status    string    `json:"status"`
-	RemotePID string    `json:"remote_pid,omitempty"`
-	DeviceID  string    `json:"device_id,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Host        string    `json:"host"`
+	User        string    `json:"user"`
+	SSHPort     int       `json:"ssh_port"`
+	AgentPort   int       `json:"agent_port"`
+	MasterURL   string    `json:"master_url"`
+	Status      string    `json:"status"`
+	RemotePID   string    `json:"remote_pid,omitempty"`
+	DeviceID    string    `json:"device_id,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	ConnectDiag string    `json:"connect_diag,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // DeploymentStore persists SSH deployment records.
@@ -73,11 +74,11 @@ func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
 		}
 		_, err = tx.Exec(`
 			UPDATE deployments SET name = ?, ssh_user = ?, agent_port = ?, master_url = ?,
-				status = ?, remote_pid = ?, device_id = ?, error = ?, updated_at = ?
+				status = ?, remote_pid = ?, device_id = ?, error = ?, connect_diag = ?, updated_at = ?
 			WHERE id = ?`,
 			deployment.Name, nullable(deployment.User), deployment.AgentPort, deployment.MasterURL,
 			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
-			nullable(deployment.Error), deployment.UpdatedAt, deployment.ID,
+			nullable(deployment.Error), deployment.ConnectDiag, deployment.UpdatedAt, deployment.ID,
 		)
 	case errors.Is(err, sql.ErrNoRows):
 		if deployment.CreatedAt.IsZero() {
@@ -86,12 +87,12 @@ func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
 		_, err = tx.Exec(`
 			INSERT INTO deployments
 				(id, name, host, ssh_user, ssh_port, agent_port, master_url, status,
-				 remote_pid, device_id, error, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				 remote_pid, device_id, error, connect_diag, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			deployment.ID, deployment.Name, deployment.Host, deployment.User,
 			deployment.SSHPort, deployment.AgentPort, deployment.MasterURL,
 			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
-			nullable(deployment.Error), deployment.CreatedAt, deployment.UpdatedAt,
+			nullable(deployment.Error), deployment.ConnectDiag, deployment.CreatedAt, deployment.UpdatedAt,
 		)
 	default:
 		return err
@@ -127,12 +128,12 @@ func (r *DeploymentStore) Create(deployment *Deployment) error {
 	_, err := r.db.Exec(`
 		INSERT INTO deployments
 			(id, name, host, ssh_user, ssh_port, agent_port, master_url, status,
-			 remote_pid, device_id, error, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 remote_pid, device_id, error, connect_diag, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		deployment.ID, deployment.Name, deployment.Host, deployment.User,
 		deployment.SSHPort, deployment.AgentPort, deployment.MasterURL,
 		deployment.Status, deployment.RemotePID, deployment.DeviceID,
-		deployment.Error, deployment.CreatedAt, deployment.UpdatedAt,
+		deployment.Error, deployment.ConnectDiag, deployment.CreatedAt, deployment.UpdatedAt,
 	)
 	return err
 }
@@ -142,7 +143,7 @@ func (r *DeploymentStore) Get(id string) (*Deployment, error) {
 	row := r.db.QueryRow(`
 		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port, agent_port,
 		       master_url, status, COALESCE(remote_pid, ''), COALESCE(device_id, ''),
-		       COALESCE(error, ''), created_at, updated_at
+		       COALESCE(error, ''), COALESCE(connect_diag, ''), created_at, updated_at
 		FROM deployments WHERE id = ?`, id)
 	return scanDeployment(row)
 }
@@ -152,7 +153,7 @@ func (r *DeploymentStore) List() ([]Deployment, error) {
 	rows, err := r.db.Query(`
 		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port, agent_port,
 		       master_url, status, COALESCE(remote_pid, ''), COALESCE(device_id, ''),
-		       COALESCE(error, ''), created_at, updated_at
+		       COALESCE(error, ''), COALESCE(connect_diag, ''), created_at, updated_at
 		FROM deployments ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -182,11 +183,24 @@ func (r *DeploymentStore) SetStatus(id, status, errMsg string) error {
 	return rowsAffected(result, id)
 }
 
+// SetConnectDiag records the structured evidence collected when an installed
+// agent never connected. A NULL value clears it.
+func (r *DeploymentStore) SetConnectDiag(id string, diag string) error {
+	result, err := r.db.Exec(`
+		UPDATE deployments SET connect_diag = ?, updated_at = ? WHERE id = ?`,
+		diag, time.Now().UTC(), id,
+	)
+	if err != nil {
+		return err
+	}
+	return rowsAffected(result, id)
+}
+
 // SetRunning marks a deployment as running with its remote PID.
 func (r *DeploymentStore) SetRunning(id, pid string) error {
 	result, err := r.db.Exec(`
 		UPDATE deployments
-		SET status = ?, remote_pid = ?, error = NULL, updated_at = ?
+		SET status = ?, remote_pid = ?, error = NULL, connect_diag = NULL, updated_at = ?
 		WHERE id = ?`, DeployRunning, nullable(pid), time.Now().UTC(), id,
 	)
 	if err != nil {
@@ -239,7 +253,7 @@ func scanDeployment(row deploymentScanner) (*Deployment, error) {
 		&deployment.ID, &deployment.Name, &deployment.Host, &deployment.User,
 		&deployment.SSHPort, &deployment.AgentPort, &deployment.MasterURL,
 		&deployment.Status, &deployment.RemotePID, &deployment.DeviceID,
-		&deployment.Error, &deployment.CreatedAt, &deployment.UpdatedAt,
+		&deployment.Error, &deployment.ConnectDiag, &deployment.CreatedAt, &deployment.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err

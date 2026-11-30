@@ -336,6 +336,14 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
               <AlertDescription className="font-mono text-xs">{error}</AlertDescription>
             </Alert>
           )}
+          {deployment?.connect_diag && (
+            <details className="rounded-md border border-border/70 bg-muted/30 p-2 text-xs">
+              <summary className="cursor-pointer select-none font-medium text-foreground">Agent's own error</summary>
+              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
+                {deployment.connect_diag}
+              </pre>
+            </details>
+          )}
 
           <DialogFooter className="pt-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={status === 'deploying'}>

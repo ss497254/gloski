@@ -1,6 +1,7 @@
 package master
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/provisioning"
 )
 
 const (
@@ -23,13 +25,14 @@ const (
 )
 
 type dashboardIssue struct {
-	ID       string `json:"id"`
-	Severity string `json:"severity"`
-	Title    string `json:"title"`
-	Detail   string `json:"detail"`
-	Advice   string `json:"advice,omitempty"`
-	Action   string `json:"action,omitempty"`
-	DeviceID string `json:"device_id,omitempty"`
+	ID       string                        `json:"id"`
+	Severity string                        `json:"severity"`
+	Title    string                        `json:"title"`
+	Detail   string                        `json:"detail"`
+	Advice   string                        `json:"advice,omitempty"`
+	Action   string                        `json:"action,omitempty"`
+	DeviceID string                        `json:"device_id,omitempty"`
+	Evidence *provisioning.ConnectEvidence `json:"evidence,omitempty"`
 
 	// since is only used to sort oldest-first within a severity.
 	since time.Time
@@ -148,16 +151,34 @@ func (d *dashboardHandlers) handleDashboard(w http.ResponseWriter, r *http.Reque
 				if deployment.DeviceID != "" {
 					action = "/devices/" + deployment.DeviceID
 				}
-				issues = append(issues, dashboardIssue{
+				advice := "Open Diagnose for the exact SSH or install failure, then press Start or Trust new key."
+				if deployment.DeviceID == "" {
+					advice = "Expand the issue to see the agent's own error, then redeploy from the dashboard."
+				}
+				issue := dashboardIssue{
 					ID:       "deploy-" + deployment.ID,
 					Severity: "error",
 					Title:    "Deployment failed",
 					Detail:   fmt.Sprintf("%s: %s", deployment.Name, firstLine(deployment.Error, maxIssueDetail)),
-					Advice:   "Open Diagnose for the exact SSH or install failure, then press Start or Trust new key.",
+					Advice:   advice,
 					Action:   action,
 					DeviceID: deployment.DeviceID,
 					since:    deployment.UpdatedAt,
-				})
+				}
+				if deployment.ConnectDiag != "" {
+					var evidence provisioning.ConnectEvidence
+					if err := json.Unmarshal([]byte(deployment.ConnectDiag), &evidence); err == nil {
+						issue.Evidence = &evidence
+						if evidence.MasterURL != "" && evidence.MasterURL != deployment.MasterURL {
+							issue.Detail = fmt.Sprintf("%s: configured master URL %s, agent dials %s", deployment.Name, deployment.MasterURL, evidence.MasterURL)
+						} else if evidence.DialError != "" {
+							issue.Detail = fmt.Sprintf("%s: %s", deployment.Name, firstLine(evidence.DialError, maxIssueDetail))
+						} else if evidence.CollectError != "" {
+							issue.Detail = fmt.Sprintf("%s: %s", deployment.Name, firstLine(evidence.CollectError, maxIssueDetail))
+						}
+					}
+				}
+				issues = append(issues, issue)
 			}
 		}
 	}

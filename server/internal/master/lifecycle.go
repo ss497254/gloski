@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -209,6 +210,29 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 		}
 	}
 
+	// When an install succeeded but the agent never connected, read the
+	// device side of the failure so the dashboard can show why. A collection
+	// that fails never erases a previously good bundle.
+	if err == nil && message != "" && targetErr == nil {
+		evidence := t.installer.CollectConnectEvidence(ctx, target)
+		if diag, mErr := json.Marshal(evidence); mErr == nil {
+			diagStr := string(diag)
+			if len(diagStr) > 4096 {
+				diagStr = diagStr[:4096]
+			}
+			if evidence.CollectError != "" {
+				if existing, gErr := t.fleetSvc.GetDeployment(deployment.ID); gErr == nil && existing.ConnectDiag != "" {
+					var previous map[string]any
+					if json.Unmarshal([]byte(existing.ConnectDiag), &previous) == nil {
+						if _, failed := previous["collect_error"]; !failed {
+							diagStr = existing.ConnectDiag
+						}
+					}
+				}
+			}
+			_ = t.fleetSvc.SetDeploymentConnectDiag(deployment.ID, diagStr)
+		}
+	}
 	// A Stop clicked while the install was running wins. Do not overwrite it
 	// with "running" (or "failed"), and stop the agent the install just started.
 	// A Start from an already-stopped deployment is not a Stop race: it must be

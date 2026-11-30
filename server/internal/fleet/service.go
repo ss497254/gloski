@@ -302,6 +302,16 @@ func (r *Registry) SetDeploymentStatus(id, status, errMsg string) error {
 	return err
 }
 
+// SetDeploymentConnectDiag records the structured evidence collected when an
+// installed agent never connected.
+func (r *Registry) SetDeploymentConnectDiag(id, diag string) error {
+	err := r.deployments.SetConnectDiag(id, diag)
+	if err == nil {
+		r.changed()
+	}
+	return err
+}
+
 // SetDeploymentRunning marks a deployment as running with its remote PID.
 func (r *Registry) SetDeploymentRunning(id, pid string) error {
 	err := r.deployments.SetRunning(id, pid)
