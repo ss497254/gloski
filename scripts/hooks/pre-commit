@@ -18,10 +18,10 @@ GLOSKI_CHECK_STAGED=1 scripts/review-checks.sh || {
 	exit 1
 }
 
-# The reviewer is whichever agent harness is installed. Each one loads its own
-# thin "reviewer" agent, and all of them follow the same skill and checklist in
-# .agents/skills/review-changes/. GLOSKI_REVIEWER=opencode|claude|none picks
-# one; by default the first one found is used.
+# The reviewer is whichever harness is installed. It follows the committed
+# skill and checklist in .agents/skills/review-changes/; no named agent is
+# required. GLOSKI_REVIEWER=opencode|claude|none picks one; default is first
+# found.
 reviewer=${GLOSKI_REVIEWER:-}
 if [ -z "$reviewer" ]; then
 	if command -v opencode >/dev/null 2>&1; then
@@ -44,11 +44,11 @@ none)
 opencode)
 	model=${GLOSKI_REVIEW_MODEL:-openai/gpt-5.6-luna-fast}
 	echo "pre-commit: running reviewer agent (opencode, $model)" >&2
-	output=$(opencode run --standalone --auto --agent reviewer --model "$model" "$prompt" 2>&1) || status=$?
+	output=$(opencode run --standalone --auto --model "$model" "$prompt" 2>&1) || status=$?
 	;;
 claude)
 	echo "pre-commit: running reviewer agent (claude)" >&2
-	output=$(claude -p "$prompt" --agent reviewer --allowedTools Read Grep Glob Bash ${GLOSKI_REVIEW_MODEL:+--model "$GLOSKI_REVIEW_MODEL"} 2>&1 </dev/null) || status=$?
+	output=$(claude -p "$prompt" --allowedTools Read Grep Glob Bash ${GLOSKI_REVIEW_MODEL:+--model "$GLOSKI_REVIEW_MODEL"} 2>&1 </dev/null) || status=$?
 	;;
 *)
 	echo "pre-commit: unknown GLOSKI_REVIEWER=$reviewer (use opencode, claude or none)" >&2

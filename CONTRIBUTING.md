@@ -166,9 +166,11 @@ review catches it.
 `AGENTS.md` is the shared memory every agent reads first (`CLAUDE.md` only
 imports it). The procedures for recurring work — verifying, live testing,
 reviewing, committing, tracing a request, changing the protocol, an endpoint,
-the schema or the UI — are skills in `.agents/skills/`. They are written once
-and shared by every harness; see `.agents/skills/README.md`. Each skill runs
-plain scripts from `scripts/`, so the same steps work by hand:
+the schema or the UI — are skills in `.agents/skills/`, with slash commands in
+`.agents/commands/`. They are written once, committed as harness-neutral files
+and shared by every harness; see `.agents/README.md`. Harness-specific wiring
+(`CLAUDE.md`, `.claude/`, `.opencode/`) is local and not committed. Each skill
+runs plain scripts from `scripts/`, so the same steps work by hand:
 
 ```bash
 scripts/review-checks.sh        # all mechanical checks, read-only

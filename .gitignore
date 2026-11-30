@@ -37,12 +37,11 @@ config.json
 # Logs
 *.log
 logs/
-# Keep the thin OpenCode reviewer and commands in the repo (they point at the
-# shared skills in .agents/skills/); the rest of .opencode (node_modules,
-# plans, local package files) stays local.
-.opencode/*
-!.opencode/agents/
-!.opencode/commands/
+# Harness-specific wiring is local, not committed. The instructions live in
+# AGENTS.md and .agents/; these files only point a particular harness at them.
+.opencode/
+.claude/
+CLAUDE.md
 
 # Agent builds embedded into the master
 server/internal/agentdist/builds/gloski-agent-*

@@ -188,11 +188,16 @@ or `VERDICT: BLOCK`. Enable it per clone with `scripts/install-git-hooks.sh`.
 ### Skills
 
 Procedures for the recurring kinds of work are in `.agents/skills/`, one folder
-per skill, in the open Agent Skills format. This is the only copy:
-`.claude/skills` is a symlink to it, and the files in `.claude/agents/`,
-`.opencode/agents/` and `.opencode/commands/` are thin pointers. If your harness
-does not load skills by itself, open the `SKILL.md` and follow it. Keep project
-facts in this file and `docs/`; a skill is only the steps.
+per skill, in the open Agent Skills format. Slash commands are in
+`.agents/commands/`. These two folders and this file are the only committed
+agent instructions: harness-specific files (`CLAUDE.md`, `.claude/`,
+`.opencode/`) stay local and are not committed. OpenCode reads
+`.agents/skills/` natively; another harness can point at the same folders. A
+local read-only reviewer agent can be a thin pointer to the `review-changes`
+skill, but the pre-commit hook does not require one. See `.agents/README.md`
+for the full map. If your harness does not load skills by itself, open the
+`SKILL.md` and follow it. Keep project facts in this file and `docs/`; a skill
+is only the steps.
 
 | Skill | Use it when |
 |---|---|
