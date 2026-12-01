@@ -93,8 +93,8 @@ in `docs/wip/goals.md`.
   `ip addr` shows), including Tailscale, LAN and bridge addresses, and binds
   new addresses if they appear later. `agent_grpc_url` is the explicit override
   for the address agents dial; otherwise Tailscale DNS is preferred when the
-  `tailscale0` interface exists, and `agent_grpc_host` is the configured
-  fallback. A deploy is refused if none of those yields a usable address.
+  `tailscale0` interface exists. A deploy is refused if neither yields a usable
+  address.
 - Tailscale SSH authenticates deployment without SSH keys: `x/crypto/ssh` tries
   "none" auth first and the tailnet accepts it. Keys remain a fallback for
   devices without Tailscale SSH. This is the rescue path when an agent is down
@@ -151,7 +151,7 @@ Remote agents now reach the master on every local unicast address: one listener
 per address, with a 15 s loop that binds interfaces appearing later (Tailscale
 is the common case). The advertised URL follows one rule: `agent_grpc_url`, else
 Tailscale DNS when `tailscale0` exists (interface IP if the tailnet API is
-unavailable), else `agent_grpc_host`, else the deploy is refused. Never
+unavailable), else the deploy is refused. Never
 loopback. A deploy that installs but never connects stores a JSON bundle in
 `deployments.connect_diag` (`master_url`, `agent_alive`, `dial_error`,
 `log_tail`, or `collect_error`) and shows it on `/health` and in the deploy
@@ -267,9 +267,9 @@ Live test recipe (the `live-test` skill has the full steps):
   master in headless Chromium, clicks and types, and writes a screenshot, the
   page text and failed API calls (with trace IDs) to `web/.ui-check/`.
 - By hand: run `bin/gloski` with `GLOSKI_DATA_DIR` set to a scratch directory
-  and `GLOSKI_PORT=18080`. The agent port opens on every local address;
-  `GLOSKI_MASTER_AGENT_GRPC_HOST` is only the fallback address advertised to
-  agents when Tailscale is absent, and loopback is refused for that role.
+  and `GLOSKI_PORT=18080`. The agent port opens on every local address; set
+  `GLOSKI_MASTER_AGENT_GRPC_URL` if Tailscale is absent and you want to deploy
+  over SSH.
   Start extra agents with `GLOSKI_AGENT_MASTER_URL=http://127.0.0.1:<port>` and
   the join token from `<data_dir>/master-join-token`.
 

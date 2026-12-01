@@ -94,7 +94,7 @@ func (d *deployHandlers) diagnoseSSH(ctx context.Context, deployment *fleet.Depl
 			Status:  diagCritical,
 			Summary: "The master cannot tell agents where to connect.",
 			Detail:  targetErr.Error(),
-			Advice:  "Set GLOSKI_MASTER_AGENT_GRPC_HOST or wait for Tailscale, then press Start agent.",
+			Advice:  "Set GLOSKI_MASTER_AGENT_GRPC_URL or wait for Tailscale, then press Start agent.",
 		})
 		skipRemoteSteps(result, "the master's agent address is unknown")
 		return

@@ -105,10 +105,9 @@ type MasterConfig struct {
 	// LocalAgentName overrides the display name of the master device.
 	LocalAgentName string `json:"local_agent_name"`
 	// AgentGRPCPort is the remote agent port. The master binds it on every
-	// local address; AgentGRPCHost is only the fallback host advertised to
-	// agents when there is no tailscale0 interface.
-	AgentGRPCHost string `json:"agent_grpc_host"`
-	AgentGRPCPort int    `json:"agent_grpc_port"`
+	// local address and advertises it with the Tailscale address when
+	// tailscale0 is present.
+	AgentGRPCPort int `json:"agent_grpc_port"`
 	// AgentGRPCURL overrides the address given to deployed agents.
 	AgentGRPCURL string `json:"agent_grpc_url"`
 }
@@ -151,7 +150,6 @@ func DefaultConfig() *Config {
 			HeartbeatInterval: 10,
 			DeployTimeout:     120,
 			LocalAgent:        true,
-			AgentGRPCHost:     "",
 			AgentGRPCPort:     9090,
 		},
 		Agent: AgentConfig{

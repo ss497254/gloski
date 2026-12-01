@@ -139,9 +139,8 @@ keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`.
 | `GLOSKI_MASTER_LOCAL_AGENT_NAME` | hostname | Override display name for the master device |
 | `GLOSKI_MASTER_AGENT_BINARY` | next to master | Agent binary used only when the master was built without embedded agents |
 | `GLOSKI_MASTER_SSH_KEY_FILE` | (none) | Optional SSH key when Tailscale SSH is not enabled on a device |
-| `GLOSKI_MASTER_AGENT_GRPC_HOST` | (none) | Fallback host advertised to agents when there is no `tailscale0` interface; the port itself binds every local address |
 | `GLOSKI_MASTER_AGENT_GRPC_PORT` | `9090` | Remote agent gRPC port |
-| `GLOSKI_MASTER_AGENT_GRPC_URL` | auto | Override the agent-facing gRPC URL |
+| `GLOSKI_MASTER_AGENT_GRPC_URL` | auto | Override the agent-facing gRPC URL (required when Tailscale is absent) |
 | `GLOSKI_TAILSCALE_SOCKET` | auto | tailscaled LocalAPI socket |
 | `GLOSKI_API_KEY` | (none) | Optional dashboard user auth |
 | `GLOSKI_JWT_PUBLIC_KEY` / `_FILE` | (none) | Optional PEM RSA public key (or path) for JWT auth |

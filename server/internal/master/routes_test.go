@@ -22,7 +22,6 @@ func newRoutesTower(t *testing.T) *Tower {
 	cfg := config.DefaultConfig()
 	cfg.DataDir = t.TempDir()
 	cfg.Master.LocalAgent = false
-	cfg.Master.AgentGRPCHost = "127.0.0.1"
 	cfg.Master.AgentGRPCPort = freePort(t)
 	tower, err := New(cfg, "test")
 	if err != nil {

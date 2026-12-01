@@ -15,7 +15,7 @@ if [ ! -x "$root/bin/gloski" ] || [ ! -f "$root/web/dist/index.html" ]; then
 fi
 
 GLOSKI_DATA_DIR="$data" GLOSKI_PORT="$port" \
-GLOSKI_MASTER_AGENT_GRPC_HOST=127.0.0.1 GLOSKI_MASTER_AGENT_GRPC_PORT="$agent_port" \
+GLOSKI_MASTER_AGENT_GRPC_PORT="$agent_port" \
 GLOSKI_MASTER_WEB_DIR="$root/web/dist" \
   "$root/bin/gloski" >"$data/master.log" 2>&1 &
 master=$!

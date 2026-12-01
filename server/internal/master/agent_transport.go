@@ -224,20 +224,16 @@ func (t *Tower) serveGRPC(listener net.Listener, label string) {
 
 // agentGRPCURL returns the address remote agents should dial. The rule is
 // fixed and never depends on which addresses bound or on whether a tailnet API
-// call happened to succeed at startup: an explicit URL, then Tailscale when the
-// interface exists, then the configured fallback host. A wrong address in a
-// remote agent's config leaves that device unable to connect with no plain
-// reason, so we refuse to guess.
+// call happened to succeed at startup: an explicit URL, or Tailscale when the
+// interface exists. A wrong address in a remote agent's config leaves that
+// device unable to connect with no plain reason, so we refuse to guess.
 func (t *Tower) agentGRPCURL() (string, error) {
 	if override := strings.TrimSpace(t.cfg.Master.AgentGRPCURL); override != "" {
 		return strings.TrimRight(override, "/"), nil
 	}
 	host := t.tailnetAdvertiseHost()
-	if host == "" {
-		host = strings.TrimSpace(t.cfg.Master.AgentGRPCHost)
-	}
 	if !usableRemoteHost(host) {
-		return "", errors.New("no master address for remote agents: set agent_grpc_url or agent_grpc_host, or start Tailscale")
+		return "", errors.New("no master address for remote agents: start Tailscale or set agent_grpc_url")
 	}
 	port := t.cfg.Master.AgentGRPCPort
 	if port <= 0 {
@@ -288,7 +284,7 @@ func (t *Tower) tailnetAdvertiseHost() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if self, err := t.tailnetClient.Self(ctx); err == nil {
-		if name := tailnet.CleanDNSName(self.DNSName); name != "" {
+		if name := tailnet.CleanDNSName(self.DNSName); usableRemoteHost(name) {
 			return name
 		}
 	}

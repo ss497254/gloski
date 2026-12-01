@@ -45,8 +45,10 @@ against a real master and agent.
 
 ## Traps
 
-- Without `GLOSKI_MASTER_AGENT_GRPC_HOST=127.0.0.1` the agent port opens on
-  Tailscale addresses only. `live.sh` sets it; a hand-started master must too.
+- The agent port binds every local unicast address. If Tailscale is absent and
+  you deploy over SSH to `sshd`, set `GLOSKI_MASTER_AGENT_GRPC_URL` (for
+  example `http://127.0.0.1:19090`) so the deploy knows what URL to give the
+  agent.
 - Never `pkill -f <pattern>`: it can match and kill the shell running it. Use
   the PID files, or `pkill -x` / `pgrep -x`.
 - A terminal test that waits for a marker must compute it (`MARK-$((1+1))-END`),

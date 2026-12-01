@@ -52,7 +52,6 @@ func (c *Config) loadMasterEnv() {
 	envInt("GLOSKI_MASTER_DEPLOY_TIMEOUT", &c.Master.DeployTimeout)
 	envBool("GLOSKI_MASTER_LOCAL_AGENT", &c.Master.LocalAgent)
 	envString("GLOSKI_MASTER_LOCAL_AGENT_NAME", &c.Master.LocalAgentName)
-	envString("GLOSKI_MASTER_AGENT_GRPC_HOST", &c.Master.AgentGRPCHost)
 	envInt("GLOSKI_MASTER_AGENT_GRPC_PORT", &c.Master.AgentGRPCPort)
 	envString("GLOSKI_MASTER_AGENT_GRPC_URL", &c.Master.AgentGRPCURL)
 }

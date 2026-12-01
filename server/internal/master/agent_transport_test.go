@@ -71,8 +71,7 @@ func TestAgentGRPCURLRule(t *testing.T) {
 		defer srv.Close()
 		tw := &Tower{
 			cfg: &config.Config{Master: config.MasterConfig{
-				AgentGRPCURL:  "http://gloski.example:9999/",
-				AgentGRPCHost: "10.0.0.4",
+				AgentGRPCURL: "http://gloski.example:9999/",
 			}},
 			tailnetClient: tailnet.New(srv.URL),
 		}
@@ -89,7 +88,7 @@ func TestAgentGRPCURLRule(t *testing.T) {
 		srv := httptest.NewServer(tailnetStatusHandler("myvm.ts.net."))
 		defer srv.Close()
 		tw := &Tower{
-			cfg:           &config.Config{Master: config.MasterConfig{AgentGRPCHost: "10.0.0.4"}},
+			cfg:           &config.Config{},
 			tailnetClient: tailnet.New(srv.URL),
 		}
 		got, err := tw.agentGRPCURL()
@@ -112,12 +111,12 @@ func TestAgentGRPCURLRule(t *testing.T) {
 		}
 	})
 
-	t.Run("no tailscale interface uses configured fallback", func(t *testing.T) {
+	t.Run("no tailscale interface uses explicit URL", func(t *testing.T) {
 		stubInterfaces(t, []string{"eth0"}, map[string][]net.Addr{
 			"eth0": {ipAddr("10.0.0.4")},
 		})
 		tw := &Tower{
-			cfg:           &config.Config{Master: config.MasterConfig{AgentGRPCHost: "10.0.0.4"}},
+			cfg:           &config.Config{Master: config.MasterConfig{AgentGRPCURL: "http://10.0.0.4:9090"}},
 			tailnetClient: tailnet.New("/no/such/tailscaled.sock"),
 		}
 		got, err := tw.agentGRPCURL()
@@ -136,12 +135,12 @@ func TestAgentGRPCURLRule(t *testing.T) {
 		}
 	})
 
-	t.Run("loopback fallback is refused", func(t *testing.T) {
-		stubInterfaces(t, []string{"lo"}, map[string][]net.Addr{
-			"lo": {ipAddr("127.0.0.1")},
+	t.Run("loopback tailnet host is refused", func(t *testing.T) {
+		stubInterfaces(t, []string{"tailscale0"}, map[string][]net.Addr{
+			"tailscale0": {ipAddr("127.0.0.1")},
 		})
 		tw := &Tower{
-			cfg:           &config.Config{Master: config.MasterConfig{AgentGRPCHost: "127.0.0.1"}},
+			cfg:           &config.Config{},
 			tailnetClient: tailnet.New("/no/such/tailscaled.sock"),
 		}
 		if got, err := tw.agentGRPCURL(); err == nil {
@@ -149,34 +148,50 @@ func TestAgentGRPCURLRule(t *testing.T) {
 		}
 	})
 
-	t.Run("localhost fallback is refused", func(t *testing.T) {
-		stubInterfaces(t, []string{"eth0"}, map[string][]net.Addr{
-			"eth0": {ipAddr("10.0.0.4")},
+	t.Run("localhost tailnet DNS name falls back to interface IPv4", func(t *testing.T) {
+		stubInterfaces(t, []string{"tailscale0"}, map[string][]net.Addr{
+			"tailscale0": {ipAddr("100.100.35.12")},
 		})
+		srv := httptest.NewServer(tailnetStatusHandler("localhost."))
+		defer srv.Close()
 		tw := &Tower{
-			cfg:           &config.Config{Master: config.MasterConfig{AgentGRPCHost: "LOCALHOST"}},
-			tailnetClient: tailnet.New("/no/such/tailscaled.sock"),
+			cfg:           &config.Config{},
+			tailnetClient: tailnet.New(srv.URL),
 		}
-		if got, err := tw.agentGRPCURL(); err == nil {
-			t.Fatalf("expected refusal, got %q", got)
+		got, err := tw.agentGRPCURL()
+		if err != nil || got != "http://100.100.35.12:9090" {
+			t.Fatalf("url = %q, err = %v", got, err)
 		}
 	})
 
 	t.Run("custom port is used", func(t *testing.T) {
-		stubInterfaces(t, []string{"eth0"}, map[string][]net.Addr{
-			"eth0": {ipAddr("10.0.0.4")},
+		stubInterfaces(t, []string{"tailscale0"}, map[string][]net.Addr{
+			"tailscale0": {ipAddr("100.100.35.12")},
 		})
+		srv := httptest.NewServer(tailnetStatusHandler("myvm.ts.net."))
+		defer srv.Close()
 		tw := &Tower{
-			cfg: &config.Config{Master: config.MasterConfig{
-				AgentGRPCHost: "10.0.0.4", AgentGRPCPort: 19090,
-			}},
-			tailnetClient: tailnet.New("/no/such/tailscaled.sock"),
+			cfg:           &config.Config{Master: config.MasterConfig{AgentGRPCPort: 19090}},
+			tailnetClient: tailnet.New(srv.URL),
 		}
 		got, err := tw.agentGRPCURL()
-		if err != nil || got != "http://10.0.0.4:19090" {
+		if err != nil || got != "http://myvm.ts.net:19090" {
 			t.Fatalf("url = %q, err = %v", got, err)
 		}
 	})
+}
+
+func TestUsableRemoteHost(t *testing.T) {
+	for _, bad := range []string{"", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost", "LOCALHOST", "app.localhost"} {
+		if usableRemoteHost(bad) {
+			t.Errorf("usableRemoteHost(%q) = true, want false", bad)
+		}
+	}
+	for _, good := range []string{"10.0.0.4", "100.100.35.12", "myvm.ts.net"} {
+		if !usableRemoteHost(good) {
+			t.Errorf("usableRemoteHost(%q) = false, want true", good)
+		}
+	}
 }
 
 func tailnetStatusHandler(dnsName string) *testStatusHandler {

@@ -163,7 +163,7 @@ func (d *deployHandlers) diagnoseDevice(ctx context.Context, device *fleet.Devic
 		advice = fmt.Sprintf("Check that %s can reach %s, then press Start agent.", device.Name, masterURL)
 	} else {
 		detail = urlErr.Error() + ". No agent can be installed until the master knows its own address."
-		advice = "Set GLOSKI_MASTER_AGENT_GRPC_HOST to an address devices can reach, or wait for Tailscale."
+		advice = "Set GLOSKI_MASTER_AGENT_GRPC_URL to an address devices can reach, or wait for Tailscale."
 	}
 	if !device.LastSeen.IsZero() {
 		detail += fmt.Sprintf(" The device was last seen %s.", time.Since(device.LastSeen).Round(time.Second))

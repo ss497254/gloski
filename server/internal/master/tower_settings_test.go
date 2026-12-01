@@ -17,7 +17,6 @@ func TestTowerSettingsPersistAndApplyLive(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DataDir = dir
 	cfg.Master.LocalAgent = false
-	cfg.Master.AgentGRPCHost = "127.0.0.1"
 	cfg.Master.AgentGRPCPort = freePort(t)
 
 	tower, err := New(cfg, "test")
