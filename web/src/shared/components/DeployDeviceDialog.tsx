@@ -1,6 +1,7 @@
 import { deployDevice, getDeployment, listTailnetPeers } from '@/shared/tower/client'
 import { useTowerOptional } from '@/shared/tower/TowerContext'
 import type { Deployment, TailnetNode } from '@/shared/tower/types'
+import { connectEvidenceLines, parseConnectEvidence } from '@/shared/lib/connect-evidence'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ui/dialog'
@@ -217,6 +218,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
   }
 
   const busy = status === 'deploying' || loadingPeers
+  const evidence = parseConnectEvidence(deployment?.connect_diag)
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -339,9 +341,22 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
           {deployment?.connect_diag && (
             <details className="rounded-md border border-border/70 bg-muted/30 p-2 text-xs">
               <summary className="cursor-pointer select-none font-medium text-foreground">Agent's own error</summary>
-              <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
-                {deployment.connect_diag}
-              </pre>
+              {evidence ? (
+                <div className="mt-2 space-y-1 text-[11px] text-muted-foreground">
+                  {connectEvidenceLines(evidence).map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                  {evidence.log_tail && (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2">
+                      {evidence.log_tail}
+                    </pre>
+                  )}
+                </div>
+              ) : (
+                <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
+                  {deployment.connect_diag}
+                </pre>
+              )}
             </details>
           )}
 

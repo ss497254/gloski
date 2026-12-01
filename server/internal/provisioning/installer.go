@@ -20,10 +20,11 @@ import (
 	"github.com/ss497254/gloski/internal/agentdist"
 )
 
-const (
-	defaultRemoteDir = agentdist.DefaultDir
-	defaultAgentPort = 18081
-)
+const defaultAgentPort = 18081
+
+// defaultRemoteDir is a variable so tests can point the default at a temporary
+// directory; production code never changes it.
+var defaultRemoteDir = agentdist.DefaultDir
 
 var (
 	safeHost   = regexp.MustCompile(`^[A-Za-z0-9._:%\[\]-]+$`)
@@ -224,8 +225,10 @@ func (i *Installer) readMergedConfig(client *ssh.Client, target Target, supplied
 // ConnectEvidence is the structured information collected when an installed
 // agent never connected. The raw log tail is kept only as detail.
 type ConnectEvidence struct {
-	MasterURL    string `json:"master_url"`
-	AgentAlive   bool   `json:"agent_alive"`
+	MasterURL string `json:"master_url"`
+	// AgentAlive is nil when the process state could not be read; a false
+	// value must mean the pid file exists and the process is gone.
+	AgentAlive   *bool  `json:"agent_alive,omitempty"`
 	DialError    string `json:"dial_error"`
 	LogTail      string `json:"log_tail"`
 	CollectError string `json:"collect_error,omitempty"`
@@ -236,6 +239,11 @@ type ConnectEvidence struct {
 // struct instead of as an error, so the caller can keep a previously collected
 // bundle when the collection itself fails.
 func (i *Installer) CollectConnectEvidence(ctx context.Context, target Target) ConnectEvidence {
+	// Normalize first: a Target built by the lifecycle has no RemoteBase yet,
+	// and reading "" would look for the agent's files at the filesystem root.
+	if err := target.Validate(); err != nil {
+		return ConnectEvidence{CollectError: err.Error()}
+	}
 	client, err := i.connect(ctx, target)
 	if err != nil {
 		return ConnectEvidence{CollectError: err.Error()}
@@ -257,8 +265,12 @@ func (i *Installer) CollectConnectEvidence(ctx context.Context, target Target) C
 	}
 
 	pidCommand := fmt.Sprintf("if [ -f %s/agent.pid ]; then pid=$(cat %s/agent.pid 2>/dev/null); if [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null; then echo alive; else echo dead; fi; else echo nopid; fi", target.RemoteBase, target.RemoteBase)
-	pidOutput, _ := i.runCommandOn(client, pidCommand, nil)
-	agentAlive := strings.TrimSpace(pidOutput) == "alive"
+	pidOutput, pidErr := i.runCommandOn(client, pidCommand, nil)
+	var agentAlive *bool
+	if pidErr == nil && strings.TrimSpace(pidOutput) != "" {
+		alive := strings.TrimSpace(pidOutput) == "alive"
+		agentAlive = &alive
+	}
 
 	logPath := path.Join(target.RemoteBase, "agent.log")
 	logOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then tail -n 20 %s; fi", quote(logPath), quote(logPath)), nil)
@@ -274,15 +286,23 @@ func (i *Installer) CollectConnectEvidence(ctx context.Context, target Target) C
 		}
 	}
 
+	// Keep the tail bounded before marshalling: cutting the JSON afterwards
+	// would make the dashboard drop the whole bundle.
 	if len(logTail) > 3000 {
 		logTail = logTail[len(logTail)-3000:]
 	}
-	return ConnectEvidence{
+	evidence := ConnectEvidence{
 		MasterURL:  masterURL,
 		AgentAlive: agentAlive,
 		DialError:  dialError,
 		LogTail:    logTail,
 	}
+	if masterURL == "" && logTail == "" {
+		// The install just wrote both files. Missing both means the base
+		// directory is wrong or unreadable, not that the agent said nothing.
+		evidence.CollectError = fmt.Sprintf("could not read agent.json or agent.log in %s", target.RemoteBase)
+	}
+	return evidence
 }
 
 // Stop stops the remote agent but leaves it installed. The boolean reports

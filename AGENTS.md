@@ -105,7 +105,7 @@ in `docs/wip/goals.md`.
   (`httpapi.SameOrigin`). Behind a proxy that does not forward `Host` this can
   return 403; set `GLOSKI_ALLOWED_ORIGINS=*` to turn the check off.
 
-## Current state (2026-11-29)
+## Current state (2026-12-01)
 
 `main` has local commits not yet pushed to `origin/main`.
 
@@ -144,8 +144,18 @@ only for the rows returned.
 
 The master-owned agent lifecycle is built (`7b936a3`), and the protocol changes
 from `7f86d0a` and `ab0abad` are in. A stale agent is refused as incompatible
-and the master installs its own build over it. The schema has one baseline
-migration (v1) and `ProtocolVersion` is 1.
+and the master installs its own build over it. The schema has a baseline
+migration (v1) plus v2 for `deployments.connect_diag`, and `ProtocolVersion` is 1.
+
+Remote agents now reach the master on every local unicast address: one listener
+per address, with a 15 s loop that binds interfaces appearing later (Tailscale
+is the common case). The advertised URL follows one rule: `agent_grpc_url`, else
+Tailscale DNS when `tailscale0` exists (interface IP if the tailnet API is
+unavailable), else `agent_grpc_host`, else the deploy is refused. Never
+loopback. A deploy that installs but never connects stores a JSON bundle in
+`deployments.connect_diag` (`master_url`, `agent_alive`, `dial_error`,
+`log_tail`, or `collect_error`) and shows it on `/health` and in the deploy
+dialog. A failed collection keeps the previous good bundle.
 
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
 committed:

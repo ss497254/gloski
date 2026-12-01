@@ -65,6 +65,8 @@ type Tower struct {
 	listenersMu       sync.Mutex
 	listeners         []net.Listener
 	agentBoundAddrs   []string
+	warnMu            sync.Mutex
+	warnedOn          map[string]bool
 	localAgentProcess *localAgent
 	lifecycle         *lifecycle
 

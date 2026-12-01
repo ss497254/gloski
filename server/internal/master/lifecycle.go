@@ -114,7 +114,7 @@ func (l *lifecycle) tick(now time.Time) {
 			_ = t.fleetSvc.SetDeploymentRunning(deployment.ID, deployment.RemotePID)
 		}
 		if act {
-			attrs := []any{"deployment", deployment.ID, "host", deployment.Host, "reason", reason}
+			attrs := []any{"deployment", deployment.ID, "name", deployment.Name, "host", deployment.Host, "reason", reason}
 			if deployment.DeviceID != "" {
 				attrs = append(attrs, logger.KeyDevice, deployment.DeviceID)
 			}
@@ -222,21 +222,13 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 	if err == nil && message != "" && targetErr == nil {
 		evidence := t.installer.CollectConnectEvidence(ctx, target)
 		if diag, mErr := json.Marshal(evidence); mErr == nil {
-			diagStr := string(diag)
-			if len(diagStr) > 4096 {
-				diagStr = diagStr[:4096]
+			previous := ""
+			if existing, gErr := t.fleetSvc.GetDeployment(deployment.ID); gErr == nil && existing != nil {
+				previous = existing.ConnectDiag
 			}
-			if evidence.CollectError != "" {
-				if existing, gErr := t.fleetSvc.GetDeployment(deployment.ID); gErr == nil && existing.ConnectDiag != "" {
-					var previous map[string]any
-					if json.Unmarshal([]byte(existing.ConnectDiag), &previous) == nil {
-						if _, failed := previous["collect_error"]; !failed {
-							diagStr = existing.ConnectDiag
-						}
-					}
-				}
+			if sErr := t.fleetSvc.SetDeploymentConnectDiag(deployment.ID, keepConnectDiag(previous, string(diag))); sErr != nil {
+				logger.Warn("lifecycle: cannot record connect evidence for %s: %v", deployment.Name, sErr)
 			}
-			_ = t.fleetSvc.SetDeploymentConnectDiag(deployment.ID, diagStr)
 		}
 	}
 	// A Stop clicked while the install was running wins. Do not overwrite it
@@ -258,20 +250,8 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 
 	now := time.Now()
 	if message != "" {
-		level := slog.LevelWarn
-		l.mu.Lock()
-		state := l.states[deployment.ID]
-		if state == nil {
-			state = &deviceState{}
-			l.states[deployment.ID] = state
-		}
-		if state.lastReason == message {
-			level = slog.LevelDebug
-		} else {
-			state.lastReason = message
-		}
-		l.mu.Unlock()
-		attrs := []any{"deployment", deployment.ID, "host", deployment.Host, "error", message}
+		level := l.messageLevel(deployment.ID, message)
+		attrs := []any{"deployment", deployment.ID, "name", deployment.Name, "host", deployment.Host, "error", message}
 		if deployment.DeviceID != "" {
 			attrs = append(attrs, logger.KeyDevice, deployment.DeviceID)
 		}
@@ -319,6 +299,41 @@ func (l *lifecycle) waitForConnect(deploymentID string) (string, bool) {
 			return "", false
 		}
 	}
+}
+
+// messageLevel downgrades a repeated identical failure to debug so a device
+// that keeps failing the same way does not flood the default log.
+func (l *lifecycle) messageLevel(deploymentID, message string) slog.Level {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	state := l.states[deploymentID]
+	if state == nil {
+		state = &deviceState{}
+		l.states[deploymentID] = state
+	}
+	if state.lastReason == message {
+		return slog.LevelDebug
+	}
+	state.lastReason = message
+	return slog.LevelWarn
+}
+
+// keepConnectDiag picks the bundle to store. A freshly collected bundle wins
+// unless it only reports that the collection itself failed, in which case an
+// older good bundle is kept instead.
+func keepConnectDiag(previous, collected string) string {
+	if collected == "" {
+		return previous
+	}
+	var fresh provisioning.ConnectEvidence
+	if err := json.Unmarshal([]byte(collected), &fresh); err != nil || fresh.CollectError == "" {
+		return collected
+	}
+	var old provisioning.ConnectEvidence
+	if err := json.Unmarshal([]byte(previous), &old); err == nil && old.CollectError == "" && (old.MasterURL != "" || old.LogTail != "") {
+		return previous
+	}
+	return collected
 }
 
 func (l *lifecycle) connectedDevice(deploymentID string) (string, bool) {

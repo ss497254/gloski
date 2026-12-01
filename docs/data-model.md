@@ -73,6 +73,7 @@ One row per SSH installation. Tokens are never stored here.
 | `remote_pid` | PID reported by the install script |
 | `device_id` | Set when the device enrolls |
 | `error` | Last failure, in plain words |
+| `connect_diag` | JSON bundle collected from the device when an install succeeded but the agent never connected (configured master URL, process state, dial error, log tail). Empty when there is nothing to show. |
 | `created_at`, `updated_at` | Timestamps |
 
 Statuses: `pending` (record created), `running` (install succeeded),

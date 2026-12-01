@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,31 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+func TestRequestLogLevel(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		status int
+		want   slog.Level
+	}{
+		{"read", http.MethodGet, "/api/devices", http.StatusOK, slog.LevelDebug},
+		{"write", http.MethodPost, "/api/devices", http.StatusOK, slog.LevelInfo},
+		{"bad request", http.MethodGet, "/api/devices", http.StatusBadRequest, slog.LevelWarn},
+		{"server error", http.MethodGet, "/api/devices", http.StatusInternalServerError, slog.LevelError},
+		{"openai probe", http.MethodPost, "/api/v1/chat/completions", http.StatusNotFound, slog.LevelDebug},
+		{"other 404", http.MethodGet, "/api/nope", http.StatusNotFound, slog.LevelWarn},
+		{"page", http.MethodGet, "/", http.StatusOK, slog.LevelDebug},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := requestLogLevel(test.method, test.path, test.status); got != test.want {
+				t.Fatalf("requestLogLevel(%q, %q, %d) = %v, want %v", test.method, test.path, test.status, got, test.want)
+			}
+		})
+	}
+}
 
 func TestLoggedJSONRedactsSecrets(t *testing.T) {
 	body := []byte(`{"name":"ct","join_token":"abc","nested":{"password":"xyz","safe":"yes"},"ssh_key":"ssh-rsa AAA","items":[{"api_key":"nope"}]}`)

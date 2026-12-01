@@ -93,51 +93,57 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
                 className="group flex items-start gap-3 px-4 py-3 text-sm transition-colors hover:bg-muted/50"
               >
                 <StatusMark tone={tone} className="mt-0.5" />
-                <Link
-                  to={target}
-                  title={`${issue.title}: ${issue.detail}${issue.advice ? ` — ${issue.advice}` : ''}`}
-                  className="min-w-0 flex-1"
-                >
-                  <p className="font-medium text-foreground">{issue.title}</p>
-                  <p className="truncate text-xs text-muted-foreground">{issue.detail}</p>
-                  {issue.advice && <p className="mt-1 text-xs text-foreground/80">→ {issue.advice}</p>}
-                </Link>
-                {issue.evidence && (
-                  <details className="min-w-0 flex-1 basis-full text-xs text-muted-foreground">
-                    <summary className="cursor-pointer select-none text-foreground/80">Agent's own error</summary>
-                    <div className="mt-1 space-y-1">
-                      {issue.evidence.master_url && (
-                        <p>Agent configured master URL: {issue.evidence.master_url}</p>
-                      )}
-                      {issue.evidence.agent_alive !== undefined && (
-                        <p>Agent process alive: {String(issue.evidence.agent_alive)}</p>
-                      )}
-                      {issue.evidence.dial_error && <p>{issue.evidence.dial_error}</p>}
-                      {issue.evidence.collect_error && <p>{issue.evidence.collect_error}</p>}
-                      {issue.evidence.log_tail && (
-                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 text-[11px]">
-                          {issue.evidence.log_tail}
-                        </pre>
-                      )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+                    <Link
+                      to={target}
+                      title={`${issue.title}: ${issue.detail}${issue.advice ? ` — ${issue.advice}` : ''}`}
+                      className="min-w-0 flex-1 basis-48"
+                    >
+                      <p className="font-medium text-foreground">{issue.title}</p>
+                      <p className="truncate text-xs text-muted-foreground">{issue.detail}</p>
+                      {issue.advice && <p className="mt-1 text-xs text-foreground/80">→ {issue.advice}</p>}
+                    </Link>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        title="Copy this item"
+                        aria-label={`Copy ${issue.title}`}
+                        onClick={() => void copyIssue(issue)}
+                        className="rounded p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:p-1"
+                      >
+                        <Copy className="size-3.5" />
+                      </button>
+                      <Link
+                        to={target}
+                        className="flex items-center gap-1 text-xs text-muted-foreground transition-colors group-hover:text-primary"
+                      >
+                        {issue.action?.includes('/jobs') ? 'View task' : 'Open'}
+                        <ArrowUpRight className="size-3.5" />
+                      </Link>
                     </div>
-                  </details>
-                )}
-                <button
-                  type="button"
-                  title="Copy this item"
-                  aria-label={`Copy ${issue.title}`}
-                  onClick={() => void copyIssue(issue)}
-                  className="shrink-0 rounded p-2 text-muted-foreground hover:bg-muted hover:text-foreground sm:p-1"
-                >
-                  <Copy className="size-3.5" />
-                </button>
-                <Link
-                  to={target}
-                  className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground transition-colors group-hover:text-primary"
-                >
-                  {issue.action?.includes('/jobs') ? 'View task' : 'Open'}
-                  <ArrowUpRight className="size-3.5" />
-                </Link>
+                  </div>
+                  {issue.evidence && (
+                    <details className="mt-1 text-xs text-muted-foreground">
+                      <summary className="cursor-pointer select-none text-foreground/80">Agent's own error</summary>
+                      <div className="mt-1 space-y-1">
+                        {issue.evidence.master_url && (
+                          <p>Agent configured master URL: {issue.evidence.master_url}</p>
+                        )}
+                        {issue.evidence.agent_alive !== undefined && (
+                          <p>Agent process alive: {String(issue.evidence.agent_alive)}</p>
+                        )}
+                        {issue.evidence.dial_error && <p>{issue.evidence.dial_error}</p>}
+                        {issue.evidence.collect_error && <p>{issue.evidence.collect_error}</p>}
+                        {issue.evidence.log_tail && (
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-2 text-[11px]">
+                            {issue.evidence.log_tail}
+                          </pre>
+                        )}
+                      </div>
+                    </details>
+                  )}
+                </div>
               </div>
             )
           })

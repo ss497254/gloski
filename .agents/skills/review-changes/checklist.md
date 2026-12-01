@@ -78,6 +78,13 @@ Machine and test traps worth checking (Medium unless they break the build):
   separate worktree; `pre-commit` already checks only the committed paths.
 - `make` may be unavailable here; use the direct Go, protoc and bun commands
   in `AGENTS.md` when verifying.
+- A `provisioning.Target` handed to SSH code is validated first: `Validate()`
+  fills `RemoteBase` and checks host/user/URL. `path.Join("", "agent.json")`
+  silently reads `/agent.json`, so tests for a Target reader include an empty
+  `RemoteBase`.
+- Stored JSON evidence omits a value nobody observed (use a pointer, not a
+  false/zero default). Wording such as "expand the issue" must name a control
+  that exists on the page that shows it.
 - shadcn primitives must come from `scripts/add-shadcn.sh`, not a raw
   `bunx shadcn@latest add`. The CLI imports `cn` from an npm package, re-adds
   the `cn` dependency on every call, and overwrites `button.tsx`/`input.tsx`,

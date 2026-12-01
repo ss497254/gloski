@@ -108,18 +108,7 @@ func Logging(next http.Handler) http.Handler {
 		next.ServeHTTP(wrapped, r.WithContext(ctx))
 		elapsed := time.Since(start)
 
-		level := slog.LevelDebug
-		switch {
-		case !strings.HasPrefix(path, "/api/"):
-			// Page and static file requests (a missing favicon, an old
-			// bookmark) are not actions; keep them out of the default log.
-		case wrapped.code() >= http.StatusInternalServerError:
-			level = slog.LevelError
-		case wrapped.code() >= http.StatusBadRequest:
-			level = slog.LevelWarn
-		case r.Method != http.MethodGet:
-			level = slog.LevelInfo
-		}
+		level := requestLogLevel(r.Method, path, wrapped.code())
 		attrs := []slog.Attr{
 			slog.String("method", r.Method),
 			slog.String("path", path),
@@ -137,6 +126,25 @@ func Logging(next http.Handler) http.Handler {
 		}
 		slog.LogAttrs(ctx, level, "api", attrs...)
 	})
+}
+
+// requestLogLevel picks the level for one API call. Page and static file
+// requests are not actions and stay at debug. An unrecognised /api/v1 path is
+// a probe by an external OpenAI-compatible client, not a Gloski failure.
+func requestLogLevel(method, path string, status int) slog.Level {
+	switch {
+	case !strings.HasPrefix(path, "/api/"):
+		return slog.LevelDebug
+	case status >= http.StatusInternalServerError:
+		return slog.LevelError
+	case strings.HasPrefix(path, "/api/v1/") && status == http.StatusNotFound:
+		return slog.LevelDebug
+	case status >= http.StatusBadRequest:
+		return slog.LevelWarn
+	case method != http.MethodGet:
+		return slog.LevelInfo
+	}
+	return slog.LevelDebug
 }
 
 // devicePathID returns the device ID in /api/devices/{id}/..., or "". The

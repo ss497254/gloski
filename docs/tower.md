@@ -20,8 +20,9 @@ dashboard action goes to the master, which forwards it to the right agent.
 
 - **Master ↔ agent:** gRPC only, one bidirectional stream.
   - Local agent: gRPC over `<data_dir>/agent.sock`.
-  - Remote agents: gRPC h2c on the agent port, bound to this machine's Tailscale
-    addresses only until Tailscale is available; the master keeps retrying.
+  - Remote agents: gRPC h2c on the agent port, bound to every local unicast
+    address (LAN, bridge and Tailscale alike). The master keeps looking for
+    interfaces that appear later and binds them too.
   - The agent sends registration, heartbeats/stats, job startup/output/result,
     file/process results, native check results, host-tool results, terminal
     lists and its own log lines; the master sends jobs, file requests, terminal

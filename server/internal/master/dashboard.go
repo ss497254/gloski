@@ -60,6 +60,47 @@ func sortIssues(issues []dashboardIssue) {
 	})
 }
 
+// deploymentIssue turns one failed deployment into a dashboard issue. When the
+// master collected a connect bundle, its most useful line replaces the plain
+// install error so the dashboard shows why the agent did not connect.
+func deploymentIssue(deployment fleet.Deployment) dashboardIssue {
+	action := "/devices"
+	if deployment.DeviceID != "" {
+		action = "/devices/" + deployment.DeviceID
+	}
+	advice := "Open Diagnose for the exact SSH or install failure, then press Start or Trust new key."
+	if deployment.DeviceID == "" {
+		advice = "The detail shows the agent's configured URL and error; Diagnostics has the full log. Redeploy from the dashboard."
+	}
+	issue := dashboardIssue{
+		ID:       "deploy-" + deployment.ID,
+		Severity: "error",
+		Title:    "Deployment failed",
+		Detail:   fmt.Sprintf("%s: %s", deployment.Name, firstLine(deployment.Error, maxIssueDetail)),
+		Advice:   advice,
+		Action:   action,
+		DeviceID: deployment.DeviceID,
+		since:    deployment.UpdatedAt,
+	}
+	if deployment.ConnectDiag == "" {
+		return issue
+	}
+	var evidence provisioning.ConnectEvidence
+	if err := json.Unmarshal([]byte(deployment.ConnectDiag), &evidence); err != nil {
+		return issue
+	}
+	issue.Evidence = &evidence
+	switch {
+	case evidence.MasterURL != "" && evidence.MasterURL != deployment.MasterURL:
+		issue.Detail = fmt.Sprintf("%s: configured master URL %s, agent dials %s", deployment.Name, deployment.MasterURL, evidence.MasterURL)
+	case evidence.DialError != "":
+		issue.Detail = fmt.Sprintf("%s: %s", deployment.Name, firstLine(evidence.DialError, maxIssueDetail))
+	case evidence.CollectError != "":
+		issue.Detail = fmt.Sprintf("%s: %s", deployment.Name, firstLine(evidence.CollectError, maxIssueDetail))
+	}
+	return issue
+}
+
 func (d *dashboardHandlers) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	d.touchStats()
 	list, err := d.fleetSvc.List()
@@ -147,38 +188,7 @@ func (d *dashboardHandlers) handleDashboard(w http.ResponseWriter, r *http.Reque
 	} else {
 		for _, deployment := range deployments {
 			if deployment.Status == fleet.DeployFailed {
-				action := "/devices"
-				if deployment.DeviceID != "" {
-					action = "/devices/" + deployment.DeviceID
-				}
-				advice := "Open Diagnose for the exact SSH or install failure, then press Start or Trust new key."
-				if deployment.DeviceID == "" {
-					advice = "Expand the issue to see the agent's own error, then redeploy from the dashboard."
-				}
-				issue := dashboardIssue{
-					ID:       "deploy-" + deployment.ID,
-					Severity: "error",
-					Title:    "Deployment failed",
-					Detail:   fmt.Sprintf("%s: %s", deployment.Name, firstLine(deployment.Error, maxIssueDetail)),
-					Advice:   advice,
-					Action:   action,
-					DeviceID: deployment.DeviceID,
-					since:    deployment.UpdatedAt,
-				}
-				if deployment.ConnectDiag != "" {
-					var evidence provisioning.ConnectEvidence
-					if err := json.Unmarshal([]byte(deployment.ConnectDiag), &evidence); err == nil {
-						issue.Evidence = &evidence
-						if evidence.MasterURL != "" && evidence.MasterURL != deployment.MasterURL {
-							issue.Detail = fmt.Sprintf("%s: configured master URL %s, agent dials %s", deployment.Name, deployment.MasterURL, evidence.MasterURL)
-						} else if evidence.DialError != "" {
-							issue.Detail = fmt.Sprintf("%s: %s", deployment.Name, firstLine(evidence.DialError, maxIssueDetail))
-						} else if evidence.CollectError != "" {
-							issue.Detail = fmt.Sprintf("%s: %s", deployment.Name, firstLine(evidence.CollectError, maxIssueDetail))
-						}
-					}
-				}
-				issues = append(issues, issue)
+				issues = append(issues, deploymentIssue(deployment))
 			}
 		}
 	}

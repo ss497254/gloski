@@ -158,6 +158,48 @@ func TestInstallOverSSH(t *testing.T) {
 	}
 }
 
+func TestCollectConnectEvidenceDefaultsRemoteBase(t *testing.T) {
+	f := newSSHFixture(t)
+	if result := f.install(t, false); !result.Started {
+		t.Fatalf("first install = %+v, want a started agent", result)
+	}
+	previous := defaultRemoteDir
+	defaultRemoteDir = f.dir
+	t.Cleanup(func() { defaultRemoteDir = previous })
+
+	target := f.target
+	target.RemoteBase = ""
+	evidence := f.installer.CollectConnectEvidence(context.Background(), target)
+	if evidence.CollectError != "" {
+		t.Fatalf("CollectConnectEvidence() error = %q", evidence.CollectError)
+	}
+	if evidence.MasterURL != f.target.MasterURL {
+		t.Fatalf("master URL = %q, want %q", evidence.MasterURL, f.target.MasterURL)
+	}
+	if evidence.AgentAlive == nil || !*evidence.AgentAlive {
+		t.Fatalf("agent_alive = %v, want true", evidence.AgentAlive)
+	}
+}
+
+func TestCollectConnectEvidenceReportsUnreadableBase(t *testing.T) {
+	f := newSSHFixture(t)
+	// An empty default directory: connect succeeds but neither the settings
+	// nor the log can be read, so the bundle must say the read failed.
+	previous := defaultRemoteDir
+	defaultRemoteDir = t.TempDir()
+	t.Cleanup(func() { defaultRemoteDir = previous })
+
+	target := f.target
+	target.RemoteBase = ""
+	evidence := f.installer.CollectConnectEvidence(context.Background(), target)
+	if evidence.CollectError == "" {
+		t.Fatalf("CollectConnectEvidence() = %+v, want collect_error", evidence)
+	}
+	if evidence.MasterURL != "" {
+		t.Fatalf("master URL = %q, want empty", evidence.MasterURL)
+	}
+}
+
 func TestReinstallPreservesUnmanagedConfigFields(t *testing.T) {
 	f := newSSHFixture(t)
 	if result := f.install(t, false); !result.Started {

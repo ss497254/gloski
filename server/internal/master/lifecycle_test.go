@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -63,6 +64,38 @@ func TestLifecycleRetriesFirstInstallThatNeverEnrolled(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("a first install with no device ID was never retried")
+}
+
+func TestKeepConnectDiag(t *testing.T) {
+	good := `{"master_url":"http://10.0.0.1:9090","agent_alive":true,"dial_error":"connection refused","log_tail":"boom"}`
+	fresh := `{"master_url":"","dial_error":"","log_tail":"","collect_error":"ssh: connect: connection refused"}`
+
+	if got := keepConnectDiag(good, fresh); got != good {
+		t.Fatalf("keepConnectDiag() = %q, want the previous good bundle", got)
+	}
+	if got := keepConnectDiag("", fresh); got != fresh {
+		t.Fatalf("keepConnectDiag() = %q, want the fresh failure", got)
+	}
+	newGood := `{"master_url":"http://10.0.0.2:9090","agent_alive":true}`
+	if got := keepConnectDiag(good, newGood); got != newGood {
+		t.Fatalf("keepConnectDiag() = %q, want the newer good bundle", got)
+	}
+	if got := keepConnectDiag("not json", fresh); got != fresh {
+		t.Fatalf("keepConnectDiag() = %q, want the fresh failure", got)
+	}
+}
+
+func TestMessageLevelWarnsOncePerReason(t *testing.T) {
+	l := &lifecycle{states: map[string]*deviceState{}}
+	if got := l.messageLevel("d1", "agent did not connect"); got != slog.LevelWarn {
+		t.Fatalf("first level = %v, want warn", got)
+	}
+	if got := l.messageLevel("d1", "agent did not connect"); got != slog.LevelDebug {
+		t.Fatalf("repeated level = %v, want debug", got)
+	}
+	if got := l.messageLevel("d1", "a different failure"); got != slog.LevelWarn {
+		t.Fatalf("new reason level = %v, want warn", got)
+	}
 }
 
 func TestLifecycleDecide(t *testing.T) {

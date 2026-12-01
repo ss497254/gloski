@@ -82,17 +82,36 @@ func (t *Tower) startAgentTransport(cfg *config.Config) {
 	})
 }
 
+// warnOnce logs a recurring background problem once per process. The bind
+// loop runs every 15 seconds, so repeating the same failure would bury the log.
+func (t *Tower) warnOnce(key, format string, args ...any) {
+	t.warnMu.Lock()
+	if t.warnedOn == nil {
+		t.warnedOn = make(map[string]bool)
+	}
+	if t.warnedOn[key] {
+		t.warnMu.Unlock()
+		return
+	}
+	t.warnedOn[key] = true
+	t.warnMu.Unlock()
+	logger.Warn(format, args...)
+}
+
 // bindAgentAddresses binds any local address that does not have a listener
 // yet and returns the newly bound ones. Rebinding is safe and idempotent.
 func (t *Tower) bindAgentAddresses(port int) []string {
 	addrs, err := localAgentAddresses()
 	if err != nil {
-		logger.Warn("Could not list local addresses for the agent port: %v", err)
+		t.warnOnce("agent-bind-list:"+err.Error(), "Could not list local addresses for the agent port: %v", err)
 		return nil
 	}
 	t.listenersMu.Lock()
 	already := append([]string(nil), t.agentBoundAddrs...)
 	t.listenersMu.Unlock()
+	// agentBoundAddrs is deliberately not pruned when an address disappears:
+	// its listener stays bound and resumes when the address returns, so a
+	// rebind attempt would only fail as a duplicate.
 	fresh := agentAddressesToBind(addrs, already)
 	bound := make([]string, 0, len(fresh))
 	for _, addr := range fresh {
@@ -173,7 +192,7 @@ func (t *Tower) listenAgentTCP(host string, port int) bool {
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		logger.Warn("Remote agent gRPC unavailable on %s: %v", address, err)
+		t.warnOnce("agent-bind:"+address, "Remote agent gRPC unavailable on %s: %v", address, err)
 		return false
 	}
 	grpcSide, httpSide := splitListener(listener)
