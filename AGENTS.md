@@ -193,8 +193,8 @@ alone for the mechanical part). Its checklist,
 `.agents/skills/review-changes/checklist.md`, holds the recurring rules above;
 fix High findings before committing. When a mistake recurs, add it to that
 checklist instead of relying on memory. A `pre-commit` hook in `scripts/hooks/`
-enforces this: it runs the mechanical checks and then the read-only `reviewer`
-agent of whichever harness is installed (OpenCode first, then Claude Code;
+enforces this: it runs the mechanical checks and then a review with whichever
+harness is installed (OpenCode first, then Claude Code;
 `GLOSKI_REVIEWER=opencode|claude|none` picks one), and blocks on a failed check
 or `VERDICT: BLOCK`. Enable it per clone with `scripts/install-git-hooks.sh`.
 
@@ -208,7 +208,9 @@ agent instructions: harness-specific files (`CLAUDE.md`, `.claude/`,
 `.agents/skills/` natively; another harness can point at the same folders. A
 local read-only reviewer agent can be a thin pointer to the `review-changes`
 skill, but the pre-commit hook does not require one. See `.agents/README.md`
-for the full map. If your harness does not load skills by itself, open the
+for the full map. Run `scripts/setup-agents.sh` after cloning to create the
+local pointers; it is idempotent and never overwrites your files. If your
+harness does not load skills by itself, open the
 `SKILL.md` and follow it. Keep project facts in this file and `docs/`; a skill
 is only the steps.
 

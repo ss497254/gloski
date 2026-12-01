@@ -2,10 +2,10 @@
 
 Procedures and shortcuts for coding agents working on Gloski. Everything in
 this folder is harness-neutral and committed. Harness-specific wiring is local
-and is deliberately not committed: each developer or harness points at these
-sources in its own way.
-
-| Committed source | What it holds | Local, uncommitted wiring |
+and is deliberately not committed. After cloning, run `scripts/setup-agents.sh`
+once to create the pointers below; it is idempotent and never overwrites
+existing files.
+| Committed source | What it holds | Local wiring (`scripts/setup-agents.sh`) |
 |---|---|---|
 | `AGENTS.md`, `docs/` | Project facts and owner preferences | `CLAUDE.md` can be a one-line `@AGENTS.md` import for Claude Code; OpenCode reads `AGENTS.md` directly |
 | `skills/<id>/SKILL.md` | Step-by-step procedures | OpenCode discovers `.agents/skills/` natively; another harness can symlink it from its own skills directory |
@@ -41,7 +41,8 @@ skips only the agent, not the mechanical checks, and must be disclosed.
 
 ## Check the wiring
 
-OpenCode reloads these files on save; `/reload` forces a full refresh. From a
-server rooted at this repo, `opencode api get /api/skill`, `/api/command` and
-`/api/agent` show what it actually loaded: every skill and the five commands
-should be there. An agent is optional and local to the harness.
+Run `scripts/setup-agents.sh` first, then OpenCode reloads these files on save;
+`/reload` forces a full refresh. From a server rooted at this repo,
+`opencode api get /api/skill`, `/api/command` and `/api/agent` show what it
+actually loaded: every skill and the five commands should be there. An agent is
+optional and local to the harness.

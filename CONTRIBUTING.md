@@ -146,8 +146,8 @@ branches, pull requests or force-pushes. Do not push unless the owner asks.
 1. Make the change on `main`.
 2. Run the backend and frontend checks below.
 3. Commit with a clear message. The `pre-commit` hook runs
-   `scripts/review-checks.sh` and then the read-only `reviewer` agent of the
-   installed harness (OpenCode or Claude Code); it
+   `scripts/review-checks.sh` and then a review with whichever harness is
+   installed (OpenCode or Claude Code); it
    fails the commit on a check failure or a `VERDICT: BLOCK`. Enable it once
    per clone with `scripts/install-git-hooks.sh` (or `make install-hooks`). For
    an emergency, `GLOSKI_SKIP_REVIEW=1 git commit ...` bypasses it; say why
@@ -169,10 +169,12 @@ reviewing, committing, tracing a request, changing the protocol, an endpoint,
 the schema or the UI — are skills in `.agents/skills/`, with slash commands in
 `.agents/commands/`. They are written once, committed as harness-neutral files
 and shared by every harness; see `.agents/README.md`. Harness-specific wiring
-(`CLAUDE.md`, `.claude/`, `.opencode/`) is local and not committed. Each skill
-runs plain scripts from `scripts/`, so the same steps work by hand:
+(`CLAUDE.md`, `.claude/`, `.opencode/`) is local and not committed: run
+`scripts/setup-agents.sh` once after cloning to create it. Each skill runs
+plain scripts from `scripts/`, so the same steps work by hand:
 
 ```bash
+scripts/setup-agents.sh         # wire local harnesses (idempotent)
 scripts/review-checks.sh        # all mechanical checks, read-only
 scripts/live.sh up              # scratch master + local agent on port 18080
 scripts/live.sh agent second    # one more agent
