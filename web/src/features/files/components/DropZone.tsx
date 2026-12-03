@@ -1,6 +1,7 @@
 import { cn } from '@/shared/lib/utils'
 import { Upload } from 'lucide-react'
 import { type DragEvent, type ReactNode, useCallback, useRef, useState } from 'react'
+import { isExternalFileDrag } from '../hooks/useFileDrag'
 
 interface DropZoneProps {
   onDrop: (files: File[]) => void
@@ -15,6 +16,8 @@ export function DropZone({ onDrop, children, disabled = false, className }: Drop
 
   const handleDragEnter = useCallback(
     (e: DragEvent) => {
+      // Items dragged inside the list are moves, not uploads.
+      if (!isExternalFileDrag(e)) return
       e.preventDefault()
       e.stopPropagation()
       if (disabled) return
@@ -29,6 +32,7 @@ export function DropZone({ onDrop, children, disabled = false, className }: Drop
 
   const handleDragLeave = useCallback(
     (e: DragEvent) => {
+      if (!isExternalFileDrag(e)) return
       e.preventDefault()
       e.stopPropagation()
       if (disabled) return
@@ -43,6 +47,7 @@ export function DropZone({ onDrop, children, disabled = false, className }: Drop
 
   const handleDragOver = useCallback(
     (e: DragEvent) => {
+      if (!isExternalFileDrag(e)) return
       e.preventDefault()
       e.stopPropagation()
       if (disabled) return
@@ -53,6 +58,7 @@ export function DropZone({ onDrop, children, disabled = false, className }: Drop
 
   const handleDrop = useCallback(
     (e: DragEvent) => {
+      if (!isExternalFileDrag(e)) return
       e.preventDefault()
       e.stopPropagation()
       if (disabled) return

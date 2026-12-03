@@ -1,15 +1,21 @@
-import type { FileEntry, ListResponse, PinnedFolder } from '@/shared/api'
+import type { CopyConflict, CopyMode, FileEntry, ListResponse, PinnedFolder } from '@/shared/api'
 import { createContext, useContext, type ChangeEvent, type RefObject } from 'react'
 import type { FileTab } from '../hooks/useFilePreview'
+import type { PendingPaste } from '../hooks/useFileOperations'
 
 export interface FilesDirectoryValue {
+  /** The device this page shows. */
+  deviceId: string
   currentPath: string
   queryPath: string
   data: ListResponse | null
   entries: FileEntry[]
   sortedAndFilteredEntries: FileEntry[]
   loading: boolean
+  /** Loading a folder not shown yet (a refresh keeps the old rows). */
+  firstLoad: boolean
   error: string
+  errorCode?: string
   pinnedFolders: PinnedFolder[]
 }
 
@@ -50,6 +56,10 @@ export interface FilesUiValue {
   isDialogOpen: boolean
   /** Temporary terminal opened by the folder context menu, not persisted anywhere. */
   terminal: { cwd: string; sessionId: string } | null
+  /** A paste waiting for the overwrite / skip / keep both choice. */
+  conflictDialog: PendingPaste | null
+  /** A copy or move request is running. */
+  pasting: boolean
 }
 
 export interface FilesActionsValue {
@@ -85,6 +95,16 @@ export interface FilesActionsValue {
   handleSidebarUnpin: (id: string) => void
   openTerminal: (entry: FileEntry) => void
   closeTerminal: () => void
+  copyItems: (paths: string[]) => void
+  cutItems: (paths: string[]) => void
+  /** Pastes the clipboard into destination (default: the current folder). */
+  pasteClipboard: (destination?: string) => void
+  /** Drops dragged items on a folder; sourceDeviceId defaults to this device. */
+  dropItems: (paths: string[], destination: string, mode: CopyMode, sourceDeviceId?: string) => void
+  resolveConflict: (choice: Exclude<CopyConflict, ''>) => void
+  setConflictDialog: (pending: PendingPaste | null) => void
+  /** Why the clipboard cannot be pasted into destination, or null when it can. */
+  pasteDisabledReason: (destination?: string) => string | null
 }
 
 export const FilesDirectoryContext = createContext<FilesDirectoryValue | null>(null)

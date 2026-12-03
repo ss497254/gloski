@@ -1,7 +1,6 @@
 import {
   createScript,
   updateScript,
-  type DisconnectOverride,
   type FleetDevice,
   type RestartPolicy,
   type SaveScriptRequest,
@@ -37,8 +36,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
   const [schedule, setSchedule] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [restartPolicy, setRestartPolicy] = useState<RestartPolicy>('on-failure')
-  const [killOnAgentExit, setKillOnAgentExit] = useState(false)
-  const [onDisconnect, setOnDisconnect] = useState<DisconnectOverride>('inherit')
   const [timeoutSec, setTimeoutSec] = useState('')
   const [confirmBeforeRun, setConfirmBeforeRun] = useState(false)
   const [exclusive, setExclusive] = useState(false)
@@ -59,8 +56,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setSchedule(editing.schedule ?? '')
       setEnabled(editing.enabled)
       setRestartPolicy(editing.restart_policy)
-      setKillOnAgentExit(editing.kill_on_agent_exit)
-      setOnDisconnect(editing.on_disconnect)
       setTimeoutSec(editing.timeout_sec > 0 ? String(editing.timeout_sec) : '')
       setConfirmBeforeRun(Boolean(editing.confirm_before_run))
       setExclusive(Boolean(editing.exclusive))
@@ -75,8 +70,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setSchedule('')
       setEnabled(true)
       setRestartPolicy('on-failure')
-      setKillOnAgentExit(false)
-      setOnDisconnect('inherit')
       setTimeoutSec('')
       setConfirmBeforeRun(false)
       setExclusive(false)
@@ -106,8 +99,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       schedule: kind === 'task' ? schedule.trim() || undefined : undefined,
       enabled,
       restart_policy: kind === 'service' ? restartPolicy : 'never',
-      kill_on_agent_exit: killOnAgentExit,
-      on_disconnect: onDisconnect,
       timeout_sec: kind === 'task' ? parsedTimeout : 0,
       confirm_before_run: kind === 'task' ? confirmBeforeRun : false,
       exclusive: kind === 'task' ? exclusive : false,
@@ -168,9 +159,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
                 onChange={(e) => {
                   const next = e.target.value as ScriptKind
                   setKind(next)
-                  if (!editing) {
-                    setKillOnAgentExit(next !== 'service')
-                  }
                 }}
               >
                 <NativeSelectOption value="service">Managed service (kept running)</NativeSelectOption>
@@ -234,19 +222,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
                   <NativeSelectOption value="never">Never</NativeSelectOption>
                 </NativeSelect>
               </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="script-disconnect">When device disconnects</Label>
-                <NativeSelect
-                  id="script-disconnect"
-                  value={onDisconnect}
-                  onChange={(e) => setOnDisconnect(e.target.value as DisconnectOverride)}
-                >
-                  <NativeSelectOption value="inherit">Use device policy</NativeSelectOption>
-                  <NativeSelectOption value="keep_running">Keep running</NativeSelectOption>
-                  <NativeSelectOption value="stop_after_grace">Stop after grace period</NativeSelectOption>
-                </NativeSelect>
-              </div>
             </div>
           )}
 
@@ -254,14 +229,6 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
             <div className="flex items-center gap-2">
               <Switch id="script-enabled" checked={enabled} onCheckedChange={setEnabled} />
               <Label htmlFor="script-enabled">Enabled</Label>
-            </div>
-            <div className="flex items-center gap-2">
-              <Switch
-                id="script-kill-exit"
-                checked={!killOnAgentExit}
-                onCheckedChange={(v) => setKillOnAgentExit(!v)}
-              />
-              <Label htmlFor="script-kill-exit">Detached (survives agent restarts)</Label>
             </div>
             {kind === 'task' && (
               <>

@@ -1,4 +1,4 @@
-import type { Job, JobLogDelta, SystemStats } from '@/shared/api'
+import type { FileOperation, Job, JobLogDelta, SystemStats } from '@/shared/api'
 
 /** `loading` until the master answers; `tower` from then on. */
 export type TowerMode = 'loading' | 'tower'
@@ -15,21 +15,59 @@ export interface TowerInfo {
   heartbeat_interval: number
   device_timeout?: number
   deploy_timeout?: number
+  agent_grace?: number
   log_level?: TowerLogLevel
+  observability_level?: 'full' | 'normal' | 'lean'
   last_maintenance_at?: string
   last_maintenance_error?: string
   port: number
+  listen_addr?: string
+  data_dir?: string
+  config_file?: string
+  local_agent?: boolean
+  agent_grpc_port?: number
+  agent_grpc_url?: string
+  agent_grpc_url_effective?: string
+  agent_grpc_url_error?: string
+  web_source?: string
   deploy_available: boolean
   agent_builds: string[]
   tailscale_available: boolean
   tailscale_socket: string
+  ssh_key_file?: string
+  allowed_origins?: string[]
+  /** Cross-device copies try a direct device-to-device connection first (default true). */
+  direct_transfers?: boolean
+  probes?: ProbeDefinition[]
+  /** Settings fixed by the config file or environment: key to a GLOSKI_ variable name or the config file path. */
+  pinned?: Partial<Record<TowerSettingKey, string>>
+}
+
+/** A native probe run on every device (tcp, http, dns or tls). */
+export interface ProbeDefinition {
+  kind: string
+  target: string
+  accepted?: number[]
+  interval?: string
+  timeout?: string
+  skip_verify?: boolean
 }
 
 export interface TowerSettingsPatch {
   log_level?: TowerLogLevel
+  observability_level?: 'full' | 'normal' | 'lean'
   device_timeout?: number
   deploy_timeout?: number
+  agent_grpc_url?: string
+  agent_grace?: number
+  ssh_key_file?: string
+  heartbeat_interval?: number
+  allowed_origins?: string[]
+  probes?: ProbeDefinition[]
+  direct_transfers?: boolean
 }
+
+export type TowerSettingKey = keyof TowerSettingsPatch
 
 export interface Deployment {
   id: string
@@ -37,7 +75,6 @@ export interface Deployment {
   host: string
   user: string
   ssh_port: number
-  agent_port: number
   master_url: string
   status: 'pending' | 'uploading' | 'starting' | 'running' | 'stopped' | 'failed'
   remote_pid?: string
@@ -90,6 +127,31 @@ export interface SelfTestLine {
   status: DiagnosisStatus
   summary: string
   detail?: string
+  /** One line on what to do, when the check fails. */
+  advice?: string
+  /** Stable code naming the problem this check reports, such as tailscale_down. */
+  code?: string
+  severity?: 'critical' | 'warning' | 'info'
+  /** Code of the check this one relies on. */
+  depends_on?: string
+  /** Set when a failed parent explains this failure; the line does not count. */
+  hidden_by?: string
+}
+
+/** The master's SSH access to one device, from the last access check. */
+export interface DeviceAccess {
+  device_id: string
+  device: string
+  status: DiagnosisStatus
+  checks: SelfTestLine[]
+  checked_at?: string
+}
+
+export interface AccessReport {
+  /** The master's Tailscale checks the device checks depend on. */
+  master: SelfTestLine[]
+  devices: DeviceAccess[]
+  checked_at?: string
 }
 
 export interface SelfTestResult {
@@ -109,8 +171,6 @@ export interface FleetDevice {
   stats?: SystemStats | null
   created_at: string
   last_seen: string
-  on_disconnect?: 'keep_running' | 'stop_after_grace'
-  disconnect_grace_sec?: number
   offline_since?: string
   offline_reason?: string
   deploy_id?: string
@@ -121,7 +181,6 @@ export interface FleetDevice {
 
 export type ScriptKind = 'task' | 'service'
 export type RestartPolicy = 'never' | 'on-failure' | 'always'
-export type DisconnectOverride = 'inherit' | 'keep_running' | 'stop_after_grace'
 
 export interface ScriptParam {
   name: string
@@ -174,8 +233,6 @@ export interface Script {
   schedule?: string
   enabled: boolean
   restart_policy: RestartPolicy
-  kill_on_agent_exit: boolean
-  on_disconnect: DisconnectOverride
   timeout_sec: number
   confirm_before_run: boolean
   exclusive: boolean
@@ -195,8 +252,6 @@ export interface SaveScriptRequest {
   schedule?: string
   enabled?: boolean
   restart_policy?: RestartPolicy
-  kill_on_agent_exit?: boolean
-  on_disconnect?: DisconnectOverride
   timeout_sec?: number
   confirm_before_run?: boolean
   exclusive?: boolean
@@ -241,7 +296,6 @@ export interface DeployRequest {
   host: string
   user: string
   ssh_port: number
-  agent_port?: number
 }
 
 export interface ConnectEvidence {
@@ -330,6 +384,7 @@ export interface FleetEvent {
     | 'script.updated'
     | 'script.deleted'
     | 'notification'
+    | 'file_op.updated'
   device?: FleetDevice
   device_id?: string
   devices?: FleetDevice[]
@@ -340,6 +395,7 @@ export interface FleetEvent {
   script_id?: string
   delta?: JobLogDelta
   notification?: FleetNotification
+  operation?: FileOperation
 }
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
@@ -354,6 +410,10 @@ export interface LogEntry {
   /** ID of the dashboard request that caused the line; the same on master and agent lines. */
   trace?: string
   msg: string
+  kind?: 'log' | 'span'
+  span_id?: string
+  /** Stable error code, such as agent_offline, when the line reports a failure. */
+  code?: string
   attrs?: Record<string, unknown>
 }
 
@@ -364,6 +424,11 @@ export interface LogQuery {
   /** Lowest level to return. */
   level?: string
   trace?: string
+  /** `span` returns only timed operations; `log` returns only ordinary lines. */
+  kind?: string
+  span_id?: string
+  /** One stable error code, such as agent_offline. */
+  code?: string
   /** Text in the message or attributes. */
   q?: string
   /** Return lines older than this id. */

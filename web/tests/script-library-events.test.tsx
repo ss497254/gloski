@@ -51,8 +51,6 @@ function script(name: string): Script {
     cwd: '',
     enabled: true,
     restart_policy: 'never',
-    kill_on_agent_exit: true,
-    on_disconnect: 'inherit',
     timeout_sec: 0,
     confirm_before_run: false,
     exclusive: false,

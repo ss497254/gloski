@@ -16,7 +16,9 @@ export function useFilesKeyboard() {
     setBulkDeleteDialog,
     handleRenameEntry,
     handleSelectAll,
-    copyPath,
+    copyItems,
+    cutItems,
+    pasteClipboard,
     closePreview,
   } = useFilesActions()
 
@@ -41,10 +43,22 @@ export function useFilesKeyboard() {
       ) {
         return
       }
+      // The split view's second list handles its own keys; Space or Enter
+      // there must not act on the main list's cursor row.
+      if (target.closest('[data-files-split]')) return
       // The preview owns Escape while it is full screen.
       if (e.key === 'Escape' && document.querySelector('[data-files-fullscreen]')) return
 
-      if (isDialogOpen || entries.length === 0) return
+      if (isDialogOpen) return
+
+      // Paste works in an empty folder too.
+      if (e.key === 'v' && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        e.preventDefault()
+        pasteClipboard()
+        return
+      }
+
+      if (entries.length === 0) return
 
       const focusedEntry = entries[focusedIndex]
 
@@ -122,12 +136,17 @@ export function useFilesKeyboard() {
           }
           break
 
+        // Clipboard (cubone pattern): copy or cut the selection, or the
+        // focused item when nothing is selected; paste into this folder.
         case 'c':
-          if (e.ctrlKey || e.metaKey) {
+        case 'x':
+          // Selected page text keeps the browser's own copy.
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && !window.getSelection()?.toString()) {
+            const items = selectedPaths.size > 0 ? Array.from(selectedPaths) : focusedEntry ? [focusedEntry.path] : []
+            if (items.length === 0) break
             e.preventDefault()
-            if (focusedEntry) {
-              copyPath(focusedEntry.path)
-            }
+            if (e.key === 'c') copyItems(items)
+            else cutItems(items)
           }
           break
 
@@ -161,7 +180,9 @@ export function useFilesKeyboard() {
       setBulkDeleteDialog,
       handleRenameEntry,
       handleSelectAll,
-      copyPath,
+      copyItems,
+      cutItems,
+      pasteClipboard,
       closePreview,
       isDialogOpen,
       selectedPaths,

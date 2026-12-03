@@ -1,4 +1,4 @@
-import type { DisconnectOverride, RestartPolicy } from '@/shared/tower'
+import type { RestartPolicy } from '@/shared/tower'
 import { Input } from '@/ui/input'
 import { Label } from '@/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
@@ -17,14 +17,10 @@ export function JobFormOptions({ runner }: { runner: JobRunner }) {
     setSchedule,
     restartPolicy,
     setRestartPolicy,
-    onDisconnect,
-    setOnDisconnect,
     stopCommand,
     setStopCommand,
     saveToLibrary,
     setSaveToLibrary,
-    killOnAgentExit,
-    setKillOnAgentExit,
     loadedScript,
   } = runner
 
@@ -77,7 +73,7 @@ export function JobFormOptions({ runner }: { runner: JobRunner }) {
       </div>
 
       {runMode === 'service' && (
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="job-restart-policy" className="text-xs text-muted-foreground">
               Restart policy
@@ -91,22 +87,6 @@ export function JobFormOptions({ runner }: { runner: JobRunner }) {
               <NativeSelectOption value="on-failure">On failure</NativeSelectOption>
               <NativeSelectOption value="always">Always</NativeSelectOption>
               <NativeSelectOption value="never">Never</NativeSelectOption>
-            </NativeSelect>
-          </div>
-
-          <div className="space-y-1">
-            <Label htmlFor="job-disconnect-policy" className="text-xs text-muted-foreground">
-              On disconnect
-            </Label>
-            <NativeSelect
-              id="job-disconnect-policy"
-              value={onDisconnect}
-              onChange={(e) => setOnDisconnect(e.target.value as DisconnectOverride)}
-              className="h-8 text-xs"
-            >
-              <NativeSelectOption value="inherit">Use device policy</NativeSelectOption>
-              <NativeSelectOption value="keep_running">Keep running</NativeSelectOption>
-              <NativeSelectOption value="stop_after_grace">Stop after grace</NativeSelectOption>
             </NativeSelect>
           </div>
 
@@ -125,22 +105,16 @@ export function JobFormOptions({ runner }: { runner: JobRunner }) {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-5 pt-1">
-        {runMode === 'once' && !loadedScript && (
+      {runMode === 'once' && !loadedScript && (
+        <div className="flex flex-wrap items-center gap-5 pt-1">
           <div className="flex items-center gap-2">
             <Switch id="job-save-lib" checked={saveToLibrary} onCheckedChange={setSaveToLibrary} />
             <Label htmlFor="job-save-lib" className="text-xs">
               Save to script library
             </Label>
           </div>
-        )}
-        <div className="flex items-center gap-2">
-          <Switch id="job-detach" checked={!killOnAgentExit} onCheckedChange={(v) => setKillOnAgentExit(!v)} />
-          <Label htmlFor="job-detach" className="text-xs">
-            Detached (survives agent restart)
-          </Label>
         </div>
-      </div>
+      )}
     </div>
   )
 }

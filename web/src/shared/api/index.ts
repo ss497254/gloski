@@ -38,11 +38,18 @@ export type { DirectoryListing as ListResponse } from './types'
 // All types
 export type {
   Brand,
+  CopyConflict,
+  CopyItemResult,
+  CopyMode,
+  CopyRequest,
+  CopyResult,
   CPUStats,
   DirectoryListing,
   DiskStats,
   FileContent,
   FileEntry,
+  FileOperation,
+  FileOperationState,
   FileUploadResult,
   GloskiClientConfig,
   HealthResponse,

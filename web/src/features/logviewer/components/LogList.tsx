@@ -69,6 +69,7 @@ export function LogList({ entries, deviceNames, hasOlder, loadingOlder, onLoadOl
               <span className="truncate text-muted-foreground">{logOrigin(entry, deviceNames)}</span>
               {/* On a phone the message takes its own line under the three labels. */}
               <span className="col-span-3 min-w-0 truncate md:col-span-1">
+                {entry.code && <span className="mr-2 font-mono text-warning">{entry.code}</span>}
                 <span className="text-foreground">{entry.msg}</span>
                 {attrs && <span className="ml-3 text-muted-foreground">{attrs}</span>}
               </span>

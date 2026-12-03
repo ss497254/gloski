@@ -46,7 +46,7 @@ export function JobItem({ job }: JobItemProps) {
   // and a service started there would escape the reconciler.
   const rerun = async () => {
     if (!job.script_id) {
-      await startJob(job.command, job.cwd || undefined, { detach: job.detached })
+      await startJob(job.command, job.cwd || undefined)
       return
     }
     try {
@@ -83,11 +83,6 @@ export function JobItem({ job }: JobItemProps) {
               {job.run_kind && job.run_kind !== 'adhoc' && (
                 <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                   {job.run_kind}
-                </Badge>
-              )}
-              {job.detached && (
-                <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                  detached
                 </Badge>
               )}
               {typeof job.exit_code === 'number' && job.status !== 'running' && job.exit_code !== 0 && (

@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/ui/input'
 import { Label } from '@/ui/label'
 import type { FileEntry } from '@/shared/api'
+import type { PendingPaste } from '../hooks/useFileOperations'
 
 interface NewFolderDialogProps {
   open: boolean
@@ -185,6 +186,65 @@ export function BulkDeleteDialog({ count, open, onClose, onDelete }: BulkDeleteD
           <AlertDialogAction variant="destructive" onClick={onDelete}>
             Delete {count} Item{count !== 1 ? 's' : ''}
           </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+interface ConflictDialogProps {
+  pending: PendingPaste | null
+  onClose: () => void
+  onChoose: (choice: 'overwrite' | 'skip' | 'rename') => void
+}
+
+const CONFLICTS_SHOWN = 8
+
+/**
+ * Asks what to do when pasted items already exist in the destination
+ * (filebrowser pattern: the master answers 409 with the names). One choice
+ * applies to every item in the paste.
+ */
+export function ConflictDialog({ pending, onClose, onChoose }: ConflictDialogProps) {
+  const conflicts = pending?.conflicts ?? []
+  const shown = conflicts.slice(0, CONFLICTS_SHOWN)
+  const verb = pending?.mode === 'move' ? 'moving' : 'copying'
+  return (
+    <AlertDialog open={!!pending} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {conflicts.length === 1 ? 'An item already exists' : `${conflicts.length} items already exist`}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            The destination already has {conflicts.length === 1 ? 'this name' : 'these names'}. Your choice applies to
+            all of them while {verb} {pending?.items.length ?? 0} item{pending?.items.length === 1 ? '' : 's'}.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <ul className="max-h-48 overflow-auto rounded-md border bg-muted/30 px-3 py-2 text-sm font-mono">
+          {shown.map((name) => (
+            <li key={name} className="truncate">
+              {name}
+            </li>
+          ))}
+          {conflicts.length > shown.length && (
+            <li className="text-muted-foreground">and {conflicts.length - shown.length} more</li>
+          )}
+        </ul>
+        <p className="text-xs text-muted-foreground">
+          Overwrite replaces files and merges folders. Keep both adds a number, like "name (1).txt".
+        </p>
+        <AlertDialogFooter className="gap-2">
+          <AlertDialogCancel onClick={onClose}>Cancel</AlertDialogCancel>
+          <Button variant="outline" onClick={() => onChoose('skip')}>
+            Skip
+          </Button>
+          <Button variant="outline" onClick={() => onChoose('rename')}>
+            Keep both
+          </Button>
+          <Button variant="destructive" onClick={() => onChoose('overwrite')}>
+            Overwrite
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

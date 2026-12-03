@@ -1,6 +1,14 @@
 import { GloskiError, safe } from '../errors'
 import type { HttpClient, RequestOptions } from '../http'
-import type { DirectoryListing, FileContent, FileUploadResult, Result } from '../types'
+import type {
+  CopyRequest,
+  CopyResult,
+  DirectoryListing,
+  FileContent,
+  FileOperation,
+  FileUploadResult,
+  Result,
+} from '../types'
 
 /**
  * Progress callback for file transfer operations (uploads and streamed reads)
@@ -190,6 +198,39 @@ export class FilesResource {
           body: { old_path: oldPath, new_path: newPath },
         })
         .then(() => {})
+    )
+  }
+
+  /**
+   * Copy or move items into a folder on this device. A target that exists and
+   * no conflict choice fails with a 409 GloskiError whose code is
+   * `file_exists` and whose details hold `{ conflicts: string[] }`.
+   * A large copy can take minutes, so the timeout is long.
+   */
+  async copy(request: CopyRequest, options?: RequestOptions): Promise<Result<CopyResult>> {
+    return safe(
+      this.http.request<CopyResult>('/files/copy', {
+        timeout: 2 * 60 * 60 * 1000,
+        ...options,
+        method: 'POST',
+        body: request,
+      })
+    )
+  }
+
+  /**
+   * Start copying or moving items from another device (request.source_device)
+   * into destination on this device. The master answers 202 with a background
+   * FileOperation; progress arrives on the `file_ops` WebSocket topic. A 409
+   * `file_exists` lists conflicting names exactly like copy().
+   */
+  async startCrossDeviceCopy(request: CopyRequest, options?: RequestOptions): Promise<Result<FileOperation>> {
+    return safe(
+      this.http.request<FileOperation>('/files/copy', {
+        ...options,
+        method: 'POST',
+        body: request,
+      })
     )
   }
 

@@ -5,7 +5,7 @@ import { Skeleton } from '@/ui/skeleton'
 import { Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { FleetCheckMatrix, FleetHealth, MasterHealthSettings } from '../components'
+import { DeviceAccess, FleetCheckMatrix, FleetHealth, MasterHealthSettings } from '../components'
 
 export function HealthPage() {
   const { mode, info } = useTower()
@@ -77,6 +77,8 @@ export function HealthPage() {
         )}
 
         <MasterHealthSettings embedded />
+
+        {mode === 'tower' && <DeviceAccess />}
       </div>
     </PageLayout>
   )

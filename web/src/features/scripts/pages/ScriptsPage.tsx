@@ -272,7 +272,6 @@ export function ScriptsPage() {
                 : script.schedule
                   ? `Scheduled · ${script.schedule}`
                   : `Task · ${script.targets.length} device${script.targets.length === 1 ? '' : 's'}`,
-              script.kind === 'service' && !script.kill_on_agent_exit ? 'detached' : null,
               script.kind === 'task' && script.timeout_sec > 0 ? `timeout ${script.timeout_sec}s` : null,
               script.kind === 'task' && script.exclusive ? 'exclusive' : null,
               script.confirm_before_run ? 'confirm' : null,

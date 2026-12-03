@@ -1,6 +1,8 @@
+import type { FileOperation } from '@/shared/api'
 import { GloskiError } from '@/shared/api/errors'
 import { HttpClient, type RequestOptions } from '@/shared/api/http'
 import type {
+  AccessReport,
   DashboardSummary,
   Deployment,
   DeployRequest,
@@ -134,6 +136,16 @@ export async function diagnoseDevice(id: string): Promise<Diagnosis> {
   return request<Diagnosis>(`/api/devices/${encodeURIComponent(id)}/diagnose`, { ...slow, method: 'POST' })
 }
 
+/** The last SSH access check of every device, with its time; never runs SSH. */
+export async function getDeviceAccess(): Promise<AccessReport> {
+  return request<AccessReport>('/api/health/access')
+}
+
+/** Log in to every deployed device over SSH now and return the fresh result. */
+export async function checkDeviceAccess(): Promise<AccessReport> {
+  return request<AccessReport>('/api/health/access', { ...slow, method: 'POST' })
+}
+
 /** Recent master-owned changes to a device, newest first. */
 export async function listDeviceActions(id: string): Promise<DeviceAction[]> {
   const data = await request<{ actions: DeviceAction[] }>(`/api/devices/${encodeURIComponent(id)}/actions`)
@@ -148,22 +160,26 @@ export async function undoDeviceAction(id: string, actionId: string): Promise<{ 
   )
 }
 
-export async function setDevicePolicy(
-  id: string,
-  onDisconnect: 'keep_running' | 'stop_after_grace',
-  disconnectGraceSec: number
-): Promise<FleetDevice> {
-  return request<FleetDevice>(`/api/devices/${encodeURIComponent(id)}/policy`, {
-    method: 'PATCH',
-    body: { on_disconnect: onDisconnect, disconnect_grace_sec: disconnectGraceSec },
-  })
-}
-
 export async function updateTowerSettings(patch: TowerSettingsPatch): Promise<TowerInfo> {
   return request<TowerInfo>('/api/tower/settings', {
     method: 'PATCH',
     body: patch,
   })
+}
+
+/** Cross-device copies and moves the master knows about, newest first. */
+export async function listFileOps(): Promise<FileOperation[]> {
+  const data = await request<FileOperation[] | null>('/api/file-ops')
+  return data ?? []
+}
+
+export async function getFileOp(id: string): Promise<FileOperation> {
+  return request<FileOperation>(`/api/file-ops/${encodeURIComponent(id)}`)
+}
+
+/** Ask the master to stop a running cross-device operation; a partial target is removed. */
+export async function cancelFileOp(id: string): Promise<FileOperation> {
+  return request<FileOperation>(`/api/file-ops/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
 }
 
 export async function runTowerMaintenance(): Promise<{ last_maintenance_at: string }> {

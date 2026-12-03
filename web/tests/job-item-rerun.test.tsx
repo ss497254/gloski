@@ -8,7 +8,7 @@ GlobalRegistrator.register()
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const startJob = mock(async () => null)
-const selectJob = mock((_id: string) => {})
+const selectJob = mock(() => {})
 
 mock.module('@/features/jobs/context', () => ({
   useJobs: () => ({
@@ -107,5 +107,5 @@ test('an ad-hoc re-run never sends script_id or run_kind to the plain endpoint',
   await render(job({ run_kind: 'adhoc' }))
 
   expect(requests()).toEqual([])
-  expect(startJob).toHaveBeenCalledWith('echo hi', '/srv', { detach: undefined })
+  expect(startJob).toHaveBeenCalledWith('echo hi', '/srv')
 })

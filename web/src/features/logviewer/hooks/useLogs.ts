@@ -4,7 +4,7 @@ import { LOG_PAGE_SIZE, mergeNewest } from '../lib/logs'
 
 const LIVE_REFRESH_MS = 3000
 
-export type LogFilters = Pick<LogQuery, 'device' | 'source' | 'level' | 'trace' | 'q'>
+export type LogFilters = Pick<LogQuery, 'device' | 'source' | 'level' | 'trace' | 'q' | 'kind' | 'code'>
 
 /**
  * Loads log lines for the given filters, newest first. `loadOlder` pages
@@ -26,11 +26,11 @@ export function useLogs(filters: LogFilters, live: boolean) {
   const busyOlder = useRef(false)
   const busyRefresh = useRef(false)
 
-  const { device, source, level, trace, q } = filters
+  const { device, source, level, trace, q, kind, code } = filters
 
   const fetchPage = useCallback(
-    (before?: number) => listLogs({ device, source, level, trace, q, before, limit: LOG_PAGE_SIZE }),
-    [device, source, level, trace, q]
+    (before?: number) => listLogs({ device, source, level, trace, q, kind, code, before, limit: LOG_PAGE_SIZE }),
+    [device, source, level, trace, q, kind, code]
   )
 
   // First page, and again whenever the filters change.

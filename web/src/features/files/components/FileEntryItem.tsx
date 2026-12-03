@@ -10,18 +10,25 @@ import type { FileEntry } from '@/shared/api'
 import { useEffect, useRef } from 'react'
 import {
   CheckSquare,
+  ClipboardPaste,
+  Copy,
   Download,
   Eye,
   FileText,
   Pencil,
   Pin,
   PinOff,
+  Scissors,
   Square,
   Terminal,
   Trash2,
 } from 'lucide-react'
 import { getFileColor, getFileIcon } from '../lib/file-icons'
-import { formatDate, formatSize } from '../lib/file-utils'
+import { useFolderDrop, useItemDrag } from '../hooks/useFileDrag'
+import { itemsForEntry } from '../lib/clipboard'
+import { formatDate, formatSize, getParentPath } from '../lib/file-utils'
+import { useFilesStore } from '../stores/files'
+import { useFilesDirectory } from '../context'
 
 export type ViewMode = 'list' | 'grid'
 
@@ -43,6 +50,16 @@ interface FileEntryItemProps {
   onToggleCheck: (entry: FileEntry, shiftKey: boolean) => void
   onOpenTerminal: (entry: FileEntry) => void
   onTogglePin?: (entry: FileEntry) => void
+  /** Clipboard actions take the selection when entry is part of it, else entry alone. */
+  onCopy: (paths: string[]) => void
+  onCut: (paths: string[]) => void
+  /** Pastes the clipboard into destination. */
+  onPaste: (destination: string) => void
+  /** Why the clipboard cannot be pasted into destination; null when it can. */
+  pasteDisabledReason: (destination: string) => string | null
+  hasClipboard: boolean
+  /** Rows can be dragged onto folders (pointer devices only). */
+  draggable: boolean
 }
 
 export function FileEntryItem({
@@ -63,10 +80,24 @@ export function FileEntryItem({
   onToggleCheck,
   onOpenTerminal,
   onTogglePin,
+  onCopy,
+  onCut,
+  onPaste,
+  pasteDisabledReason,
+  hasClipboard,
+  draggable,
 }: FileEntryItemProps) {
   const Icon = getFileIcon(entry.name, entry.type)
   const color = getFileColor(entry.name, entry.type)
   const itemRef = useRef<HTMLDivElement>(null)
+  const isFolder = entry.type === 'directory'
+  const { deviceId } = useFilesDirectory()
+  const { onDragStart, onDragEnd } = useItemDrag({ deviceId, pane: 'main' })
+  const { dropMode, dropProps } = useFolderDrop(entry.path)
+  // Read at event time so rows do not re-render on every selection change.
+  const actionItems = () => itemsForEntry(entry.path, useFilesStore.getState().selectedPaths)
+  const pasteTarget = isFolder ? entry.path : getParentPath(entry.path)
+  const pasteReason = hasClipboard ? pasteDisabledReason(pasteTarget) : null
 
   useEffect(() => {
     if (
@@ -127,11 +158,16 @@ export function FileEntryItem({
             isSelected && 'bg-accent',
             isChecked && 'bg-primary/10',
             isFocused && 'ring-2 ring-primary ring-inset',
+            dropMode && 'bg-primary/15 ring-2 ring-primary ring-inset',
             viewMode === 'grid' && 'flex-col p-4 text-center hover:bg-accent/50'
           )}
           onClick={handleClick}
           onDoubleClick={handleDoubleClick}
           onKeyDown={handleKeyDown}
+          draggable={draggable}
+          onDragStart={draggable ? (e) => onDragStart(e, actionItems()) : undefined}
+          onDragEnd={draggable ? onDragEnd : undefined}
+          {...(isFolder ? dropProps : {})}
         >
           {/* Checkbox - increased touch target with padding */}
           {viewMode === 'list' && (
@@ -163,6 +199,11 @@ export function FileEntryItem({
           />
           <div className={cn('min-w-0 flex-1', viewMode === 'grid' && 'text-center')}>
             <p className="truncate text-sm font-medium">{entry.name}</p>
+            {dropMode && (
+              <p className="text-xs font-medium text-primary" role="status">
+                {dropMode === 'copy' ? 'Copy here' : 'Move here'}
+              </p>
+            )}
             {viewMode === 'grid' && entry.type === 'file' && (
               <p className="text-xs text-muted-foreground mt-1">{formatSize(entry.size)}</p>
             )}
@@ -222,6 +263,25 @@ export function FileEntryItem({
             <ContextMenuSeparator />
           </>
         )}
+        <ContextMenuItem onClick={() => onCopy(actionItems())}>
+          <Copy className="h-4 w-4 mr-2" />
+          Copy
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => onCut(actionItems())}>
+          <Scissors className="h-4 w-4 mr-2" />
+          Cut
+        </ContextMenuItem>
+        {hasClipboard && (
+          <ContextMenuItem
+            disabled={!!pasteReason}
+            title={pasteReason ?? undefined}
+            onClick={() => onPaste(pasteTarget)}
+          >
+            <ClipboardPaste className="h-4 w-4 mr-2" />
+            {isFolder ? 'Paste into Folder' : 'Paste Here'}
+          </ContextMenuItem>
+        )}
+        <ContextMenuSeparator />
         <ContextMenuItem onClick={() => onRename(entry)}>
           <Pencil className="h-4 w-4 mr-2" />
           Rename

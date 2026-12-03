@@ -35,7 +35,7 @@ export class JobsResource {
    * Start a new job
    * @param command - Shell script/command to execute
    * @param cwd - Working directory (optional)
-   * @param jobOptions - Optional script linkage and detachment settings
+   * @param jobOptions - Optional script linkage and stop command
    */
   async start(
     command: string,

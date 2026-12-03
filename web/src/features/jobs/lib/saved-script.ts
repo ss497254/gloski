@@ -5,7 +5,6 @@ import {
   startScriptTarget,
   updateScript,
   updateScriptTarget,
-  type DisconnectOverride,
   type RestartPolicy,
   type Script,
 } from '@/shared/tower'
@@ -19,8 +18,6 @@ export interface ScriptFormValues {
   runMode: RunMode
   schedule: string
   restartPolicy: RestartPolicy
-  killOnAgentExit: boolean
-  onDisconnect: DisconnectOverride
   stopCommand: string
 }
 
@@ -34,8 +31,6 @@ function commonFields(form: ScriptFormValues, enabled = true) {
     schedule: form.runMode === 'schedule' ? form.schedule.trim() : undefined,
     enabled,
     restart_policy: service ? form.restartPolicy : ('never' as const),
-    kill_on_agent_exit: form.killOnAgentExit,
-    on_disconnect: form.onDisconnect,
   }
 }
 
@@ -113,8 +108,6 @@ export async function saveDeviceOverride(
       schedule: script.schedule,
       enabled: script.enabled,
       restart_policy: script.restart_policy,
-      kill_on_agent_exit: script.kill_on_agent_exit,
-      on_disconnect: script.on_disconnect,
       timeout_sec: script.timeout_sec,
       confirm_before_run: script.confirm_before_run,
       exclusive: script.exclusive,

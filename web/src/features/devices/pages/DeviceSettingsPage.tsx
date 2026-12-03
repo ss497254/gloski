@@ -1,15 +1,10 @@
 import { formatRelativeTime } from '@/shared/lib/utils'
 import { useTower } from '@/shared/tower'
-import { setDevicePolicy } from '@/shared/tower/client'
 import { Button } from '@/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/ui/card'
-import { Input } from '@/ui/input'
-import { Label } from '@/ui/label'
-import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
-import { Loader2, Play, RotateCw, Save, ShieldAlert, Square, Stethoscope, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Loader2, Play, RotateCw, ShieldAlert, Square, Stethoscope, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { toast } from 'sonner'
 import { DiagnoseDialog } from '../components/DiagnoseDialog'
 import { RecentChanges } from '../components/RecentChanges'
 import { useDeviceActions } from '../hooks/useDeviceActions'
@@ -17,20 +12,11 @@ import { useDeviceActions } from '../hooks/useDeviceActions'
 export function DeviceSettingsPage() {
   const { deviceId } = useParams<{ deviceId: string }>()
   const navigate = useNavigate()
-  const { devices, refresh } = useTower()
+  const { devices } = useTower()
   const device = devices.find((item) => item.id === deviceId)
   const { run, busy } = useDeviceActions(device, () => navigate('/devices'))
 
-  const [policy, setPolicy] = useState<'keep_running' | 'stop_after_grace'>(device?.on_disconnect ?? 'keep_running')
-  const [grace, setGrace] = useState(String(device?.disconnect_grace_sec ?? 60))
-  const [savingPolicy, setSavingPolicy] = useState(false)
   const [diagnoseOpen, setDiagnoseOpen] = useState(false)
-
-  useEffect(() => {
-    if (!device) return
-    setPolicy(device.on_disconnect ?? 'keep_running')
-    setGrace(String(device.disconnect_grace_sec ?? 60))
-  }, [device?.id, device?.on_disconnect, device?.disconnect_grace_sec]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!device) {
     return <div className="p-6 text-sm text-muted-foreground">Device not found.</div>
@@ -40,64 +26,9 @@ export function DeviceSettingsPage() {
   const problem = !online && device.deployment?.status === 'failed' ? device.deployment.error : undefined
   const hostKeyChanged = problem?.includes('host key changed') ?? false
 
-  const handleSavePolicy = async () => {
-    const parsedGrace = Math.max(5, Number.parseInt(grace, 10) || 60)
-    setSavingPolicy(true)
-    try {
-      await setDevicePolicy(device.id, policy, parsedGrace)
-      await refresh()
-      toast.success('Disconnect policy updated')
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update disconnect policy')
-    } finally {
-      setSavingPolicy(false)
-    }
-  }
-
   return (
     <div className="h-full overflow-auto p-4 md:p-6">
       <div className="max-w-3xl space-y-6">
-        {/* Agent Behaviour */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Agent Behaviour</CardTitle>
-            <CardDescription>
-              Controls how managed services on this device react when connection to the master drops.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex flex-wrap items-end gap-4">
-              <div className="min-w-56 flex-1 space-y-1.5">
-                <Label htmlFor={`policy-${device.id}`}>On network disconnect</Label>
-                <NativeSelect
-                  id={`policy-${device.id}`}
-                  value={policy}
-                  onChange={(e) => setPolicy(e.target.value as 'keep_running' | 'stop_after_grace')}
-                >
-                  <NativeSelectOption value="keep_running">Keep managed services running</NativeSelectOption>
-                  <NativeSelectOption value="stop_after_grace">Stop services after grace period</NativeSelectOption>
-                </NativeSelect>
-              </div>
-              {policy === 'stop_after_grace' && (
-                <div className="w-36 space-y-1.5">
-                  <Label htmlFor={`grace-${device.id}`}>Grace (seconds)</Label>
-                  <Input
-                    id={`grace-${device.id}`}
-                    type="number"
-                    min={5}
-                    value={grace}
-                    onChange={(e) => setGrace(e.target.value)}
-                  />
-                </div>
-              )}
-              <Button size="sm" disabled={savingPolicy} onClick={() => void handleSavePolicy()}>
-                {savingPolicy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-                Save policy
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-
         {/* Agent Lifecycle & Diagnostics */}
         <Card>
           <CardHeader>

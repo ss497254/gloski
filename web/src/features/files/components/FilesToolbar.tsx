@@ -20,7 +20,10 @@ import {
   ArrowLeft,
   CheckSquare,
   ChevronDown,
+  ClipboardPaste,
   Clock,
+  Columns2,
+  Copy,
   Download,
   FilePlus,
   FileType,
@@ -33,24 +36,41 @@ import {
   Menu,
   Plus,
   RefreshCw,
+  Scissors,
   SortAsc,
   SortDesc,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
-import { Fragment } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { useFilesActions, useFilesDirectory, useFilesUi } from '../context'
-import { getPathParts } from '../lib/file-utils'
+import { useFolderDrop } from '../hooks/useFileDrag'
+import { getPathParts, pathUpTo } from '../lib/file-utils'
 import { useFilesStore } from '../stores/files'
+import { TransfersButton } from './TransfersPanel'
 
 export type ViewMode = 'list' | 'grid'
 export type SortBy = 'name' | 'size' | 'modified'
 export type SortOrder = 'asc' | 'desc'
 
+/** A breadcrumb that accepts dragged items: drop moves, Ctrl/Alt+drop copies. */
+function FolderDropTarget({ folder, children }: { folder: string; children: ReactNode }) {
+  const { dropMode, dropProps } = useFolderDrop(folder)
+  return (
+    <span
+      {...dropProps}
+      className={cn('rounded-md', dropMode && 'bg-primary/15 ring-2 ring-primary')}
+      title={dropMode ? (dropMode === 'copy' ? 'Copy here' : 'Move here') : undefined}
+    >
+      {children}
+    </span>
+  )
+}
+
 export function FilesToolbar() {
   const { currentPath, loading, sortedAndFilteredEntries } = useFilesDirectory()
-  const { searchQuery, uploading } = useFilesUi()
+  const { searchQuery, uploading, pasting } = useFilesUi()
   const {
     fileInputRef,
     navigateTo,
@@ -63,6 +83,10 @@ export function FilesToolbar() {
     handleSelectAll,
     setBulkDeleteDialog,
     handleDownloadSelected,
+    copyItems,
+    cutItems,
+    pasteClipboard,
+    pasteDisabledReason,
   } = useFilesActions()
 
   const viewMode = useFilesStore((s) => s.viewMode)
@@ -74,16 +98,36 @@ export function FilesToolbar() {
   const toggleSortOrder = useFilesStore((s) => s.toggleSortOrder)
   const toggleSidebar = useFilesStore((s) => s.toggleSidebar)
   const clearSelection = useFilesStore((s) => s.clearSelection)
+  const clipboard = useFilesStore((s) => s.clipboard)
+  const dragItems = useFilesStore((s) => s.dragItems)
+  const splitOpen = useFilesStore((s) => s.splitOpen)
+  const setSplitOpen = useFilesStore((s) => s.setSplitOpen)
 
   const pathParts = getPathParts(currentPath)
   const selectedCount = selectedPaths.size
   const totalCount = sortedAndFilteredEntries.length
   const hasSelection = selectedCount > 0
+  const pasteReason = clipboard ? pasteDisabledReason() : null
+  const pasteButton = clipboard && (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={() => pasteClipboard()}
+      disabled={!!pasteReason || pasting}
+      title={pasteReason ?? `Paste ${clipboard.items.length} item${clipboard.items.length === 1 ? '' : 's'} here`}
+      aria-label="Paste"
+      className="gap-1.5 shrink-0"
+    >
+      {pasting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ClipboardPaste className="h-4 w-4" />}
+      <span className="hidden sm:inline">Paste</span>
+    </Button>
+  )
 
   return (
     <div className="sticky top-0 z-10 bg-background border-b">
-      {/* Bulk Action Bar - shown when items are selected */}
-      {hasSelection ? (
+      {/* Bulk Action Bar - shown when items are selected; a drag shows the
+          breadcrumb instead so items can be dropped on a parent folder. */}
+      {hasSelection && !dragItems ? (
         <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4 py-2.5 bg-accent/50">
           <Button variant="ghost" size="sm" onClick={clearSelection} className="gap-1.5">
             <X className="h-4 w-4" />
@@ -104,6 +148,30 @@ export function FilesToolbar() {
             <span className="hidden sm:inline">{selectedCount === totalCount ? 'Deselect All' : 'Select All'}</span>
             <span className="sm:hidden">{selectedCount === totalCount ? 'None' : 'All'}</span>
           </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => copyItems(Array.from(selectedPaths))}
+            className="gap-1.5"
+            aria-label="Copy selected"
+          >
+            <Copy className="h-4 w-4" />
+            <span className="hidden sm:inline">Copy</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => cutItems(Array.from(selectedPaths))}
+            className="gap-1.5"
+            aria-label="Cut selected"
+          >
+            <Scissors className="h-4 w-4" />
+            <span className="hidden sm:inline">Cut</span>
+          </Button>
+
+          {pasteButton}
 
           <Button variant="outline" size="sm" onClick={handleDownloadSelected} className="gap-1.5">
             <Download className="h-4 w-4" />
@@ -146,12 +214,14 @@ export function FilesToolbar() {
             <Breadcrumb className="min-w-0 flex-1 overflow-x-auto scrollbar-none">
               <BreadcrumbList className="flex-nowrap">
                 <BreadcrumbItem>
-                  <BreadcrumbLink asChild>
-                    <Button variant="ghost" size="sm" className="shrink-0" onClick={() => navigateTo('/')}>
-                      <Home className="h-4 w-4" />
-                      <span className="sr-only">Root</span>
-                    </Button>
-                  </BreadcrumbLink>
+                  <FolderDropTarget folder="/">
+                    <BreadcrumbLink asChild>
+                      <Button variant="ghost" size="sm" className="shrink-0" onClick={() => navigateTo('/')}>
+                        <Home className="h-4 w-4" />
+                        <span className="sr-only">Root</span>
+                      </Button>
+                    </BreadcrumbLink>
+                  </FolderDropTarget>
                 </BreadcrumbItem>
                 {pathParts.map((part, index) => (
                   <Fragment key={index}>
@@ -160,16 +230,18 @@ export function FilesToolbar() {
                       {index === pathParts.length - 1 ? (
                         <BreadcrumbPage className="max-w-40 truncate">{part}</BreadcrumbPage>
                       ) : (
-                        <BreadcrumbLink asChild>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => navigateTo('/' + pathParts.slice(0, index + 1).join('/'))}
-                            className="max-w-40 truncate"
-                          >
-                            {part}
-                          </Button>
-                        </BreadcrumbLink>
+                        <FolderDropTarget folder={pathUpTo(currentPath, index)}>
+                          <BreadcrumbLink asChild>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => navigateTo(pathUpTo(currentPath, index))}
+                              className="max-w-40 truncate"
+                            >
+                              {part}
+                            </Button>
+                          </BreadcrumbLink>
+                        </FolderDropTarget>
                       )}
                     </BreadcrumbItem>
                   </Fragment>
@@ -179,6 +251,8 @@ export function FilesToolbar() {
 
             {/* Actions */}
             <div className="flex items-center gap-1 shrink-0">
+              {pasteButton}
+              <TransfersButton />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon" className="sm:hidden" aria-label="Create new file or folder">
@@ -236,6 +310,17 @@ export function FilesToolbar() {
                 aria-label={viewMode === 'list' ? 'Switch to grid view' : 'Switch to list view'}
               >
                 {viewMode === 'list' ? <LayoutGrid className="h-4 w-4" /> : <List className="h-4 w-4" />}
+              </Button>
+              <Button
+                variant={splitOpen ? 'secondary' : 'ghost'}
+                size="icon"
+                onClick={() => setSplitOpen(!splitOpen)}
+                title={splitOpen ? 'Close split view' : 'Split view: a second list with its own device'}
+                aria-label={splitOpen ? 'Close split view' : 'Open split view'}
+                aria-pressed={splitOpen}
+                className="hidden md:flex"
+              >
+                <Columns2 className="h-4 w-4" />
               </Button>
               <Button variant="ghost" size="icon" onClick={refresh} title="Refresh" aria-label="Refresh files">
                 <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />

@@ -31,8 +31,6 @@ function script(extra: Partial<Script> = {}): Script {
     cwd: '/srv',
     enabled: true,
     restart_policy: 'never',
-    kill_on_agent_exit: true,
-    on_disconnect: 'inherit',
     timeout_sec: 600,
     confirm_before_run: true,
     exclusive: true,

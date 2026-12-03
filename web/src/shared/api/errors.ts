@@ -6,12 +6,15 @@ export class GloskiError extends Error {
   readonly status: number
   /** Error code from device (if provided) */
   readonly code?: string
+  /** The `data` field of the error body, when the master sent one (for example the conflicting names of a 409). */
+  readonly details?: unknown
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, details?: unknown) {
     super(message)
     this.name = 'GloskiError'
     this.status = status
     this.code = code
+    this.details = details
 
     // Maintains proper stack trace in V8 environments
     const ErrorWithCapture = Error as typeof Error & {

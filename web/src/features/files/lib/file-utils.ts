@@ -48,3 +48,14 @@ export function getParentPath(path: string): string {
 export function getPathParts(path: string): string[] {
   return path.split('/').filter(Boolean)
 }
+
+/**
+ * Path of the breadcrumb at index: "/a/b" for an absolute path, "~/a" for a
+ * path under the home directory as the device reports it.
+ */
+export function pathUpTo(path: string, index: number): string {
+  const joined = getPathParts(path)
+    .slice(0, index + 1)
+    .join('/')
+  return path.startsWith('/') ? '/' + joined : joined
+}

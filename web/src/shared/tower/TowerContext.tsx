@@ -217,6 +217,8 @@ export function TowerProvider({ children }: { children: ReactNode }) {
               topics.push(`job_logs:${event.job_id}`)
             } else if (event.type === 'script.updated' || event.type === 'script.deleted') {
               topics.push('scripts')
+            } else if (event.type === 'file_op.updated') {
+              topics.push('file_ops')
             }
             for (const topic of topics) {
               const listeners = topicListenersRef.current.get(topic)

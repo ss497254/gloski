@@ -175,6 +175,10 @@ export interface FileEntry {
   size: number
   modified: string
   permissions: string
+  /** Go os.FileMode of the entry itself (a symlink keeps its link bit). */
+  mode?: number
+  /** Where a symlink points. A link to a folder has type 'directory'. */
+  link_target?: string
 }
 
 export interface DirectoryListing {
@@ -189,6 +193,85 @@ export interface FileContent {
 
 export interface FileUploadResult {
   filename: string
+}
+
+/** How a copy or move treats a target that already exists. Empty asks: the master answers 409 `file_exists`. */
+export type CopyConflict = '' | 'overwrite' | 'skip' | 'rename'
+
+export type CopyMode = 'copy' | 'move'
+
+/** Body of POST /files/copy: items are copied or moved into destination, keeping their names. */
+export interface CopyRequest {
+  items: string[]
+  destination: string
+  mode: CopyMode
+  conflict?: CopyConflict
+  /** Device the items are on. Another device than the route's starts a cross-device operation (202 FileOperation). */
+  source_device?: string
+}
+
+export interface CopyItemResult {
+  path: string
+  target?: string
+  status: 'ok' | 'skipped' | 'error'
+  error?: string
+  code?: string
+  bytes: number
+}
+
+export interface CopyResult {
+  mode: CopyMode
+  destination: string
+  results: CopyItemResult[]
+  copied: number
+  skipped: number
+  failed: number
+  bytes: number
+}
+
+/** State of a cross-device copy or move running on the master. */
+export type FileOperationState = 'running' | 'done' | 'failed' | 'cancelled'
+
+/**
+ * A copy or move between two devices, run by the master in the background.
+ * The bytes go device to device (`direct`) or through the master (`master`),
+ * never through the browser. Pushed as `file_op.updated` on the `file_ops`
+ * topic and listed by GET /api/file-ops.
+ */
+export interface FileOperation {
+  id: string
+  mode: CopyMode
+  state: FileOperationState
+  phase: 'scanning' | 'copying' | 'finished'
+  source_device: string
+  source_name: string
+  target_device: string
+  target_name: string
+  items: string[]
+  destination: string
+  conflict: CopyConflict
+  /** Transfer path in use; `master` after a fallback. */
+  path: 'direct' | 'master'
+  /** Why the master path is used. */
+  path_reason?: string
+  /** Source path being copied now. */
+  current?: string
+  files_done: number
+  files_total: number
+  bytes_done: number
+  bytes_total: number
+  /** Per-file failures (capped). */
+  errors: { path: string; error: string; code?: string }[]
+  /** Special files and conflict skips. */
+  skipped: { path: string; reason: string }[]
+  /** One per top-level item, as each finishes. */
+  results: CopyItemResult[]
+  /** Why the whole operation failed or was cancelled. */
+  error?: string
+  code?: string
+  trace_id?: string
+  started_at: string
+  finished_at?: string
 }
 
 // =============================================================================
@@ -218,7 +301,6 @@ export interface Job {
   cwd: string
   status: JobStatus
   pid?: number
-  detached?: boolean
   exit_code?: number
   error?: string
   log_file?: string
@@ -261,9 +343,7 @@ export interface JobLogDelta {
 export interface StartJobOptions {
   script_id?: string
   run_kind?: string
-  detach?: boolean
   stop_command?: string
-  on_disconnect?: string
 }
 
 // =============================================================================

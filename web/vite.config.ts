@@ -21,7 +21,7 @@ export default defineConfig({
       // Host is left as localhost:3000 so it matches the browser's Origin,
       // which the master checks on writes and WebSocket handshakes.
       '/api': {
-        target: 'http://localhost:8080',
+        target: 'http://localhost:1234',
         ws: true,
       },
     },

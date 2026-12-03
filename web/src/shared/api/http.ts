@@ -5,6 +5,13 @@ import type { GloskiClientConfig, HealthResponse, Middleware, MiddlewareNext, Mi
 const DEFAULT_TIMEOUT = 30000
 const DEFAULT_API_PREFIX = '/api'
 
+/** The dashboard area that caused a call, so the master can log who called it. */
+function clientName(): string {
+  if (typeof window === 'undefined') return 'web:root'
+  const area = window.location.pathname.split('/').filter(Boolean)[0] ?? 'root'
+  return `web:${area}`
+}
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
@@ -207,7 +214,7 @@ export class HttpClient {
       if (!response.ok) {
         const data = await response.json().catch(() => ({ error: 'Unknown error' }))
         trace.done(response.status, data)
-        throw new GloskiError(response.status, data.error || `HTTP ${response.status}`)
+        throw new GloskiError(response.status, data.error || `HTTP ${response.status}`, data.code)
       }
 
       const json = await response.json()
@@ -277,7 +284,7 @@ export class HttpClient {
         if (xhr.status < 200 || xhr.status >= 300) {
           try {
             const data = JSON.parse(xhr.responseText)
-            reject(new GloskiError(xhr.status, data.error || `HTTP ${xhr.status}`))
+            reject(new GloskiError(xhr.status, data.error || `HTTP ${xhr.status}`, data.code))
           } catch {
             reject(new GloskiError(xhr.status, `HTTP ${xhr.status}`))
           }
@@ -448,7 +455,7 @@ export class HttpClient {
         const middlewareRequest: MiddlewareRequest = {
           url,
           method,
-          headers: { ...options.headers, 'X-Request-ID': trace.id },
+          headers: { ...options.headers, 'X-Request-ID': trace.id, 'X-Gloski-Client': clientName() },
           body: options.body ? JSON.stringify(options.body) : undefined,
           signal: combined.signal,
         }
@@ -472,10 +479,14 @@ export class HttpClient {
         if (!response.ok) {
           let errorMessage = `HTTP ${response.status}`
           let errorBody: unknown
+          let errorCode: string | undefined
+          let errorDetails: unknown
           try {
             const data = await response.json()
             errorBody = data
             errorMessage = data.error || data.message || errorMessage
+            errorCode = typeof data.code === 'string' ? data.code : undefined
+            errorDetails = data.data
           } catch {
             if (response.statusText) {
               errorMessage = `${response.status} ${response.statusText}`
@@ -494,7 +505,7 @@ export class HttpClient {
           }
 
           trace.done(response.status, errorBody)
-          throw new GloskiError(response.status, errorMessage)
+          throw new GloskiError(response.status, errorMessage, errorCode, errorDetails)
         }
 
         const json = await response.json().catch(() => undefined)
@@ -504,7 +515,7 @@ export class HttpClient {
           throw new GloskiError(response.status, `Unexpected response from the master (${response.status})`)
         }
         if (json !== null && typeof json === 'object' && json.success === false) {
-          throw new GloskiError(response.status, json.error || 'Request failed')
+          throw new GloskiError(response.status, json.error || 'Request failed', json.code)
         }
         // Unwrap the standard { success, data } envelope if present
         return json !== null && json.data !== undefined ? json.data : json

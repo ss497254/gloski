@@ -31,7 +31,7 @@ export function FilesProvider({ children }: FilesProviderProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const queryPath = searchParams.get('path') || '~'
   const setPath = useCallback((path: string) => setSearchParams({ path }), [setSearchParams])
-  const { data, loading, error, loadDirectory } = useFileDirectory(device, queryPath)
+  const { data, loading, firstLoad, error, errorCode, loadDirectory } = useFileDirectory(device, queryPath)
   const preview = useFilePreview(device, setPath)
   const { pinnedFolders, pinFolder, unpinFolder } = usePinnedFolders(device.id)
   const {
@@ -113,6 +113,15 @@ export function FilesProvider({ children }: FilesProviderProps) {
     handleTogglePinEntry,
     handleSidebarUnpin,
     handleRenameEntry,
+    copyItems,
+    cutItems,
+    pasteClipboard,
+    dropItems,
+    resolveConflict,
+    setConflictDialog,
+    pasteDisabledReason,
+    conflictDialog,
+    pasting,
     isDialogOpen,
   } = operations
 
@@ -202,16 +211,31 @@ export function FilesProvider({ children }: FilesProviderProps) {
 
   const directoryValue = useMemo<FilesDirectoryValue>(
     () => ({
+      deviceId: device.id,
       currentPath,
       queryPath,
       data,
       entries: directoryEntries,
       sortedAndFilteredEntries,
       loading,
+      firstLoad,
       error,
+      errorCode,
       pinnedFolders,
     }),
-    [currentPath, queryPath, data, directoryEntries, sortedAndFilteredEntries, loading, error, pinnedFolders]
+    [
+      device.id,
+      currentPath,
+      queryPath,
+      data,
+      directoryEntries,
+      sortedAndFilteredEntries,
+      loading,
+      firstLoad,
+      error,
+      errorCode,
+      pinnedFolders,
+    ]
   )
 
   const previewValue = useMemo<FilesPreviewValue>(
@@ -276,6 +300,8 @@ export function FilesProvider({ children }: FilesProviderProps) {
       newName,
       isDialogOpen,
       terminal,
+      conflictDialog,
+      pasting,
     }),
     [
       searchQuery,
@@ -289,6 +315,8 @@ export function FilesProvider({ children }: FilesProviderProps) {
       newName,
       isDialogOpen,
       terminal,
+      conflictDialog,
+      pasting,
     ]
   )
 
@@ -326,6 +354,13 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSidebarUnpin,
       openTerminal,
       closeTerminal,
+      copyItems,
+      cutItems,
+      pasteClipboard,
+      dropItems,
+      resolveConflict,
+      setConflictDialog,
+      pasteDisabledReason,
     }),
     [
       navigateTo,
@@ -359,6 +394,13 @@ export function FilesProvider({ children }: FilesProviderProps) {
       handleSidebarUnpin,
       openTerminal,
       closeTerminal,
+      copyItems,
+      cutItems,
+      pasteClipboard,
+      dropItems,
+      resolveConflict,
+      setConflictDialog,
+      pasteDisabledReason,
     ]
   )
 

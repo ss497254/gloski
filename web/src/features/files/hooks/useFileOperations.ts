@@ -1,9 +1,13 @@
-import { unwrap, type FileEntry, type PinnedFolder } from '@/shared/api'
+import { unwrap, type CopyMode, type CopyResult, type FileEntry, type PinnedFolder } from '@/shared/api'
 import type { DeviceClient } from '@/shared/lib/device'
 import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
+import { clipboardAfterPaste, describeItems, pasteBlockReason, pasteMode } from '../lib/clipboard'
 import { getParentPath, joinPath } from '../lib/file-utils'
 import { useFilesStore } from '../stores/files'
+import { usePaste, type PasteRequest, type PendingPaste } from './usePaste'
+
+export type { PendingPaste }
 
 interface UseFileOperationsOptions {
   device: DeviceClient
@@ -39,6 +43,9 @@ export function useFileOperations({
 }: UseFileOperationsOptions) {
   const selectedPaths = useFilesStore((s) => s.selectedPaths)
   const clearSelection = useFilesStore((s) => s.clearSelection)
+  const clipboard = useFilesStore((s) => s.clipboard)
+  const setClipboard = useFilesStore((s) => s.setClipboard)
+  const notifyListingsChanged = useFilesStore((s) => s.notifyListingsChanged)
 
   const [newFolderDialog, setNewFolderDialog] = useState(false)
   const [newFileDialog, setNewFileDialog] = useState(false)
@@ -230,6 +237,97 @@ export function useFileOperations({
     [unpinFolder]
   )
 
+  const copyItems = useCallback(
+    (items: string[]) => {
+      if (items.length === 0) return
+      setClipboard({ mode: 'copy', items, deviceId: device.id })
+      toast.success(`Copied ${describeItems(items)}. Paste with Ctrl+V or the Paste button.`)
+    },
+    [device.id, setClipboard]
+  )
+
+  const cutItems = useCallback(
+    (items: string[]) => {
+      if (items.length === 0) return
+      setClipboard({ mode: 'cut', items, deviceId: device.id })
+      toast.success(`Cut ${describeItems(items)}. Paste to move.`)
+    },
+    [device.id, setClipboard]
+  )
+
+  const onCopied = useCallback(
+    (request: PasteRequest, result: CopyResult) => {
+      if (request.mode === 'move') {
+        // Only items that actually moved lose their tabs.
+        closePaths(result.results.filter((item) => item.status === 'ok').map((item) => item.path))
+        clearSelection()
+      }
+      if (request.fromClipboard) setClipboard(clipboardAfterPaste(useFilesStore.getState().clipboard, result))
+      // The split view's second list may show the source or the destination too.
+      notifyListingsChanged()
+      void loadDirectory(currentPath)
+    },
+    [currentPath, loadDirectory, closePaths, clearSelection, setClipboard, notifyListingsChanged]
+  )
+
+  // A cross-device operation runs on the master; the listing refreshes when it
+  // finishes (useRefreshOnFileOp). A cut is used up once the move has started:
+  // the master deletes each source item only after it copied completely.
+  const onStarted = useCallback(
+    (request: PasteRequest) => {
+      if (request.fromClipboard && useFilesStore.getState().clipboard?.mode === 'cut') setClipboard(null)
+      if (request.mode === 'move') clearSelection()
+    },
+    [clearSelection, setClipboard]
+  )
+
+  // Open tabs belong to this device, so only a move of its own items can lose edits.
+  const confirmMove = useCallback(
+    (request: PasteRequest) => request.sourceDeviceId !== device.id || confirmDiscard(request.items),
+    [device.id, confirmDiscard]
+  )
+
+  const { paste, conflictDialog, setConflictDialog, resolveConflict, pasting } = usePaste({
+    device,
+    confirmMove,
+    onCopied,
+    onStarted,
+  })
+  const pasteClipboard = useCallback(
+    (destination?: string) => {
+      if (!clipboard) return
+      void paste({
+        items: clipboard.items,
+        destination: destination ?? currentPath,
+        mode: pasteMode(clipboard),
+        sourceDeviceId: clipboard.deviceId,
+        fromClipboard: true,
+      })
+    },
+    [clipboard, currentPath, paste]
+  )
+
+  const dropItems = useCallback(
+    (items: string[], destination: string, mode: CopyMode, sourceDeviceId: string = device.id) => {
+      void paste({ items, destination, mode, sourceDeviceId, fromClipboard: false })
+    },
+    [device.id, paste]
+  )
+
+  const pasteDisabledReason = useCallback(
+    (destination?: string): string | null => {
+      if (!clipboard) return 'Nothing to paste'
+      return pasteBlockReason(
+        clipboard.items,
+        pasteMode(clipboard),
+        destination ?? currentPath,
+        clipboard.deviceId,
+        device.id
+      )
+    },
+    [clipboard, currentPath, device.id]
+  )
+
   const handleRenameEntry = useCallback((entry: FileEntry) => {
     setRenameDialog(entry)
     setNewName(entry.name)
@@ -263,6 +361,16 @@ export function useFileOperations({
     handleTogglePinEntry,
     handleSidebarUnpin,
     handleRenameEntry,
-    isDialogOpen: !!newFolderDialog || !!newFileDialog || !!deleteDialog || !!renameDialog || bulkDeleteDialog,
+    copyItems,
+    cutItems,
+    pasteClipboard,
+    dropItems,
+    resolveConflict,
+    pasteDisabledReason,
+    conflictDialog,
+    setConflictDialog,
+    pasting,
+    isDialogOpen:
+      !!newFolderDialog || !!newFileDialog || !!deleteDialog || !!renameDialog || bulkDeleteDialog || !!conflictDialog,
   }
 }

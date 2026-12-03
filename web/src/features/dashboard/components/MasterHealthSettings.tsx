@@ -1,54 +1,22 @@
 import { StatusMark } from '@/shared/components'
 import { cn, formatRelativeTime } from '@/shared/lib/utils'
 import { useMasterHealth } from '@/shared/tower'
-import type { DiagnosisStatus, SelfTestLine, SelfTestResult } from '@/shared/tower/types'
+import type { DiagnosisStatus, SelfTestResult } from '@/shared/tower/types'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Spinner } from '@/ui/spinner'
-import { ChevronDown, AlertTriangle, CheckCircle2, CircleDashed, Copy, RefreshCw, XCircle } from 'lucide-react'
+import { ChevronDown, Copy, RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
 import { toast } from 'sonner'
-import { groupSections, sectionSummary, sectionTone } from './master-health-utils'
+import { HealthLine, StatusIcon } from './HealthLine'
+import { countStatus, groupSections, sectionSummary, sectionTone } from './master-health-utils'
 
 const toneClasses: Record<DiagnosisStatus, string> = {
   ok: 'border-success/30 bg-success/5',
   warning: 'border-warning/30 bg-warning/5',
   critical: 'border-destructive/30 bg-destructive/5',
   skipped: 'border-border bg-muted/30',
-}
-
-function StatusIcon({ status }: { status: DiagnosisStatus }) {
-  switch (status) {
-    case 'ok':
-      return <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-    case 'warning':
-      return <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-    case 'critical':
-      return <XCircle className="h-4 w-4 shrink-0 text-destructive" />
-    default:
-      return <CircleDashed className="h-4 w-4 shrink-0 text-muted-foreground/60" />
-  }
-}
-
-function Line({ line }: { line: SelfTestLine }) {
-  return (
-    <li className={cn('flex gap-3 px-4 py-3', line.status === 'skipped' && 'opacity-60')}>
-      <StatusIcon status={line.status} />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <span className="text-sm font-medium text-foreground">{line.title}</span>
-          <span className="text-[10px] uppercase tracking-wider text-muted-foreground">{line.status}</span>
-        </div>
-        <p className="text-sm text-muted-foreground">{line.summary}</p>
-        {line.detail && (
-          <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 px-2 py-1 font-mono text-[11px] text-muted-foreground">
-            {line.detail}
-          </pre>
-        )}
-      </div>
-    </li>
-  )
 }
 
 function verdict(result: SelfTestResult): string {
@@ -77,8 +45,10 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
       '',
       ...groupSections(result.lines).flatMap((section) => [
         `${section.name} — ${sectionSummary(section.lines)}`,
-        ...section.lines.map(
-          (line) => `  [${line.status}] ${line.title}: ${line.summary}${line.detail ? `\n      ${line.detail}` : ''}`
+        ...section.lines.map((line) =>
+          line.hidden_by
+            ? `  [hidden] ${line.title}: caused by ${line.hidden_by}`
+            : `  [${line.status}] ${line.title}: ${line.summary}${line.detail ? `\n      ${line.detail}` : ''}${line.advice ? `\n      What to do: ${line.advice}` : ''}`
         ),
         '',
       ]),
@@ -130,8 +100,7 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
           <div className="min-w-0">
             <p className="text-sm font-medium text-foreground">{verdict(result)}</p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {result.lines.filter((line) => line.status === 'warning').length} warnings ·{' '}
-              {result.lines.filter((line) => line.status === 'critical').length} failed · updated{' '}
+              {countStatus(result.lines, 'warning')} warnings · {countStatus(result.lines, 'critical')} failed · updated{' '}
               {formatRelativeTime(result.generated_at)}
             </p>
           </div>
@@ -155,7 +124,7 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
                 </summary>
                 <ul className="divide-y divide-border/70 border-t border-border">
                   {section.lines.map((line) => (
-                    <Line key={line.key} line={line} />
+                    <HealthLine key={line.key} line={line} />
                   ))}
                 </ul>
               </details>

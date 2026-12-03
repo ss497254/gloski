@@ -1,9 +1,20 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import type { FilesClipboard } from '../lib/clipboard'
+import { selectRangeFrom, toggleIn } from '../lib/selection'
 
 type ViewMode = 'list' | 'grid'
 type SortBy = 'name' | 'size' | 'modified'
 type SortOrder = 'asc' | 'desc'
+
+/** The main file list, or the second list of the desktop split view. */
+export type PaneId = 'main' | 'split'
+
+/** Where a drag inside the files page started. */
+export interface DragSource {
+  deviceId: string
+  pane: PaneId
+}
 
 interface FilesState {
   // Selection state (not persisted)
@@ -14,6 +25,23 @@ interface FilesState {
   clearSelection: () => void
   selectRange: (allPaths: string[], targetPath: string) => void
   isSelected: (path: string) => boolean
+
+  // Clipboard (not persisted, kept across folders and after a copy-paste)
+  clipboard: FilesClipboard | null
+  setClipboard: (clipboard: FilesClipboard | null) => void
+
+  // Items being dragged inside the list (not persisted). dataTransfer cannot
+  // be read during dragover, so drop targets read this instead.
+  dragItems: string[] | null
+  dragSource: DragSource | null
+  setDragItems: (items: string[] | null, source?: DragSource | null) => void
+
+  // Desktop split view: a second list with its own device and folder.
+  splitOpen: boolean
+  setSplitOpen: (open: boolean) => void
+  // Bumped after a copy or move so both panes reload their listing.
+  listingsChanged: number
+  notifyListingsChanged: () => void
 
   // View preferences (persisted locally)
   viewMode: ViewMode
@@ -38,15 +66,7 @@ export const useFilesStore = create<FilesState>()(
       lastSelectedPath: null,
 
       toggleSelection: (path) => {
-        set((state) => {
-          const newSet = new Set(state.selectedPaths)
-          if (newSet.has(path)) {
-            newSet.delete(path)
-          } else {
-            newSet.add(path)
-          }
-          return { selectedPaths: newSet, lastSelectedPath: path }
-        })
+        set((state) => ({ selectedPaths: toggleIn(state.selectedPaths, path), lastSelectedPath: path }))
       },
 
       selectAll: (paths) => {
@@ -59,31 +79,27 @@ export const useFilesStore = create<FilesState>()(
 
       selectRange: (allPaths, targetPath) => {
         const { lastSelectedPath, selectedPaths } = get()
-        if (!lastSelectedPath) {
-          set({ selectedPaths: new Set([targetPath]), lastSelectedPath: targetPath })
-          return
-        }
-
-        const startIdx = allPaths.indexOf(lastSelectedPath)
-        const endIdx = allPaths.indexOf(targetPath)
-
-        if (startIdx === -1 || endIdx === -1) {
-          set({ selectedPaths: new Set([targetPath]), lastSelectedPath: targetPath })
-          return
-        }
-
-        const [from, to] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
-        const rangePaths = allPaths.slice(from, to + 1)
-
-        const newSet = new Set(selectedPaths)
-        rangePaths.forEach((p) => newSet.add(p))
-
-        set({ selectedPaths: newSet, lastSelectedPath: targetPath })
+        set({
+          selectedPaths: selectRangeFrom(allPaths, lastSelectedPath, targetPath, selectedPaths),
+          lastSelectedPath: targetPath,
+        })
       },
 
       isSelected: (path) => {
         return get().selectedPaths.has(path)
       },
+
+      clipboard: null,
+      setClipboard: (clipboard) => set({ clipboard }),
+
+      dragItems: null,
+      dragSource: null,
+      setDragItems: (dragItems, source = null) => set({ dragItems, dragSource: dragItems ? source : null }),
+
+      splitOpen: false,
+      setSplitOpen: (splitOpen) => set({ splitOpen }),
+      listingsChanged: 0,
+      notifyListingsChanged: () => set((state) => ({ listingsChanged: state.listingsChanged + 1 })),
 
       // View preferences
       viewMode: 'list',
@@ -108,6 +124,7 @@ export const useFilesStore = create<FilesState>()(
         sortBy: state.sortBy,
         sortOrder: state.sortOrder,
         sidebarOpen: state.sidebarOpen,
+        splitOpen: state.splitOpen,
       }),
     }
   )

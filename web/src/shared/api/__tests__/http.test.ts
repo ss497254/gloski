@@ -22,6 +22,16 @@ describe('HttpClient', () => {
     globalThis.fetch = originalFetch
   })
 
+  test('tells the master which dashboard area called', async () => {
+    const client = new HttpClient({ url: 'http://localhost:3000' })
+
+    await client.request('/devices')
+
+    const init = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0][1] as RequestInit
+    const header = (init.headers as Record<string, string>)['X-Gloski-Client']
+    expect(header === 'web' || header?.startsWith('web:')).toBe(true)
+  })
+
   test('sends GET request with correct URL and auth header (apiKey)', async () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'test-key' })
 
@@ -154,6 +164,34 @@ describe('HttpClient', () => {
       expect(e).toBeInstanceOf(GloskiError)
       expect((e as GloskiError).status).toBe(404)
       expect((e as GloskiError).message).toBe('File not found')
+    }
+  })
+
+  test('keeps the code and data of an error body (409 file_exists conflicts)', async () => {
+    globalThis.fetch = mock(() =>
+      Promise.resolve(
+        mockResponse(
+          {
+            success: false,
+            error: '1 item(s) already exist in /dst',
+            code: 'file_exists',
+            data: { conflicts: ['a.txt'] },
+          },
+          409
+        )
+      )
+    )
+
+    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
+
+    try {
+      await client.post('/files/copy', { items: ['/src/a.txt'], destination: '/dst' })
+      expect(true).toBe(false)
+    } catch (e) {
+      expect(e).toBeInstanceOf(GloskiError)
+      expect((e as GloskiError).status).toBe(409)
+      expect((e as GloskiError).code).toBe('file_exists')
+      expect((e as GloskiError).details).toEqual({ conflicts: ['a.txt'] })
     }
   })
 

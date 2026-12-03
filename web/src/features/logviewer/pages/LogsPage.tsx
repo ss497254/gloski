@@ -8,13 +8,15 @@ import { Skeleton } from '@/ui/skeleton'
 import { CircleAlert, Pause, Play, RefreshCw, ScrollText, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { LogActivity } from '../components/LogActivity'
 import { LogDetail } from '../components/LogDetail'
 import { LogList } from '../components/LogList'
+import { LogTrace } from '../components/LogTrace'
 import { useLogs, type LogFilters } from '../hooks/useLogs'
 import { logOrigin, sortByTime } from '../lib/logs'
 
 const SEARCH_DELAY_MS = 300
-const filterKeys = ['q', 'level', 'device', 'source', 'trace'] as const
+const filterKeys = ['q', 'level', 'device', 'source', 'trace', 'kind', 'code'] as const
 type FilterKey = (typeof filterKeys)[number]
 
 /**
@@ -35,6 +37,8 @@ export function LogsPage() {
       device: params.get('device') ?? '',
       source: params.get('source') ?? '',
       trace: params.get('trace') ?? '',
+      kind: params.get('kind') ?? '',
+      code: params.get('code') ?? '',
     }),
     [params]
   )
@@ -69,7 +73,16 @@ export function LogsPage() {
 
   const shown = useMemo(() => sortByTime(entries), [entries])
   const deviceNames = useMemo(() => new Map(devices.map((device) => [device.id, device.name])), [devices])
+  // Codes offered in the filter are the ones seen in the loaded lines, plus the
+  // one in the URL, so the list never names a code that matches nothing.
+  const codes = useMemo(() => {
+    const seen = new Set(entries.map((entry) => entry.code).filter((code): code is string => !!code))
+    if (filters.code) seen.add(filters.code)
+    return [...seen].sort()
+  }, [entries, filters.code])
   const filtered = filterKeys.some((key) => params.has(key))
+  const view = params.get('view') ?? 'lines'
+  const setView = (next: string) => setParams((current) => { const p = new URLSearchParams(current); p.set('view', next); return p }, { replace: true })
   // LogList's infinite-scroll effect depends on this callback's identity;
   // a fresh closure on every render re-triggers loadOlder constantly.
   const handleLoadOlder = useCallback(() => void loadOlder(), [loadOlder])
@@ -94,6 +107,13 @@ export function LogsPage() {
           <Button variant="outline" size="sm" onClick={() => void refresh()}>
             <RefreshCw /> <span className="hidden sm:inline">Refresh</span>
           </Button>
+          <div className="flex gap-1">
+            {(['lines', 'trace', 'metrics'] as const).map((item) => (
+              <Button key={item} variant={view === item ? 'secondary' : 'outline'} size="sm" onClick={() => setView(item)}>
+                {item === 'lines' ? 'Lines' : item === 'trace' ? 'Trace' : 'Metrics'}
+              </Button>
+            ))}
+          </div>
         </>
       }
     >
@@ -141,10 +161,41 @@ export function LogsPage() {
             <NativeSelectOption value="agent">Agents only</NativeSelectOption>
           </NativeSelect>
         </div>
+        <div className="w-full sm:w-44">
+          <NativeSelect aria-label="Kind" value={filters.kind} onChange={(e) => setFilter({ kind: e.target.value })}>
+            <NativeSelectOption value="">Logs and spans</NativeSelectOption>
+            <NativeSelectOption value="log">Logs only</NativeSelectOption>
+            <NativeSelectOption value="span">Spans only</NativeSelectOption>
+          </NativeSelect>
+        </div>
+        {codes.length > 0 && (
+          <div className="w-full sm:w-52">
+            <NativeSelect
+              aria-label="Error code"
+              value={filters.code}
+              onChange={(e) => setFilter({ code: e.target.value, level: e.target.value ? 'debug' : filters.level })}
+            >
+              <NativeSelectOption value="">Any error code</NativeSelectOption>
+              {codes.map((code) => (
+                <NativeSelectOption key={code} value={code}>
+                  {code}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
         {filters.trace && (
           <Badge variant="info" className="gap-1 font-mono">
             trace {filters.trace.slice(0, 8)}
             <button type="button" aria-label="Stop following this trace" onClick={() => setFilter({ trace: '' })}>
+              <X className="size-3" />
+            </button>
+          </Badge>
+        )}
+        {filters.code && (
+          <Badge variant="warning" className="gap-1 font-mono">
+            code {filters.code}
+            <button type="button" aria-label="Show every error code" onClick={() => setFilter({ code: '' })}>
               <X className="size-3" />
             </button>
           </Badge>
@@ -182,6 +233,10 @@ export function LogsPage() {
                 : 'Nothing has been logged yet.'
             }
           />
+        ) : view === 'trace' ? (
+          <LogTrace entries={shown} />
+        ) : view === 'metrics' ? (
+          <LogActivity entries={shown} />
         ) : (
           <LogList
             entries={shown}
@@ -205,6 +260,11 @@ export function LogsPage() {
         }}
         onShowDevice={(device) => {
           setFilter({ device })
+          setSelected(null)
+        }}
+        onShowCode={(code) => {
+          // Failures with one code are rare and often warnings: show every level.
+          setFilter({ code, level: 'debug' })
           setSelected(null)
         }}
       />

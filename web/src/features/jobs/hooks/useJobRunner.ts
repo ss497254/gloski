@@ -4,7 +4,6 @@ import {
   runScript,
   updateScriptTarget,
   useScriptLibrary,
-  type DisconnectOverride,
   type RestartPolicy,
   type Script,
 } from '@/shared/tower'
@@ -49,8 +48,6 @@ export function useJobRunner() {
 
   const [schedule, setSchedule] = useState('')
   const [restartPolicy, setRestartPolicy] = useState<RestartPolicy>('on-failure')
-  const [killOnAgentExit, setKillOnAgentExit] = useState(true)
-  const [onDisconnect, setOnDisconnect] = useState<DisconnectOverride>('inherit')
   const [stopCommand, setStopCommand] = useState('')
   const [busy, setBusy] = useState(false)
   const [pendingRun, setPendingRun] = useState<PendingRun | null>(null)
@@ -69,8 +66,6 @@ export function useJobRunner() {
         setSaveToLibrary(false)
         setSchedule('')
         setRestartPolicy('on-failure')
-        setKillOnAgentExit(true)
-        setOnDisconnect('inherit')
         setStopCommand('')
         return
       }
@@ -85,8 +80,6 @@ export function useJobRunner() {
       setSaveToLibrary(true)
       setSchedule(sc.schedule || '')
       setRestartPolicy(sc.restart_policy)
-      setKillOnAgentExit(sc.kill_on_agent_exit)
-      setOnDisconnect(sc.on_disconnect)
       setStopCommand(sc.stop_command || '')
       if (mode !== 'once' || Boolean(target?.cwd_override || sc.cwd)) {
         setShowOptions(true)
@@ -170,8 +163,6 @@ export function useJobRunner() {
           command: command.trim(),
           cwd: cwd.trim() || undefined,
           enabled: true,
-          kill_on_agent_exit: killOnAgentExit,
-          on_disconnect: onDisconnect,
           device_ids: [deviceId],
         })
         // Adopt the saved script before starting it: if the start fails, the
@@ -200,9 +191,7 @@ export function useJobRunner() {
       }
 
       const job = await startJob(command, cwd.trim() || undefined, {
-        detach: !killOnAgentExit,
         stop_command: stopCommand.trim() || undefined,
-        on_disconnect: onDisconnect,
       })
       if (job) {
         toast.success('Script started')
@@ -261,8 +250,6 @@ export function useJobRunner() {
         runMode,
         schedule,
         restartPolicy,
-        killOnAgentExit,
-        onDisconnect,
         stopCommand,
       }
       const saved = loadedScript
@@ -313,7 +300,6 @@ export function useJobRunner() {
   /** Switching mode on a new command picks that mode's usual defaults. */
   const changeRunMode = (next: RunMode) => {
     setRunMode(next)
-    if (!loadedScript) setKillOnAgentExit(next !== 'service')
     if (next !== 'once') setShowOptions(true)
   }
 
@@ -347,10 +333,6 @@ export function useJobRunner() {
     setSchedule,
     restartPolicy,
     setRestartPolicy,
-    killOnAgentExit,
-    setKillOnAgentExit,
-    onDisconnect,
-    setOnDisconnect,
     stopCommand,
     setStopCommand,
     saveToLibrary,

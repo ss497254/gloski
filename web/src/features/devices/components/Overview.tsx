@@ -418,14 +418,6 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
                 {device.version || 'dev'} · {stats.goroutines} goroutines
               </span>
             </div>
-            <div className="flex items-center justify-between gap-4 py-2">
-              <span className="text-muted-foreground">Disconnect policy</span>
-              <span className="text-foreground">
-                {device.on_disconnect === 'stop_after_grace'
-                  ? `Stop after ${device.disconnect_grace_sec ?? 60}s`
-                  : 'Keep services running'}
-              </span>
-            </div>
           </CardContent>
         </Card>
 
