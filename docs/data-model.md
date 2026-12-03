@@ -2,9 +2,7 @@
 
 All durable fleet state is in the master's SQLite database. Agents keep no
 durable fleet state: credentials, running jobs, terminals and buffered output
-live only in memory. Detached managed services are the one on-device exception:
-they keep metadata and their own output log in a temporary directory so they can
-be adopted after an agent restart.
+live only in memory, and every process an agent starts ends with it.
 
 ## Where the data lives
 
@@ -44,18 +42,16 @@ rotates its token and keeps its ID.
 | `url` | Display label (`grpc://agent`) |
 | `token` | Device token, unique; rotated on every register |
 | `hostname`, `platform`, `version` | Reported by the agent |
-| `stats_json` | Last saved device stats snapshot marshalled as JSON |
 | `created_at`, `last_seen`, `updated_at` | Timestamps; see below for when `last_seen` is written |
 | `deploy_id` | Link to `deployments.id`, empty for unmanaged devices |
 | `master` | `1` for the master's own device |
 | `machine_id` | Agent-reported machine identity; stored but not returned by the API |
-| `on_disconnect`, `disconnect_grace_sec` | Agent disconnect policy (`keep_running` or `stop_after_grace`) and grace seconds |
 | `offline_since`, `offline_reason` | When and why the device went offline; cleared on reconnect |
 
-Heartbeats do not write this row. The registry keeps each device's latest
-stats and last-seen time in memory and saves them to `stats_json` and
-`last_seen` once a minute and when the device goes offline, so the row is at
-most a minute behind what the API returns.
+Heartbeats do not write this row, and device stats are never stored. The
+registry keeps each device's latest stats and last-seen time in memory and
+writes `last_seen` when the device goes offline and when the master stops.
+After a master restart a device shows no stats until its agent reports again.
 
 `status` is not a column. It is computed: online while the agent stream is
 connected, otherwise offline. Systems without a live connection check fall back
@@ -68,7 +64,8 @@ One row per SSH installation. Tokens are never stored here.
 | Column | Meaning |
 |---|---|
 | `id` | UUID |
-| `name`, `host`, `ssh_user`, `ssh_port`, `agent_port`, `master_url` | Install target |
+| `name`, `host`, `ssh_user`, `ssh_port`, `master_url` | Install target |
+| `agent_port` | Unused; kept so older databases need no migration. New rows write `0`. |
 | `status` | See below |
 | `remote_pid` | PID reported by the install script |
 | `device_id` | Set when the device enrolls |
@@ -80,45 +77,31 @@ Statuses: `pending` (record created), `running` (install succeeded),
 `stopped` (owner stopped it; the lifecycle loop leaves it alone), `failed`
 (install or stop failed).
 
-### `check_results`
+### Kept in memory, not in the database
 
-One row per run of a check or native probe. A check that does not apply to a
-device records `skipped`, and a check that has never run has no row at all.
-Neither looks like a failure.
+These change every few seconds and are cheap to rebuild, so the master keeps
+them in memory only. They start empty after a master restart.
 
-| Column | Meaning |
-|---|---|
-| `id` | Autoincrement; breaks ties within the same `ran_at` |
-| `check_id`, `device_id` | The pair this result belongs to |
-| `status` | `ok`, `warning`, `critical`, `skipped` or `unknown` |
-| `summary` | One factual summary line |
-| `details_json` | Ordered key/value details |
-| `ran_at` | When the check ran |
-| `duration_ms` | How long it took |
-| `interval_ns` | The check's schedule at run time; staleness is `now - ran_at > 2 × interval` |
+- **Check results** (`internal/checks/store.go`): the newest 20 runs per
+  `(check_id, device_id)` pair, each with `status` (`ok`, `warning`,
+  `critical`, `skipped`, `unknown`), one summary line, ordered details,
+  `ran_at`, duration and the check's interval. Staleness is
+  `now - ran_at > 2 × interval`. A check that does not apply records
+  `skipped`; one that never ran has no entry. Native probes
+  (`GLOSKI_PROBES`) store one aggregated result per (device, check, interval).
+- **Metric samples** (`internal/metrics/store.go`): at most one value per
+  (device, metric) every ten seconds, for the last hour. Metric names are
+  `cpu`, `memory`, `swap`, `load1`, `network_rx`, `network_tx` and
+  `disk:<mount_point>`; values are % for CPU, memory, swap and disks, load1,
+  and bytes/sec for network rates.
+- **Live device stats** (`internal/fleet`): the latest heartbeat per device.
 
-Native probes (`GLOSKI_PROBES`) write into this table: one aggregated result per
-(device, check, interval), computed from a bounded in-memory window of recent
-runs. An index on `(check_id, device_id, ran_at DESC, id DESC)` keeps latest
-result and short history reads fast. A daily maintenance pass prunes check
-history to the newest 20 rows per `(check_id, device_id)` pair.
-
-### `metric_samples`
-
-One row per metric value recorded from a device heartbeat. The master writes at
-most one sample per (device, metric) every ten seconds, keeping a rolling
-1-hour window.
-
-| Column | Meaning |
-|---|---|
-| `device_id`, `metric` | The series this value belongs to |
-| `ts` | When the master sampled it (UTC) |
-| `day` | `ts` formatted as `YYYY-MM-DD` |
-| `value` | Metric value (% for CPU, memory, swap, disks; load1; bytes/sec for network rates) |
-
-Metric names are `cpu`, `memory`, `swap`, `load1`, `network_rx`, `network_tx`,
-and `disk:<mount_point>`. Samples older than one hour are pruned on write and
-during the daily maintenance pass.
+Removing a device drops its entries from all three. Migration 3 dropped the
+`check_results`, `metric_samples` and `agent_job_logs` tables and
+`devices.stats_json`, then ran `VACUUM` so the file shrinks. Migration 4 dropped
+`devices.on_disconnect`, `devices.disconnect_grace_sec`,
+`scripts.kill_on_agent_exit`, `scripts.on_disconnect` and `agent_jobs.detached`
+when agents stopped outliving the master.
 
 ### `device_actions`
 
@@ -150,7 +133,7 @@ A command the master owns.
 | `script_id`, `run_kind` | Optional link to `scripts.id` and run origin (`adhoc`, `task`, `schedule`, `service`) |
 | `command`, `cwd` | What to run |
 | `status` | See below |
-| `pid`, `detached` | Remote OS PID and whether the run is detached from `gloski-agent` |
+| `pid` | Remote OS PID |
 | `exit_code` | Agent-reported; `0` until a result arrives |
 | `error` | Failure text, if any |
 | `created_at`, `started_at`, `finished_at` | Timestamps |
@@ -165,8 +148,7 @@ and their per-device target state:
 
 - `scripts`: `id`, `name`, `kind` (`task` | `service`), `command`, `cwd`,
   `stop_command`, `schedule` (duration or 5-field cron), `enabled`,
-  `restart_policy` (`never` | `on-failure` | `always`), `kill_on_agent_exit`,
-  `on_disconnect` (`inherit` | `keep_running` | `stop_after_grace`),
+  `restart_policy` (`never` | `on-failure` | `always`),
   `timeout_sec`, `confirm_before_run`, `exclusive`, `params_json`,
   `last_scheduled_at`, `created_at`, `updated_at`.
   - `timeout_sec` kills a run after the given number of seconds; `exclusive`
@@ -181,23 +163,25 @@ and their per-device target state:
   `consecutive_failures`, `next_restart_at`, `last_run_at`, `last_status`,
   `last_error`.
 
-### `agent_job_logs`
+### Job output files
 
-One row per streamed output chunk.
-
-| Column | Meaning |
-|---|---|
-| `id` | Autoincrement, orders chunks |
-| `job_id` | Owning job |
-| `chunk` | Raw bytes, stdout or stderr |
-| `stderr` | `1` for stderr and for synthetic gap/truncation notices |
-| `start_offset`, `end_offset` | Contiguous byte range `[start_offset, end_offset)` for delta streaming and tail/before/after pagination |
-| `created_at` | Timestamp |
+Job output is not in the database. Each job has one file,
+`<data_dir>/job-logs/<job_id>.log`, holding its raw stdout and stderr in
+arrival order, plus the gap and truncation notices the master inserts. A byte
+offset in the file is the offset the log API and `job.log` deltas use;
+`agent_jobs.log_bytes` is the authoritative length, and each chunk is written
+at that offset, so bytes left by an interrupted write are overwritten. The file
+is removed when the job is deleted or pruned or its device is removed. These
+files are not part of the nightly backup. The `agent_job_logs` table from
+earlier versions is no longer read or written.
 
 ### `tower_settings`
 
-Key/value overrides (`log_level`, `device_timeout`, `deploy_timeout`) saved via
-`PATCH /api/tower/settings` and re-applied when the master starts.
+Key/value overrides (`log_level`, `observability_level`, `device_timeout`,
+`deploy_timeout`, `agent_grpc_url`, `agent_grace`, `heartbeat_interval`,
+`ssh_key_file`, and `allowed_origins` and `probes` as JSON) saved via
+`PATCH /api/tower/settings` and re-applied when the master starts. A key
+pinned by the config file or environment is neither loaded nor written.
 
 | Column | Meaning |
 |---|---|
@@ -216,6 +200,12 @@ pending ──▶ running ──▶ finished
    └──────────────────▶ failed       (command could not be sent)
 pending/running ──────▶ abandoned    (agent no longer holds it after reconnect)
 ```
+
+An abandoned job's error says why: `agent exited: away from the master for
+more than <grace>` when the device was away longer than the grace period (the
+agent stopped its jobs and exited, or the device was off), otherwise `agent
+restarted`. A service whose job was abandoned is started again by the
+reconciler whatever its restart policy.
 
 Terminal states are final so late results cannot overwrite them. Deleting a
 device deletes its jobs and logs. Each job keeps at most 10 MB of log; the

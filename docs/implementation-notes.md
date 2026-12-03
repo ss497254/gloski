@@ -85,8 +85,9 @@ same commit.
 |---|---|---|
 | Job output chunking | `agent/agent_jobs.go` | up to 32 KB or 100 ms |
 | Buffered output across a dropped stream | `agent/agent_jobs.go` | 4 MB |
-| Detached service log rotation | `agent/agent_services.go` | 10 MB |
-| Service stop grace / disconnect grace | `agent/agent_services.go` | 5 s / 60 s |
+| Job stop grace (SIGTERM to SIGKILL) | `agent/agent_jobs.go` | 5 s |
+| Stop command on cancel / on agent exit | `agent/agent_lifetime.go` | 10 s / 3 s |
+| Master grace period (agent exits without the master) | `master/tower_settings.go`, `agent/agent_lifetime.go` | 5 min default, 1 min to 24 h |
 | Installed agent log rotation | `agentdist/install-agent.sh` | 1 MB |
 | Process list | `agent/agent_files.go` | one `/proc` read per returned row; owner and command filled only for rows shown |
 

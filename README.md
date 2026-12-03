@@ -6,12 +6,25 @@ including itself.
 
 ## Quick start
 
-Prerequisites: Go 1.26+, Bun.
+Prerequisites: Go 1.26+ and Bun, only to build.
 
 ```bash
 make build
-GLOSKI_MASTER_WEB_DIR="$PWD/web/dist" bin/gloski
+./bin/gloski
 ```
+
+Open <http://127.0.0.1:8080>. The dashboard and the agent builds for every
+architecture are inside the single `bin/gloski`; state goes to `./data`. To
+choose a different directory, address or port:
+
+```bash
+./bin/gloski setup                      # asks a few questions, writes data/config.json
+./bin/gloski -data /srv/gloski -port 1234
+./bin/gloski service install -now       # optional systemd user service
+```
+
+In the repository, `make start` builds everything and runs the same binary on
+port 1234 with `./data`; `make stop` stops it.
 
 Open the dashboard, then use **Deploy agent** to install the agent on a Tailnet
 device over SSH. The master then keeps that agent running and up to date: if it
@@ -31,8 +44,8 @@ See [Control Tower](docs/tower.md) for setup and configuration.
   Tailnet remotely)
 
 The browser talks only to the master over HTTP/WS. Master and agents use one
-bidirectional gRPC stream; the agent port also answers plain HTTP health checks
-on the same listener.
+bidirectional gRPC stream; the agent port also carries the plain HTTP requests
+used for health checks and one-time file transfers.
 
 ## Code layout
 
@@ -47,8 +60,8 @@ installation in `server/internal/provisioning`. See
 |----------|---------|-------------|
 | `GLOSKI_MODE` | `master` | `master` or `agent` |
 | `GLOSKI_HOST` / `GLOSKI_PORT` | `127.0.0.1:8080` | Dashboard listener |
-| `GLOSKI_DATA_DIR` | `~/.gloski/data` | Database, tokens, socket, known_hosts |
-| `GLOSKI_MASTER_WEB_DIR` | `web/dist` | Built SPA |
+| `GLOSKI_DATA_DIR` | `./data` | Database, tokens, socket, known_hosts |
+| `GLOSKI_MASTER_WEB_DIR` | (embedded) | Optional dashboard directory; the built dashboard is compiled into `gloski` |
 | `GLOSKI_MASTER_AGENT_BINARY` | next to master | Agent binary used only when the master was built without embedded agents |
 | `GLOSKI_MASTER_AGENT_GRPC_PORT` | `9090` | Remote agent gRPC port |
 | `GLOSKI_API_KEY` | (none) | Optional dashboard API auth |

@@ -27,7 +27,7 @@ You need two terminals:
 **Terminal 1 - Backend:**
 ```bash
 cd server
-go run ./cmd/gloski
+go run ./cmd/gloski -port 1234
 ```
 
 **Terminal 2 - Frontend:**
@@ -39,7 +39,7 @@ bun run dev
 ### 3. Access the App
 
 Open http://localhost:3000. The dev server proxies API calls to the master on
-`127.0.0.1:8080`; the master starts its own local agent, so one device appears
+`127.0.0.1:1234`; the master starts its own local agent, so one device appears
 without any setup.
 
 ## Project Structure Overview

@@ -103,11 +103,28 @@ in `docs/wip/goals.md`.
   devices, and quick one-off commands.
 - The master rejects cross-origin writes and WebSocket handshakes
   (`httpapi.SameOrigin`). Behind a proxy that does not forward `Host` this can
-  return 403; set `GLOSKI_ALLOWED_ORIGINS=*` to turn the check off.
+  return 403; add the origin under Settings, Allowed origins (or `*` to turn the
+  check off). `GLOSKI_ALLOWED_ORIGINS` still works but pins the setting.
 
 ## Current state (2026-12-01)
 
 `main` has local commits not yet pushed to `origin/main`.
+
+The master is now one self-contained binary (2026-12-02, not yet committed).
+`server/internal/webui` embeds the built dashboard; `make build` builds the
+frontend first, copies it to `server/internal/webui/dist` (gitignored except
+`.gitkeep`) and then compiles `bin/gloski`, so a copied binary serves the
+dashboard with no `web/dist` beside it. A disk dashboard is used only when
+`master.web_dir` (or `GLOSKI_MASTER_WEB_DIR`) is set explicitly. The default
+data directory is `./data`, resolved to an absolute path at startup, and
+`config.Load` reads `<data_dir>/config.json` automatically when it exists.
+`gloski setup` is an optional interactive wizard that writes that file;
+`gloski service install [-now]` and `gloski service uninstall` manage a systemd
+user unit. `-data`, `-host` and `-port` override the file and environment.
+Settings now exposes `agent_grpc_url` live (persisted in `tower_settings`) and
+shows the listen address, data directory, config file, local-agent state and
+embedded-dashboard source read-only. `make start` builds and runs the binary on
+port 1234 with `./data`, using `data/master.pid`; `make stop` stops that PID.
 
 The docs map is written: glossary, HTTP API reference, data model,
 where-to-change-what, and a `CONTRIBUTING.md` that matches the main-only
@@ -122,22 +139,24 @@ Incompatible `ProtocolVersion` agents are refused and reinstalled by the
 lifecycle. Listing, stat, rename, delete and the editor's small text reads stay
 on gRPC.
 
-Job logs are capped at 10 MB each and a daily maintenance pass runs job/check/metric
+Job output is one file per job under `<data_dir>/job-logs/` (not in the
+database, not backed up; built 2026-12-03, not yet committed), capped at 10 MB
+each, and a daily maintenance pass runs job/check/metric
 pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`). A
 backup can be restored offline with `gloski -restore <snapshot>`; a lock on
 `<data_dir>/master.lock` refuses restore while the master runs. The master's
 long-lived goroutines use `internal/routine.SafeWrap`, which logs and contains
 a panic instead of taking down the process.
 Master-managed scripts (`task` with optional `schedule`, and `service` with
-configurable `kill_on_agent_exit`, per-device `on_disconnect` policy, backoff,
-and crash-loop protection) are in (`server/internal/scripts/`, `/scripts`),
+backoff and crash-loop protection) are in (`server/internal/scripts/`, `/scripts`),
 along with live job-log WebSocket deltas (`job.log`), tail-first HTTP log
 pagination, and plain offline reasons (`offline_since`, `offline_reason`).
 
 Hot paths were trimmed on 2026-11-29 (not yet committed). Heartbeats only touch
-memory on the master: `fleet.Registry` keeps live stats and saves them to the
-device row once a minute and on disconnect, and the metric throttle is an
-in-memory map. The agent reads host stats once per heartbeat (no background
+memory on the master: `fleet.Registry` keeps live stats in memory only and
+writes `last_seen` on disconnect and when the master stops. Since 2026-12-03
+(not yet committed) metric samples and check results are in memory too, and
+migration 3 dropped their tables. The agent reads host stats once per heartbeat (no background
 collector) and gathers job output into chunks of up to 32 KB or 100 ms. The
 process list reads one `/proc` file per process and fills owner and command
 only for the rows returned.
@@ -145,7 +164,39 @@ only for the rows returned.
 The master-owned agent lifecycle is built (`7b936a3`), and the protocol changes
 from `7f86d0a` and `ab0abad` are in. A stale agent is refused as incompatible
 and the master installs its own build over it. The schema has a baseline
-migration (v1) plus v2 for `deployments.connect_diag`, and `ProtocolVersion` is 1.
+migration (v1), v2 for `deployments.connect_diag`, v3 that drops the
+fast-changing tables (2026-12-03) and v4 that drops the disconnect policy and
+detached columns, and `ProtocolVersion` is 2.
+
+Agents die without the master (2026-12-03, not yet committed or live-tested).
+An agent that cannot reach the master for longer than the grace period (tower
+setting `agent_grace`, default 300 s, 60 s minimum, env
+`GLOSKI_MASTER_AGENT_GRACE`) stops every job, service and terminal it started
+and exits; the clock also runs from agent start. Every process is an ordinary
+child of the agent (`internal/agent/agent_lifetime.go`); detached services,
+their adoption, the per-device and per-script disconnect policy and
+`kill_on_agent_exit` are gone. The master sends the grace in the registration
+reply and pushes it with `PolicyUpdate` when it changes. Services no longer
+block an agent upgrade; a service whose job was abandoned is restarted by the
+reconciler whatever its restart policy. The install script stops services left
+running by protocol 1 agents once, in its replace phase.
+
+Web-first settings, health checks and error codes (2026-12-03, slim-master
+batch 4, not yet committed or live-tested). The config file keeps only startup
+fields (`data_dir`, `host`, `port`, `master.agent_grpc_port`, `master.web_dir`,
+`master.local_agent`, `api_key`, `jwt_public_key_file`); `gloski setup` writes
+only those. Every live setting, now including `heartbeat_interval`,
+`ssh_key_file`, `allowed_origins` and `probes`, is edited on Settings and kept
+in `tower_settings`. A live setting still set in an old config file (to a
+non-default value) or a `GLOSKI_` variable is pinned (`internal/config/pins.go`):
+shown read-only with its source and refused by `PATCH` with code
+`setting_pinned`. Known failures carry a snake_case `code`
+(`internal/errcode`) in the API error body, on the `api` line and span, and as
+a `/logs` filter. `/health` adds a `Network & SSH` self-test section
+(Tailscale, agent URL is local, SSH key) and an on-demand SSH access check per
+deployed device (`/api/health/access`); lines carry `code`, `severity`,
+`advice` and `depends_on`, and a failed parent hides its children.
+`deployments.agent_port` is unused (kept, written as 0).
 
 Remote agents now reach the master on every local unicast address: one listener
 per address, with a 15 s loop that binds interfaces appearing later (Tailscale
@@ -159,11 +210,29 @@ dialog. A failed collection keeps the previous good bundle.
 
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
 committed:
+- `slim-master-plan.md` (approved 2026-12-03: slim database, agents that exit
+  without the master, web-first settings, file explorer copy/move; batches 1-3
+  of 7 are built and live-tested (job output to files; in-memory
+  metrics/checks/stats; agents that exit after the grace and are revived over
+  SSH, protocol 2, migration 4); batch 4, web settings, health checks and error
+  codes, is built and live-tested; batch 5, file copy/move on one device
+  (`POST .../files/copy`, clipboard, conflict dialog, drag to move), is built
+  and live-tested; batches 6 (copy between devices through the master, as a
+  background file operation with `/api/file-ops`, transfers panel and split
+  view) and 7 (direct device-to-device with fallback, `direct_transfers`
+  setting) are built and live-tested (API and browser; the fallback is covered
+  by unit tests only, because this container cannot isolate a network); the
+  whole plan is built, nothing is committed yet)
 - `code-quality-plan.md` (Batches 1–5 are done; batch 6 is next)
 - `roadmap.md` (step 1 remaining items, then steps 2–4)
 - `reliability-plan.md` (master-owned agent lifecycle and test SSH server notes)
 - `bug-backlog-plan.md` (value-rated defects; batches 1–4 committed in `8a4ff79`, batch 5 parked)
 - `gloski-vs-pocketbase.md` (design comparison: keep our architecture, borrow only crash containment and a restore path)
+- `file-explorer-plan.md` (approved 2026-12-03, deferred: explorer as a pane
+  so the split view is a full second explorer, column headers, keyboard
+  selection, error states, typed path bar, bounded subfolder search, details
+  and chmod/chown; ideas borrowed from Cockpit Files, File Browser, WinSCP and
+  Cloud Commander; 4 batches)
 
 Known gaps not covered by either plan:
 
@@ -268,10 +337,10 @@ Live test recipe (the `live-test` skill has the full steps):
 - `scripts/ui.sh <path> [--phone] [step...]` opens one page of that scratch
   master in headless Chromium, clicks and types, and writes a screenshot, the
   page text and failed API calls (with trace IDs) to `web/.ui-check/`.
-- By hand: run `bin/gloski` with `GLOSKI_DATA_DIR` set to a scratch directory
-  and `GLOSKI_PORT=18080`. The agent port opens on every local address; set
+- By hand: run `bin/gloski -data <scratch dir> -port 18080` (the dashboard and
+  agent builds are embedded). The agent port opens on every local address; set
   `GLOSKI_MASTER_AGENT_GRPC_URL` if Tailscale is absent and you want to deploy
-  over SSH.
+  over SSH. `gloski setup` writes a config file if you prefer that to flags.
   Start extra agents with `GLOSKI_AGENT_MASTER_URL=http://127.0.0.1:<port>` and
   the join token from `<data_dir>/master-join-token`.
 

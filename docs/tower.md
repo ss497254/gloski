@@ -26,19 +26,30 @@ dashboard action goes to the master, which forwards it to the right agent.
   - The agent sends registration, heartbeats/stats, job startup/output/result,
     file/process results, native check results, host-tool results, terminal
     lists and its own log lines; the master sends jobs, file requests, terminal
-    I/O, probe requests, host-tool requests, disconnect policy updates, stats
-    stream cadence controls and shutdown. Incompatible protocol versions are
+    I/O, probe requests, host-tool requests, the master grace period (in the
+    registration reply and live when it changes), stats stream cadence
+    controls and shutdown. Incompatible protocol versions are
     refused and replaced by the lifecycle. Bulk file contents use a separate
     HTTP request on the same agent port.
+- **Agent ↔ agent (copies between devices only):** the source agent opens a
+  short-lived TCP listener on an ephemeral port on all its addresses for one
+  file, protected by a one-time id, and reports its port and non-loopback
+  addresses (Tailscale first, then LAN, then the rest, bridges last). The
+  target agent dials each with a 2 s timeout and fetches the file over plain
+  HTTP. The listener closes after the file is sent, after 60 s without a
+  request or progress, or when the master cancels. If the target reaches no
+  address the master copies the file itself (download from the source joined
+  to an upload to the target), and does so for the rest of that operation.
+  Settings → "Direct device-to-device transfers" turns the direct path off.
 - **Browser → master:** plain HTTP/WS. The master translates those calls into
   gRPC commands. No HTTP agent API exists anymore.
 
 ## Ephemeral agents
 
 Agents keep no fleet database and no ordinary job logs on devices. Credentials
-and running jobs live in memory only. The exception is a detached managed
-service, which keeps a small metadata file and its own output log under a
-temporary directory so it can survive an agent restart. On restart the agent
+and running jobs live in memory only. The only other thing an agent holds is
+the listener of a direct copy in progress, which lives for one file. Every job, service and terminal an
+agent starts is its own child and ends with it. On restart the agent
 re-registers with the master and receives a fresh device token.
 
 Jobs belong to the agent process, not to the connection. If the stream drops or
@@ -48,6 +59,15 @@ more than the buffer was produced, the log notes the gap. A job is marked
 abandoned only when the agent comes back without it, which means the agent
 process itself was restarted. Terminal sessions are likewise owned by the
 device and end only when closed explicitly or when the shell exits.
+
+**Master grace period.** An agent that cannot reach the master for longer than
+the grace period (Settings, 5 minutes by default, at least 1 minute) stops
+every job, service and terminal it started and exits. The clock starts when
+the agent starts too, so an agent that never reaches the master also exits.
+When the master is back, the lifecycle loop reinstalls the agent over SSH, the
+missing jobs are recorded as abandoned ("agent exited: away from the master
+for more than 5m0s") and the reconciler starts services that should be running.
+A shorter outage changes nothing: the agent reconnects and jobs carry on.
 
 ## Agent lifecycle
 
@@ -69,7 +89,9 @@ runs that same script when:
 - the agent has been disconnected beyond a grace period. This covers a crash,
   a reboot, a wiped `/tmp` and an agent that exited as incompatible;
 - the agent is connected but is not the master's build, and has no running
-  jobs. This is how agents are updated after the master is rebuilt.
+  ad-hoc jobs or tasks. Services do not hold back an update: they stop with
+  the old agent and the reconciler starts them on the new one. This is how
+  agents are updated after the master is rebuilt.
 
 Failed attempts back off progressively and are retried later. The reason for
 the last failure is stored on the deployment and shown on the device, for
@@ -91,8 +113,8 @@ are still supported: `GLOSKI_MASTER_SSH_KEY_FILE`, `~/.ssh/id_ed25519`,
 
 ## Master-owned state
 
-The master database stores devices, deployments, jobs, streamed job logs,
-scripts and managed services, check results, metric samples, device actions,
+The master database stores devices, deployments, jobs,
+scripts and managed services, device actions,
 and saved master settings. Cached device stats arrive through heartbeats. Job
 output is streamed from the agent over gRPC and persisted by the master, so it
 survives agent restarts.
@@ -106,46 +128,97 @@ up. On master shutdown, the child is terminated first. Set
 
 ## Quick start
 
+Build once, then run the single binary anywhere:
+
 ```bash
 make build
-
-GLOSKI_MODE=master \
-GLOSKI_HOST=0.0.0.0 \
-GLOSKI_PORT=8080 \
-GLOSKI_MASTER_WEB_DIR="$PWD/web/dist" \
-bin/gloski
+./bin/gloski
 ```
+
+That opens the dashboard on `http://127.0.0.1:8080` and keeps all state in
+`./data`. The dashboard and the agent builds are embedded in `bin/gloski`, so
+the binary needs no files beside it.
+
+To change the basics before the dashboard can start, use the built-in wizard:
+
+```bash
+./bin/gloski setup        # data directory, listen address, dashboard and agent ports
+```
+
+It writes `<data_dir>/config.json`; every later run finds that file
+automatically. Flags work too: `./bin/gloski -data /srv/gloski -port 1234`.
+The config file holds only what the master needs before the dashboard can
+start: `data_dir`, `host`, `port`, `master.agent_grpc_port`, `master.web_dir`,
+`master.local_agent`, and optional `api_key` / `jwt_public_key_file`.
+Everything that can change while the master runs is edited in **Settings** in
+the dashboard, which stores it in SQLite (`tower_settings`) and applies it at
+once: log level, observability, offline timeout, heartbeat interval, deploy
+timeout, agent grace period, remote agent URL, SSH key file, allowed origins
+and probes.
+
+To start at login on a machine with systemd:
+
+```bash
+./bin/gloski service install -now
+```
+
+This writes `~/.config/systemd/user/gloski.service`, points it at the current
+binary and config, and enables it. `gloski service uninstall` removes it.
+`make start` and `make stop` do the equivalent for local development (build,
+run on port 1234, stop).
 
 Open the dashboard, choose **Deploy agent**, pick a tailnet peer, and provide
 the SSH user. No key is needed when the peer offers Tailscale SSH; otherwise
-keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`.
+keys come from `SSH_AUTH_SOCK` or `~/.ssh/id_*`. When Tailscale is absent, set
+**Remote agent URL override** on the Settings page (or `agent_grpc_url` in the
+config file) so deployed agents know where to dial.
 
 ## Configuration
+
+The master reads, in order: built-in defaults, `<data_dir>/config.json` when
+present, environment variables, then command-line flags. `gloski setup` is
+only a convenient way to write that file; it is never required.
+
+**Pinned settings.** An older config file, or an environment variable, may
+still set one of the live settings. That value wins at every start and the
+setting is *pinned*: Settings shows it read-only with its source (the variable
+name or the config file path), and the API refuses to change it. A config
+file value equal to the built-in default does not pin, because older
+`gloski setup` runs wrote every field. Remove the line or variable and restart
+to edit it in the dashboard again. Old config files are always read; unknown
+or moved fields never stop the master.
+
+Fields that stay in the file or environment and are not on the Settings page
+are read at startup only: `mode`, `shutdown_timeout`, `shell`, `allowed_paths`,
+`tailscale.socket`, `master.join_token`, `master.local_agent_name`,
+`master.agent_binary`, and the agent-side `agent.*` fields.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GLOSKI_MODE` | `master` | `gloski` runs as master by default |
 | `GLOSKI_HOST` / `GLOSKI_PORT` | `127.0.0.1:8080` | Dashboard HTTP listener |
-| `GLOSKI_DATA_DIR` | `~/.gloski/data` | DB, tokens, agent socket, `known_hosts`, `backups`, `logs.db` |
+| `GLOSKI_DATA_DIR` | `./data` | DB, tokens, agent socket, `known_hosts`, `backups`, `logs.db`, `job-logs` |
 | `GLOSKI_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`; also editable live in Settings) |
+| `GLOSKI_OBSERVABILITY` | `full` | Instrumentation level: `full` (all requests, spans, headers, debug), `normal` (actions/failures) or `lean` (minimal); also editable live in Settings |
 | `GLOSKI_SHELL` | system shell | Shell used for jobs and terminal sessions |
 | `GLOSKI_SHUTDOWN_TIMEOUT` | `5` | Seconds allowed for a clean shutdown |
-| `GLOSKI_MASTER_WEB_DIR` | `web/dist` | Built SPA |
+| `GLOSKI_MASTER_WEB_DIR` | (embedded) | Optional dashboard directory; set only to serve a build from disk instead |
 | `GLOSKI_MASTER_JOIN_TOKEN` | generated | Agent enrollment token |
 | `GLOSKI_MASTER_DEVICE_TIMEOUT` | `45` | Seconds without a heartbeat before marking a device offline (also editable live in Settings) |
-| `GLOSKI_MASTER_HEARTBEAT_INTERVAL` | `10` | Idle agent heartbeat interval in seconds |
+| `GLOSKI_MASTER_HEARTBEAT_INTERVAL` | `10` | Idle agent heartbeat interval in seconds (also editable live in Settings; agents pick it up when they next connect) |
 | `GLOSKI_MASTER_DEPLOY_TIMEOUT` | `120` | SSH deployment timeout in seconds (also editable live in Settings) |
+| `GLOSKI_MASTER_AGENT_GRACE` | `300` | Seconds an agent may go without the master before it stops everything it started and exits (also editable live in Settings) |
 | `GLOSKI_MASTER_LOCAL_AGENT` | `true` | Run the supervised local agent on the master host |
 | `GLOSKI_MASTER_LOCAL_AGENT_NAME` | hostname | Override display name for the master device |
 | `GLOSKI_MASTER_AGENT_BINARY` | next to master | Agent binary used only when the master was built without embedded agents |
-| `GLOSKI_MASTER_SSH_KEY_FILE` | (none) | Optional SSH key when Tailscale SSH is not enabled on a device |
+| `GLOSKI_MASTER_SSH_KEY_FILE` | (none) | Optional SSH key when Tailscale SSH is not enabled on a device (also editable live in Settings) |
 | `GLOSKI_MASTER_AGENT_GRPC_PORT` | `9090` | Remote agent gRPC port |
-| `GLOSKI_MASTER_AGENT_GRPC_URL` | auto | Override the agent-facing gRPC URL (required when Tailscale is absent) |
+| `GLOSKI_MASTER_AGENT_GRPC_URL` | auto | Override the agent-facing gRPC URL (required when Tailscale is absent; also editable live in Settings) |
 | `GLOSKI_TAILSCALE_SOCKET` | auto | tailscaled LocalAPI socket |
 | `GLOSKI_API_KEY` | (none) | Optional dashboard user auth |
 | `GLOSKI_JWT_PUBLIC_KEY` / `_FILE` | (none) | Optional PEM RSA public key (or path) for JWT auth |
-| `GLOSKI_ALLOWED_ORIGINS` | (none) | Comma-separated extra origins allowed to call the API; `*` disables the check |
-| `GLOSKI_PROBES` | (none) | JSON array of native probes: `kind` (`tcp`, `http`, `dns`, `tls`), `target`, optional `accepted`, `interval` (default `5m`), `timeout` (default `5s`, capped at `9s`), `skip_verify` |
+| `GLOSKI_ALLOWED_ORIGINS` | (none) | Comma-separated extra origins allowed to call the API; `*` disables the check (also editable live in Settings) |
+| `GLOSKI_PROBES` | (none) | JSON array of native probes: `kind` (`tcp`, `http`, `dns`, `tls`), `target`, optional `accepted`, `interval` (default `5m`), `timeout` (default `5s`, capped at `9s`), `skip_verify` (also editable live in Settings) |
 
 Agent-side variables are normally set by the master when it starts or installs
 an agent: `GLOSKI_AGENT_MASTER_URL`, `GLOSKI_AGENT_JOIN_TOKEN`,

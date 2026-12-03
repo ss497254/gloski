@@ -37,6 +37,16 @@ agent connects over a Unix socket, remote agents over h2c on the Tailnet.
   one plain HTTP request to the agent port to fetch an upload or post a
   download. A stalled or large transfer therefore cannot delay a terminal or a
   job.
+- **Copies between devices.** A copy or move from one device to another is a
+  background operation on the master. For each file the master asks the source
+  agent to serve it on a short-lived listener (an ephemeral port on all its
+  addresses, a one-time id, closed after the file, after 60 s idle or on
+  cancel) and tells the target agent to pull it from the reported addresses,
+  Tailscale first. When the target reaches none of them, that file and the rest
+  of the operation go through the master instead: it joins a download from the
+  source to an upload to the target in one unbuffered pipe. Either way the
+  bytes never touch the browser, and the target writes a part file it renames
+  when complete.
 - **Trace propagation.** A browser request's trace ID is stamped on the agent
   commands it causes and on the resulting log lines, so one click can be
   reconstructed end to end from the log view.
@@ -50,14 +60,18 @@ matching agent command and injects the device credential.
 ## State ownership
 
 All durable state lives in the master's SQLite database: devices and
-deployments, jobs and their byte-indexed logs, scripts and managed services,
-check results, metric samples, device actions, settings and a separate log
-store.
+deployments, jobs, scripts and managed services,
+device actions and settings. Check results, metric samples and live stats
+are kept in memory only. Job output is kept
+in one file per job under `<data_dir>/job-logs/`, and Gloski's own logs in a
+separate log store.
 
 Agents keep no durable fleet state. Credentials, running jobs, terminal
-sessions and buffered output live only in memory. Detached managed services are
-the one on-device exception: they keep a small metadata file and their own
-output log under a temporary directory so they can survive an agent restart.
+sessions and buffered output live only in memory. Everything an agent starts
+(jobs, services, terminals) is its own child and ends with it. An agent that
+cannot reach the master for longer than the grace period (a master setting,
+5 minutes by default) stops everything it started and exits; the master
+reinstalls it over SSH and restarts its services.
 After a restart an agent re-registers and receives a fresh device token. Jobs and terminal sessions are
 owned by the agent process rather than by the connection: jobs keep running and
 replay output after a stream drop, while a terminal session ends only when it
@@ -81,22 +95,24 @@ on the device in plain language. See [Control Tower](tower.md).
 
 **Stats** — the agent reads host statistics once per heartbeat and sends them
 on the stream. The master keeps the latest values in memory for live views,
-saves them periodically to the device row, writes bounded metric samples, and
+keeps an hour of metric samples in memory, and
 broadcasts live values to subscribers.
 
 **Jobs** — a browser request is stored as a master-owned job, sent as a command,
 and executed by the agent. Output is gathered into small sequenced chunks and
-streamed back; the master persists byte-indexed logs, caps them, and pushes live
+streamed back; the master appends it to one file per job, caps it, and pushes live
 log deltas. Logs can also be read tail-first over HTTP.
 
 **Scripts and services** — saved tasks, schedules and long-running services use
-the same job pipeline. Services run detached on the device and are reconciled
-by the master with restart backoff, crash-loop protection and a per-device
-disconnect policy. Host tools (systemd units and containers) are a separate
+the same job pipeline. Services are ordinary children of the agent and are
+reconciled by the master with restart backoff and crash-loop protection; a
+service whose agent exited is started again when the agent returns. Host tools (systemd units and containers) are a separate
 read/control path through the device's own CLI with names validated before use.
 
 **Files and terminal** — browser HTTP/WS requests become gRPC commands on the
-stream; only file contents use the HTTP transfer lane. Terminal sessions are
+stream; only file contents use the HTTP transfer lane. Copies between devices
+run as in-memory file operations on the master (`master/file_ops*.go`), with
+progress pushed on the fleet WebSocket. Terminal sessions are
 device-owned and shared between browsers, with recent output replayed on
 attach.
 

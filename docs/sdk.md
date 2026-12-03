@@ -1,47 +1,42 @@
 # Browser API Client
 
-The dashboard talks to the master through a typed TypeScript client in
-`web/src/shared/api`, plus master-level helpers in `web/src/shared/tower`.
-There is no standalone npm package; it is built and consumed inside the web
-app.
+The dashboard talks to the master through one typed client. There is no
+separate npm package; the client lives inside the web app and is shared by all
+pages. Exact source paths and implementation choices are in
+[implementation-notes.md](implementation-notes.md).
 
 ## Design
 
-- **One transport.** `HttpClient` (`shared/api/http.ts`) sends every request.
-  Device-scoped clients use it directly; the master-level helpers in
-  `shared/tower/client.ts` call it through one shared instance. Both get the
-  same timeout handling, request ids, console trace and error type.
-- **One error type.** Failures are `GloskiError` with the HTTP `status` (0 for
-  network errors) and the master's own reason as the message. A `200` answer
-  with `success: false`, and a `200` that is not JSON (a proxy login page, for
-  example), are errors too.
-- **Two calling styles on top.** Device resources (`files`, `jobs`, `system`,
-  `terminal`) return a result (`{ data, error }`) that callers `unwrap()`.
-  Master helpers (`listDevices`, `runScript`, …) return the data and throw.
-- **Per-device scoping.** Each device gets a client whose API prefix is
-  `/api/devices/{id}/api`; the master forwards those calls to the agent.
-- **Request correlation.** Every call sends `X-Request-ID` and writes
-  `[gloski] -> id METHOD path` and `[gloski] <- id … status ms` lines to the
-  browser console, with credentials redacted. The master prints the same id in
-  its `api` log line. File contents (`/files/read`, `/files/write`) and
-  uploads are never printed.
-- **Timeouts.** Calls time out after 30 seconds. Slow master actions (deploy,
-  start, stop, trust host, diagnose, undo, remove device, maintenance, systemd
-  and container actions) allow 10 minutes.
-  Uploads have no time limit; a large file over a slow link can take hours.
+- **One transport.** Every call goes through the same HTTP layer, which handles
+  timeouts, request IDs, console tracing and errors consistently.
+- **One error shape.** Failures carry the HTTP status and the master's plain
+  reason. A successful-looking response that says it failed, or a non-JSON
+  reply such as a proxy login page, is treated as an error too.
+- **Two calling styles.** Device-scoped resources return a `{ data, error }`
+  result that callers unwrap; master-level helpers return data and throw, and
+  pages handle those errors at the call site.
+- **Per-device scoping.** Each enrolled device gets a client whose API prefix
+  targets that device, so the browser never holds a device credential and the
+  master forwards the call to the right agent.
+- **Request correlation.** Every call sends a trace ID and writes a short line
+  to the browser console; the master logs the same ID. Credentials, file
+  contents and uploads are never printed.
+- **Timeouts.** Ordinary calls time out promptly; a small set of slow master
+  actions allows longer, and uploads have no time limit so a large file over a
+  slow link can finish.
+- **No dead methods.** Every client method is backed by a master route; stubs
+  for removed routes were deleted rather than left to fail at runtime.
 
 ## What the client covers
 
-Every method is backed by a route on the master; clients for routes that no
-longer exist were removed.
-
 | Area | Capabilities |
 |---|---|
-| Master & fleet (`shared/tower`) | Info, dashboard summary, fleet WebSocket, tailnet peers, deploy/start/stop/trust-host, diagnose, action history & undo, device metric history, self-test, scripts and their per-device targets, systemd units, containers |
-| System | Current stats, live 2-second stats WebSocket, running processes |
-| Files | Directory listing, bounded text read, write, mkdir, rename, delete, streaming upload, Range-capable download |
-| Jobs | List, start, inspect, fetch logs, stop, delete |
-| Terminal | Interactive WebSocket PTY with auto-reconnect and resize frames |
+| Master & fleet | Info, dashboard summary, fleet WebSocket, tailnet peers, deploy and lifecycle, diagnose, device policy, action history and undo, metric history, self-test, live settings and maintenance, scripts and targets, host tools |
+| System | Current stats, live stats WebSocket, running processes |
+| Files | Listing, bounded text read, write, mkdir, rename, copy/move on one device (`files.copy`), delete, streaming upload, Range-capable download |
+| Jobs | List, start, inspect, fetch byte-addressed logs, stop, delete |
+| Terminal | Shared WebSocket PTY sessions with resize, attach and explicit close |
+| Logs | Search and filter master and agent lines, follow a trace (powers the Logs page) |
 
 ## Verification
 

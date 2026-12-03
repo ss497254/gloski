@@ -29,7 +29,7 @@ and source locations, symbols and tunables in
 | Master | Fleet & deployments | Device registry, online status, SSH deployment records, live event fan-out |
 | Master | Lifecycle | Local child-process supervision and remote reinstall loop with backoff |
 | Master | Tailnet discovery | Reads tailnet peers directly from the local daemon |
-| Master | Jobs, checks, metrics, actions | Persists job logs, probe/check results, metric samples, scripts and the action/undo log |
+| Master | Jobs, checks, metrics, actions | Persists jobs, scripts and the action/undo log; keeps check results and metric samples in memory |
 | Master | Reconciler & scheduler | Keeps managed services at their desired state and runs schedules; offline devices are skipped with a reason |
 | Master | Maintenance | Prunes finished jobs and old check/metric data, creates nightly database and join-token backups |
 | Master | Restore | Offline `gloski -restore` verifies a snapshot and swaps in the database and join token; a data-dir lock prevents restore while serving |
@@ -64,14 +64,14 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
   run by the agent with TCP/HTTP/DNS/TLS checks, aggregated in a bounded window
   and written as check results. Probes pause when no dashboard view is active.
 - **Jobs** — a browser request creates a master-owned job, the agent executes
-  it, and output is gathered into sequenced chunks. The master stores
-  byte-indexed logs, caps them, and pushes live deltas alongside tail-first HTTP
+  it, and output is gathered into sequenced chunks. The master appends
+  output to one file per job, caps it, and pushes live deltas alongside tail-first HTTP
   reads. Stored jobs survive a dropped stream; a job the agent no longer holds
   after reconnect is marked abandoned.
 - **Scripts and services** — saved tasks, schedules and services share the job
-  pipeline. Services run detached from the agent so they survive agent
-  restarts, carry a per-device disconnect policy, and are reconciled with
-  backoff and crash-loop protection.
+  pipeline. Services are children of the agent and end with it; the
+  reconciler applies backoff and crash-loop protection and starts a service
+  again when its job was abandoned because the agent exited.
 - **Host tools** — the agent lists or controls systemd units and Podman
   containers using the device's own CLI. Names are validated on the agent and
   no shell interpolation is involved.
@@ -79,6 +79,27 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
   one-time transfer ID and one HTTP request on the agent port. Bytes never
   share the terminal or job lanes, and an upload replaces its target only when
   the whole body arrives.
+  Copy and move on one device are `FILE_OP_COPY` / `FILE_OP_MOVE` requests with
+  a `conflict` mode, handled by `internal/files/copy.go` on the agent: a move
+  is a rename, falling back to copy-then-delete across filesystems (`EXDEV`),
+  and a copy is built under `<target>.gloski-part` and renamed into place. The
+  master sends one request per item with a 2-hour timeout
+  (`master/device_files.go`, `POST .../files/copy`).
+  A copy or move between devices is a background operation
+  (`master/file_ops.go` keeps them in memory and publishes `file_op.updated`;
+  `master/file_ops_run.go` does the work). The master walks the source with
+  `FILE_OP_LIST` (entries carry `mode` and `link_target`), creates folders on
+  the target with `FILE_OP_MKDIR` plus `meta` (a copy target, checked against
+  the protected paths), recreates links with `FILE_OP_SYMLINK`, sets folder
+  modes and times with `FILE_OP_SET_META` after their contents, and sends each
+  file one of two ways. Direct: `ServeTransfer` to the source opens a one-shot
+  listener (`internal/peertransfer`) and replies with port and addresses;
+  `PullTransfer` to the target fetches it, sends `TransferProgress` and one
+  `PullTransferResult` (`not_started` when no address answered). Master:
+  a download `FileTransfer` from the source joined in one pipe to an upload
+  `FileTransfer` with `meta` to the target, which writes the part file
+  (`files.ReceiveCopy`) and keeps mode and time. `not_started` switches the
+  rest of the operation to the master path.
 - **Terminal** — keystrokes and resize frames go to the agent; PTY output comes
   back into bounded per-session buffers. Sessions belong to the device and can
   be attached by multiple browsers, with recent output replayed on attach.
@@ -91,10 +112,16 @@ through the log API; an agent that cannot reach the master keeps its lines and
 sends them on reconnect.
 
 A browser request's trace ID follows into every agent command it causes and
-onto the lines those commands write. Asking the log API for that trace ID
-returns one click's whole story across the master and the device. Read and
-polling lines are quieter than actions and failures. Bodies in logs are capped
-and redacted; file contents and uploads are never logged.
+onto the lines those commands write. Each HTTP request also produces a `span`
+line with a span ID and parent span ID, so operations can be laid out as a
+waterfall under one trace. Caller fields (`ip`, `client_ip`, `user`, `auth`,
+`client`, `ua`, `route`, redacted `query`, byte counts) say who called us.
+`observability_level` (`full` by default, then `normal` or `lean`) controls
+capture breadth: at `full` every request and read-span is kept, allowlisted
+non-secret headers are recorded, and body caps are larger; `full` also implies
+`debug`. `lean` drops caller fields, header capture,
+body capture and spans. `log_level` sets severity when `observability_level` is not `full`. Bodies in logs
+are capped and redacted; file contents and uploads are never logged.
 
 ## State
 
@@ -106,14 +133,14 @@ on, immediate transactions):
 | Devices and deployments | Identity, status, cached stats, SSH install records |
 | Jobs and logs | Master-owned runs, byte-indexed streamed output |
 | Scripts and targets | Saved tasks, schedules, services, per-device desired state |
-| Checks and metrics | Check results and bounded metric samples |
+| Checks and metrics | In-memory check results and 1-hour metric samples |
 | Actions and settings | Undoable device actions and live settings overrides |
 | Migrations | Applied schema versions |
 
 Agents hold no durable fleet state; credentials, running jobs, terminal sessions
-and buffered output live only in memory. Detached services keep a small metadata
-file and their own output log on the device so they can be adopted after an
-agent restart.
+and buffered output live only in memory. Every process an agent starts ends
+with it: past the master grace period without the master, the agent stops its
+jobs, services and terminals and exits.
 
 ## Configuration
 
@@ -130,6 +157,9 @@ go test ./...
 go vet ./...
 ```
 
-Build with `make build-server` from the repository root, which cross-builds and
-embeds agents for several architectures. Generated protobuf code is checked in,
-so a protobuf compiler is only needed after editing the protocol definition.
+Build with `make build` from the repository root to produce one binary with
+the dashboard and agent builds for several architectures inside it.
+`make build-server` skips the frontend and embeds whatever
+`server/internal/webui/dist/` holds from the last `make build-web`. Generated
+protobuf code is checked in, so a protobuf compiler is only needed after
+editing the protocol definition.

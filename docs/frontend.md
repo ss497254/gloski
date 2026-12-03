@@ -35,16 +35,16 @@ dashboard cards, and device pages.
 | `/` | Dashboard: action launchpad (devices with direct Terminal/Files/Jobs links, conditional attention alerts, recent jobs) |
 | `/devices` | Device list, search/filter, lifecycle controls, and agent deployment |
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
-| `/health` | Fleet health verdict and per-device check matrix first, then the master self-test, with copyable reports |
-| `/logs` | Master and agent log lines: search, filters in the URL, live refresh, older lines on scroll, and "show whole trace" |
+| `/health` | Fleet health verdict and per-device check matrix first, then the master self-test (each failing line with a "what to do"; a failure caused by a failed parent is shown muted under it), then the on-demand SSH access check per deployed device with its "checked at", with copyable reports |
+| `/logs` | Master and agent log lines: search, filters in the URL (including error `code`), live refresh, older lines on scroll, "show whole trace" and "same error code" |
 | `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (including per-mount disk & load) on a real time axis with 5m/30m/1h ranges, disks & filesystems, host & network interfaces |
 | `/devices/:deviceId/files` | File browser and editor: multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
 | `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |
 | `/devices/:deviceId/containers` | Podman containers, stopped first, with start/stop/restart |
-| `/devices/:deviceId/settings` | Device agent behaviour (disconnect policy), lifecycle controls, device info, recent activity, and removal |
-| `/settings` | Preferences (theme), live Master Behaviour settings, maintenance/backups, and Control Tower runtime info |
+| `/devices/:deviceId/settings` | Agent lifecycle controls, device info, recent activity, and removal |
+| `/settings` | Preferences (theme), live Master Behaviour settings (including the "Direct device-to-device transfers" switch; pinned ones read-only with their source; only changed keys are sent), maintenance/backups, and Control Tower runtime info |
 
 ## Data flow and features
 
@@ -68,11 +68,42 @@ dashboard cards, and device pages.
   stats need no HTTP polling; history is polled slowly) alongside
   `5m | 30m | 1h` metric history charts (CPU, Memory, per-mount Disk Usage, Load
   Average, Network In/Out), a Disks & Filesystems breakdown, and Host & Network
-  Interfaces; Settings manages disconnect policy, agent lifecycle actions,
+  Interfaces; Settings manages agent lifecycle actions,
   recent changes, and removal.
 - **Command runner:** one form on the Jobs tab runs a new command, saves it as a
   task, service or schedule, and edits a saved script — either globally or as
   an override for just this device.
+- **Files copy and move:** Copy, Cut and Paste in the item menu (right-click,
+  long-press on touch), the selection bar and the toolbar (Paste shows while the
+  clipboard holds items); `Ctrl/Cmd+C`, `X`, `V`, `A`, `Delete`, `F2` and
+  `Escape` on the list; `Ctrl/Cmd`-click toggles and `Shift`-click selects a
+  range. On desktop, drag items onto a folder row or a breadcrumb to move them;
+  hold `Ctrl`/`Alt` to copy (the target shows "Move here" / "Copy here"). The
+  clipboard (`stores/files.ts`, `lib/clipboard.ts`) remembers the source device.
+  One paste path (`hooks/usePaste.ts`) serves the clipboard and drops: a
+  `409 file_exists` opens the conflict dialog; a same-device paste shows a
+  progress toast and per-item failures.
+- **Files across devices:** Paste on another device than the clipboard's
+  (on a phone: copy, switch device with the device switcher, Paste) sends
+  `source_device` and the master answers 202 with a background file
+  operation. The status bar says when the clipboard is from another device;
+  a cut is cleared once the move starts. Operations live in
+  `stores/fileOps.ts` (helpers in `lib/file-ops.ts`), filled by
+  `GET /api/file-ops` and `file_op.updated` events on the `file_ops` topic
+  (`hooks/useFileOps.ts`); a finished operation that changed the open folder
+  (destination, or the source folder after a move) reloads it. The toolbar's
+  transfers button (spinner and count while any run) opens the transfers
+  panel (`components/TransfersPanel.tsx`): items, source -> target device,
+  byte progress, files done, current file, a "direct" or "via master" badge
+  with the reason for the master path, per-item errors and skips, Cancel.
+- **Files split view (desktop only):** the toolbar's split button shows a
+  second, lighter list (`components/SplitPane.tsx`) with its own device
+  picker and folder: browse, Ctrl-click to select, drag. Dragging between the
+  two lists copies (Shift moves); onto a folder row or the list's empty area.
+  Same device uses the same-device copy; two devices start a file operation.
+  Drags record their source pane and device (`dragSource` in
+  `stores/files.ts`, `useDropTarget` in `hooks/useFileDrag.ts`). The second
+  list has no preview, editor, rename or delete; its toggle is remembered.
 - **Files terminal:** "Open in Terminal" on a folder opens a bottom drawer on
   the Files page with a shell in that folder. It keeps no tab, URL or stored
   session; closing the drawer ends the PTY, unlike the persistent Terminal tab.
