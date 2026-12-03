@@ -1,16 +1,9 @@
 {
-  "mode": "master",
+  "data_dir": "/home/you/.gloski/master",
   "host": "127.0.0.1",
   "port": 8080,
-  "data_dir": "/home/you/.gloski/master",
-  "log_level": "info",
   "master": {
-    "web_dir": "/opt/gloski/web/dist",
-    "join_token": "",
-    "device_timeout": 45,
-    "heartbeat_interval": 10,
     "local_agent": true,
-    "agent_grpc_port": 9090,
-    "agent_grpc_url": ""
+    "agent_grpc_port": 9090
   }
 }

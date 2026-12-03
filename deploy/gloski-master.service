@@ -3,10 +3,11 @@ Description=Gloski Control Tower
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
+# Prefer "gloski service install", which writes the user unit for this binary.
 [Service]
 Type=simple
-User=your-username
-ExecStart=%h/.local/bin/gloski --mode master -c %h/.config/gloski/master.json
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/gloski -data %h/gloski/data
 Restart=always
 RestartSec=5
 

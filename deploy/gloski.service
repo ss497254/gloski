@@ -1,11 +1,13 @@
 [Unit]
-Description=Gloski Server Control Dashboard
-After=network.target
+Description=Gloski control tower
+After=network-online.target
+Wants=network-online.target
 
+# Prefer "gloski service install", which writes this file for you.
 [Service]
 Type=simple
-User=your-username
-ExecStart=%h/.local/bin/gloski -c %h/.config/gloski/config.json
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/gloski -data %h/gloski/data
 Restart=always
 RestartSec=5
 

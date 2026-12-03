@@ -1,3 +1,7 @@
+# Local master state and logs
+data/
+.live/
+
 # Binaries
 bin/
 *.exe
@@ -45,6 +49,11 @@ CLAUDE.md
 
 # Agent builds embedded into the master
 server/internal/agentdist/builds/gloski-agent-*
+
+# Dashboard copied into the master at build time (keep the placeholder)
+!server/internal/webui/dist/
+server/internal/webui/dist/*
+!server/internal/webui/dist/.gitkeep
 
 # Local work-in-progress plans and reference notes
 docs/wip/

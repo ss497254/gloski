@@ -15,7 +15,7 @@
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dir="${GLOSKI_LIVE_DIR:-/tmp/gloski-live}"
+dir="${GLOSKI_LIVE_DIR:-$root/.live}"
 port="${GLOSKI_LIVE_PORT:-18080}"
 agent_port="${GLOSKI_LIVE_AGENT_PORT:-19090}"
 ssh_port="${GLOSKI_LIVE_SSH_PORT:-2222}"
@@ -78,7 +78,7 @@ up() {
 	[ -f "$root/web/dist/index.html" ] && web_dir="$root/web/dist"
 
 	GLOSKI_DATA_DIR="$dir/data" GLOSKI_PORT="$port" \
-		GLOSKI_MASTER_AGENT_GRPC_HOST=127.0.0.1 GLOSKI_MASTER_AGENT_GRPC_PORT="$agent_port" \
+		GLOSKI_MASTER_AGENT_GRPC_PORT="$agent_port" \
 		GLOSKI_MASTER_SSH_KEY_FILE="$dir/id_ed25519" GLOSKI_MASTER_WEB_DIR="$web_dir" \
 		GLOSKI_LOG_LEVEL="${GLOSKI_LOG_LEVEL:-debug}" \
 		nohup "$root/bin/gloski" >"$dir/master.log" 2>&1 &
