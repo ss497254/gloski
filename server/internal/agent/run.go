@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/files"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/peertransfer"
 	"github.com/ss497254/gloski/internal/system"
 	"github.com/ss497254/gloski/proto/agentv1"
 	"google.golang.org/grpc/codes"
@@ -56,7 +56,9 @@ func nextReconnectBackoff(current time.Duration) time.Duration {
 var errDisconnected = errors.New("not connected to master")
 
 // Run starts a device agent. It keeps nothing on disk and reconnects to the
-// master whenever the stream drops; jobs keep running across reconnects.
+// master whenever the stream drops; jobs keep running across reconnects. If the
+// master stays unreachable for longer than the grace period, Run stops every
+// job and terminal and returns an error saying so.
 func Run(cfg *config.Config, version string) error {
 	if cfg.Agent.MasterURL == "" {
 		return fmt.Errorf("agent.master_url is required (set GLOSKI_AGENT_MASTER_URL)")
@@ -84,51 +86,51 @@ func Run(cfg *config.Config, version string) error {
 	ctx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 
-	serviceDir := defaultServiceDir
-	if dataDir := strings.TrimSpace(cfg.DataDir); dataDir != "" {
-		serviceDir = filepath.Join(dataDir, "services")
-	}
-
 	// Everything the agent logs from here on is also queued for the master.
 	logs := &logBuffer{}
 	logger.SetSink(logs)
 
 	worker := &Runtime{
-		logs:       logs,
-		cfg:        cfg,
-		version:    version,
-		name:       name,
-		machineID:  machineID(),
-		buildHash:  buildHash(),
-		stats:      system.NewService(system.NewCollector()),
-		files:      files.NewService(cfg),
-		shutdown:   shutdown,
-		jobs:       make(map[string]*job),
-		terms:      make(map[string]*PTYSession),
-		serviceDir: serviceDir,
+		logs:      logs,
+		cfg:       cfg,
+		version:   version,
+		name:      name,
+		machineID: machineID(),
+		buildHash: buildHash(),
+		stats:     system.NewService(system.NewCollector()),
+		files:     files.NewService(cfg),
+		peers:     peertransfer.NewServer(),
+		shutdown:  shutdown,
+		jobs:      make(map[string]*job),
+		terms:     make(map[string]*PTYSession),
 	}
-	worker.scanDetachedJobs()
-	// The master may be unreachable for the whole lifetime of this process.
-	// Adopted services with their own disconnect policy must still get their
-	// grace timer, so arm it once at startup as well as on every detach.
-	worker.scheduleDisconnectStop()
-	// Non-detached jobs outlive connections but not the agent process; detached
-	// services survive agent exits and upgrades unless the agent is uninstalled.
+	return worker.run(ctx)
+}
+
+// run is the connection loop. The grace clock starts now, so an agent that
+// never reaches the master exits too. Every way out goes through
+// stopEverything: nothing the agent started outlives it.
+func (w *Runtime) run(ctx context.Context) (err error) {
+	w.masterLost()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	go w.watchMaster(watchCtx)
 	defer func() {
-		if worker.uninstall.Load() {
-			worker.stopAllJobs()
-			worker.removeAllServiceDirs()
+		stopWatch()
+		w.stopEverything()
+		if w.uninstall.Load() {
 			logger.CloseOutputFile()
 			removeInstall()
 			return
 		}
-		worker.stopJobs()
+		if err == nil && w.graceExpired.Load() {
+			err = fmt.Errorf("master unreachable for longer than %s: stopped all jobs and terminals", w.currentMasterGrace())
+		}
 	}()
 
 	backoff := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		if err := worker.connectOnce(ctx); err != nil && ctx.Err() == nil {
+		if err := w.connectOnce(ctx); err != nil && ctx.Err() == nil {
 			if status.Code(err) == codes.FailedPrecondition {
 				// The master will not work with this build. Retrying cannot
 				// help; exit and let the master install its own build.
@@ -164,27 +166,30 @@ type Runtime struct {
 	buildHash string
 	stats     *system.Service
 	files     *files.Service
+	peers     *peertransfer.Server // listeners for direct copies between devices
 	deviceID  string
 	shutdown  context.CancelFunc // stops the whole agent
+
+	// masterGrace (a time.Duration) is how long the master may be unreachable
+	// before the agent stops everything and exits; lostSince is when it was
+	// last lost (zero while connected).
+	masterGrace  atomic.Int64
+	graceExpired atomic.Bool
+	lostMu       sync.Mutex
+	lostSince    time.Time
 
 	// sendMu serializes sends (gRPC streams do not allow concurrent SendMsg)
 	// and guards stream, which is nil while disconnected.
 	sendMu sync.Mutex
 	stream agentv1.Agent_ConnectClient
 
-	mu                 sync.Mutex
-	jobs               map[string]*job
-	terms              map[string]*PTYSession
-	serviceDir         string
-	deviceOnDisconnect string
-	deviceGraceSec     int
-	disconnectTimer    *time.Timer
-	disconnectGen      uint64
-	disconnectAt       time.Time // start of the current disconnection, for per-job deadlines
-	statsRateCh        chan int
-	logs               *logBuffer // nil in tests that do not ship logs
-	uninstall          atomic.Bool
-	stopping           atomic.Bool // a Shutdown from the master is being obeyed
+	mu          sync.Mutex
+	jobs        map[string]*job
+	terms       map[string]*PTYSession
+	statsRateCh chan int
+	logs        *logBuffer // nil in tests that do not ship logs
+	uninstall   atomic.Bool
+	stopping    atomic.Bool // a Shutdown from the master is being obeyed
 }
 
 func (w *Runtime) connectOnce(ctx context.Context) error {
@@ -259,7 +264,7 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 		return errors.New("master did not return a registration response")
 	}
 	w.deviceID = registration.GetDeviceId()
-	w.setDisconnectPolicy(registration.GetOnDisconnect(), int(registration.GetDisconnectGraceSec()))
+	w.setMasterGrace(registration.GetMasterGraceSec())
 	interval := int(registration.GetHeartbeatInterval())
 	if interval <= 0 {
 		interval = w.cfg.Agent.HeartbeatInterval
@@ -273,11 +278,11 @@ func (w *Runtime) connectOnce(ctx context.Context) error {
 	// stream, then replay. Attaching first would let live output go out with
 	// a stale position and be mistaken for a gap.
 	w.resumeJobs(registration.GetJobs())
-	w.cancelDisconnectTimer()
+	w.masterReached()
 	w.attach(stream)
 	defer func() {
 		w.detach()
-		w.scheduleDisconnectStop()
+		w.masterLost()
 	}()
 	w.flushJobs()
 
@@ -313,8 +318,8 @@ func (w *Runtime) attach(stream agentv1.Agent_ConnectClient) {
 	w.sendMu.Unlock()
 }
 
-// detach drops the stream and everything that cannot outlive it. Terminals
-// are interactive and end with the session; jobs carry on.
+// detach drops the stream. Jobs and terminals carry on until the grace period
+// runs out.
 func (w *Runtime) detach() {
 	w.sendMu.Lock()
 	stream := w.stream
@@ -441,6 +446,10 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 		go w.handleFile(ctx, message.RequestId, payload.FileRequest)
 	case *agentv1.MasterMessage_FileTransfer:
 		go w.handleTransfer(ctx, message.RequestId, payload.FileTransfer)
+	case *agentv1.MasterMessage_ServeTransfer:
+		go w.handleServeTransfer(ctx, message.RequestId, payload.ServeTransfer)
+	case *agentv1.MasterMessage_PullTransfer:
+		go w.handlePullTransfer(ctx, message.RequestId, payload.PullTransfer)
 	case *agentv1.MasterMessage_ProcessRequest:
 		go w.handleProcesses(message.RequestId, payload.ProcessRequest)
 	case *agentv1.MasterMessage_HostTool:
@@ -458,7 +467,7 @@ func (w *Runtime) handle(message *agentv1.MasterMessage) {
 	case *agentv1.MasterMessage_TerminalClose:
 		w.closeTerminal(message.RequestId)
 	case *agentv1.MasterMessage_PolicyUpdate:
-		w.setDisconnectPolicy(payload.PolicyUpdate.GetOnDisconnect(), int(payload.PolicyUpdate.GetDisconnectGraceSec()))
+		w.setMasterGrace(payload.PolicyUpdate.GetMasterGraceSec())
 	case *agentv1.MasterMessage_StatsStream:
 		w.setStatsStreamInterval(int(payload.StatsStream.GetIntervalSec()))
 	case *agentv1.MasterMessage_Shutdown:

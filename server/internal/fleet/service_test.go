@@ -107,7 +107,9 @@ func TestRegisterHeartbeatAndDelete(t *testing.T) {
 	}
 }
 
-func TestHeartbeatStaysInMemoryUntilOffline(t *testing.T) {
+// Stats live only in the registry's memory. The database learns when a device
+// was last heard from, and only once it goes offline.
+func TestHeartbeatStaysInMemory(t *testing.T) {
 	svc, _ := newTestService(t)
 	resp, err := svc.Register(RegisterRequest{JoinToken: "test-join", Name: "alpha"})
 	if err != nil {
@@ -117,20 +119,35 @@ func TestHeartbeatStaysInMemoryUntilOffline(t *testing.T) {
 		t.Fatalf("heartbeat: %v", err)
 	}
 
-	// Readers see the heartbeat at once, but the row is not rewritten yet.
+	// Readers see the heartbeat at once, but the row is not rewritten.
 	if dev, err := svc.Get(resp.DeviceID); err != nil || dev.Stats == nil || dev.Stats.Hostname != "fresh" {
 		t.Fatalf("live stats = %#v, %v", dev, err)
 	}
 	if stored, err := svc.store.Get(resp.DeviceID); err != nil || stored.Stats != nil {
-		t.Fatalf("stored stats = %#v, %v; want none before a save", stored.Stats, err)
+		t.Fatalf("stored stats = %#v, %v; want none", stored.Stats, err)
+	}
+	before, err := svc.store.Get(resp.DeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := svc.Heartbeat(resp.DeviceID, nil); err != nil {
+		t.Fatalf("heartbeat: %v", err)
 	}
 
 	if err := svc.SetOffline(resp.DeviceID, "agent stream disconnected", time.Now()); err != nil {
 		t.Fatalf("set offline: %v", err)
 	}
 	stored, err := svc.store.Get(resp.DeviceID)
-	if err != nil || stored.Stats == nil || stored.Stats.Hostname != "fresh" {
-		t.Fatalf("stored stats after offline = %#v, %v", stored.Stats, err)
+	if err != nil || stored.Stats != nil {
+		t.Fatalf("stored stats after offline = %#v, %v; want none", stored.Stats, err)
+	}
+	if !stored.LastSeen.After(before.LastSeen) {
+		t.Fatalf("last seen was not saved when the device went offline: %v, was %v", stored.LastSeen, before.LastSeen)
+	}
+	// The live copy still shows the last known stats while the master runs.
+	if dev, err := svc.Get(resp.DeviceID); err != nil || dev.Stats == nil || dev.Stats.Hostname != "fresh" {
+		t.Fatalf("live stats after offline = %#v, %v", dev, err)
 	}
 	if stored.OfflineSince == nil || stored.OfflineReason == "" {
 		t.Fatalf("offline fields were not kept: %#v", stored)

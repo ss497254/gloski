@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"sync"
 
 	"github.com/ss497254/gloski/internal/fleet"
@@ -18,4 +19,11 @@ type deviceHandlers struct {
 
 	transfersMu sync.Mutex
 	transfers   map[string]*transfer
+
+	// Copies between devices: the operations, the master's lifetime (an
+	// operation outlives the request that started it) and whether direct
+	// device-to-device transfers are allowed.
+	fileOps         *fileOpManager
+	lifetime        context.Context
+	directTransfers func() bool
 }

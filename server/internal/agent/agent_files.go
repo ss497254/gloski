@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/ss497254/gloski/internal/files"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
@@ -57,11 +58,37 @@ func (w *Runtime) handleFile(ctx context.Context, id string, request *agentv1.Fi
 			result = fileError(err)
 		}
 	case agentv1.FileOp_FILE_OP_MKDIR:
-		if err := w.files.Mkdir(request.GetPath()); err != nil {
+		mkdir := w.files.Mkdir
+		if request.GetMeta() != nil {
+			mkdir = w.files.MkdirCopy
+		}
+		if err := mkdir(request.GetPath()); err != nil {
 			result = fileError(err)
 		}
 	case agentv1.FileOp_FILE_OP_RENAME:
 		if err := w.files.Rename(request.GetPath(), request.GetNewPath()); err != nil {
+			result = fileError(err)
+		}
+	case agentv1.FileOp_FILE_OP_COPY, agentv1.FileOp_FILE_OP_MOVE:
+		operation := w.files.Copy
+		if request.GetOp() == agentv1.FileOp_FILE_OP_MOVE {
+			operation = w.files.Move
+		}
+		copied, err := operation(request.GetPath(), request.GetNewPath(), request.GetConflict())
+		if err != nil {
+			result = fileError(err)
+			break
+		}
+		result.Skipped = copied.Skipped
+		result.Target = files.ToTildePath(copied.Target)
+		result.Size = copied.Bytes
+	case agentv1.FileOp_FILE_OP_SYMLINK:
+		if err := w.files.SymlinkCopy(request.GetPath(), request.GetNewPath()); err != nil {
+			result = fileError(err)
+		}
+	case agentv1.FileOp_FILE_OP_SET_META:
+		mode, modTime := fileMeta(request.GetMeta())
+		if err := w.files.SetMetaCopy(request.GetPath(), mode, modTime); err != nil {
 			result = fileError(err)
 		}
 	case agentv1.FileOp_FILE_OP_STAT:

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/files"
+	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
@@ -36,7 +38,7 @@ func TestDownloadTransferSendsRequestedRange(t *testing.T) {
 	defer server.Close()
 
 	runtime := newTransferRuntime(t, server.URL)
-	err := runtime.runTransfer(&agentv1.FileTransfer{
+	err := runtime.runTransfer(context.Background(), &agentv1.FileTransfer{
 		Direction: agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_DOWNLOAD,
 		Path:      source,
 		Offset:    2,
@@ -53,6 +55,30 @@ func TestDownloadTransferSendsRequestedRange(t *testing.T) {
 	}
 }
 
+func TestTransferCarriesTraceID(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "source.txt")
+	if err := os.WriteFile(source, []byte("data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var gotTrace string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotTrace = r.Header.Get("X-Request-ID")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	runtime := newTransferRuntime(t, server.URL)
+	ctx := logger.WithTrace(context.Background(), "trace-transfer-1")
+	if err := runtime.runTransfer(ctx, &agentv1.FileTransfer{
+		Direction: agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_DOWNLOAD,
+		Path:      source,
+	}); err != nil {
+		t.Fatalf("runTransfer() error = %v", err)
+	}
+	if gotTrace != "trace-transfer-1" {
+		t.Fatalf("X-Request-ID = %q, want trace-transfer-1", gotTrace)
+	}
+}
+
 func TestUploadTransferWritesFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -64,7 +90,7 @@ func TestUploadTransferWritesFile(t *testing.T) {
 
 	destination := filepath.Join(t.TempDir(), "nested", "destination.txt")
 	runtime := newTransferRuntime(t, server.URL)
-	err := runtime.runTransfer(&agentv1.FileTransfer{
+	err := runtime.runTransfer(context.Background(), &agentv1.FileTransfer{
 		Direction: agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_UPLOAD,
 		Path:      destination,
 	})

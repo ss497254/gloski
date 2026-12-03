@@ -26,7 +26,6 @@ type Deployment struct {
 	Host        string    `json:"host"`
 	User        string    `json:"user"`
 	SSHPort     int       `json:"ssh_port"`
-	AgentPort   int       `json:"agent_port"`
 	MasterURL   string    `json:"master_url"`
 	Status      string    `json:"status"`
 	RemotePID   string    `json:"remote_pid,omitempty"`
@@ -73,10 +72,10 @@ func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
 			deployment.DeviceID = deviceID
 		}
 		_, err = tx.Exec(`
-			UPDATE deployments SET name = ?, ssh_user = ?, agent_port = ?, master_url = ?,
+			UPDATE deployments SET name = ?, ssh_user = ?, master_url = ?,
 				status = ?, remote_pid = ?, device_id = ?, error = ?, connect_diag = ?, updated_at = ?
 			WHERE id = ?`,
-			deployment.Name, nullable(deployment.User), deployment.AgentPort, deployment.MasterURL,
+			deployment.Name, nullable(deployment.User), deployment.MasterURL,
 			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
 			nullable(deployment.Error), deployment.ConnectDiag, deployment.UpdatedAt, deployment.ID,
 		)
@@ -88,9 +87,9 @@ func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
 			INSERT INTO deployments
 				(id, name, host, ssh_user, ssh_port, agent_port, master_url, status,
 				 remote_pid, device_id, error, connect_diag, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			deployment.ID, deployment.Name, deployment.Host, deployment.User,
-			deployment.SSHPort, deployment.AgentPort, deployment.MasterURL,
+			deployment.SSHPort, deployment.MasterURL,
 			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
 			nullable(deployment.Error), deployment.ConnectDiag, deployment.CreatedAt, deployment.UpdatedAt,
 		)
@@ -129,9 +128,9 @@ func (r *DeploymentStore) Create(deployment *Deployment) error {
 		INSERT INTO deployments
 			(id, name, host, ssh_user, ssh_port, agent_port, master_url, status,
 			 remote_pid, device_id, error, connect_diag, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		deployment.ID, deployment.Name, deployment.Host, deployment.User,
-		deployment.SSHPort, deployment.AgentPort, deployment.MasterURL,
+		deployment.SSHPort, deployment.MasterURL,
 		deployment.Status, deployment.RemotePID, deployment.DeviceID,
 		deployment.Error, deployment.ConnectDiag, deployment.CreatedAt, deployment.UpdatedAt,
 	)
@@ -141,7 +140,7 @@ func (r *DeploymentStore) Create(deployment *Deployment) error {
 // Get returns a deployment by ID.
 func (r *DeploymentStore) Get(id string) (*Deployment, error) {
 	row := r.db.QueryRow(`
-		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port, agent_port,
+		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port,
 		       master_url, status, COALESCE(remote_pid, ''), COALESCE(device_id, ''),
 		       COALESCE(error, ''), COALESCE(connect_diag, ''), created_at, updated_at
 		FROM deployments WHERE id = ?`, id)
@@ -151,7 +150,7 @@ func (r *DeploymentStore) Get(id string) (*Deployment, error) {
 // List returns deployments, newest first.
 func (r *DeploymentStore) List() ([]Deployment, error) {
 	rows, err := r.db.Query(`
-		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port, agent_port,
+		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port,
 		       master_url, status, COALESCE(remote_pid, ''), COALESCE(device_id, ''),
 		       COALESCE(error, ''), COALESCE(connect_diag, ''), created_at, updated_at
 		FROM deployments ORDER BY created_at DESC`)
@@ -251,7 +250,7 @@ func scanDeployment(row deploymentScanner) (*Deployment, error) {
 	var deployment Deployment
 	err := row.Scan(
 		&deployment.ID, &deployment.Name, &deployment.Host, &deployment.User,
-		&deployment.SSHPort, &deployment.AgentPort, &deployment.MasterURL,
+		&deployment.SSHPort, &deployment.MasterURL,
 		&deployment.Status, &deployment.RemotePID, &deployment.DeviceID,
 		&deployment.Error, &deployment.ConnectDiag, &deployment.CreatedAt, &deployment.UpdatedAt,
 	)

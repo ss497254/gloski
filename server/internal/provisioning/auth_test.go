@@ -14,7 +14,7 @@ func TestAuthMethodsWithoutKeysAreAllowed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SSH_AUTH_SOCK", "")
 	installer := &Installer{}
-	methods, cleanup, err := installer.authMethods()
+	methods, cleanup, err := installer.authMethods(nil)
 	defer cleanup()
 	if err != nil {
 		t.Fatalf("authMethods() with no credentials = %v, want no error for Tailscale SSH", err)

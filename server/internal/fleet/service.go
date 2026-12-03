@@ -27,8 +27,6 @@ var (
 	ErrInvalidJoinToken = errors.New("invalid join token")
 	// ErrDeviceNotFound means no device has that ID or token.
 	ErrDeviceNotFound = errors.New("device not found")
-	// ErrInvalidPolicy means a device disconnect policy value was invalid.
-	ErrInvalidPolicy = errors.New("invalid disconnect policy")
 )
 
 // Service implements registration, heartbeats, and fleet queries.
@@ -37,15 +35,16 @@ type Registry struct {
 	deployments *DeploymentStore
 	join        string
 	timeoutNs   atomic.Int64
-	interval    int
+	interval    atomic.Int64
 	version     string
 	onChange    func()
 	online      func(deviceID string) bool
 
 	// live holds what heartbeats report. Heartbeats arrive every few seconds
-	// per device, so they only touch memory; the database copy is refreshed
-	// every statsSaveInterval and when a device goes offline, which is enough
-	// to show last-known stats after a master restart.
+	// per device, so they only touch memory. Stats are never written to the
+	// database; only the last-seen time is, when a device goes offline or the
+	// master stops. After a master restart a device has no stats until its
+	// agent reports again.
 	liveMu sync.Mutex
 	live   map[string]*liveDevice
 }
@@ -55,8 +54,6 @@ type liveDevice struct {
 	lastSeen time.Time
 	savedAt  time.Time
 }
-
-const statsSaveInterval = time.Minute
 
 // NewService creates the fleet service.
 func NewRegistry(db *database.Database, cfg config.MasterConfig, version, dataDir string) (*Registry, error) {
@@ -68,10 +65,10 @@ func NewRegistry(db *database.Database, cfg config.MasterConfig, version, dataDi
 		store:       NewStore(db),
 		deployments: NewDeploymentStore(db),
 		join:        join,
-		interval:    cfg.HeartbeatInterval,
 		version:     version,
 		live:        make(map[string]*liveDevice),
 	}
+	reg.interval.Store(int64(cfg.HeartbeatInterval))
 	reg.timeoutNs.Store(int64(time.Duration(cfg.DeviceTimeout) * time.Second))
 	return reg, nil
 }
@@ -156,12 +153,10 @@ func (r *Registry) Register(req RegisterRequest) (*RegisterResponse, error) {
 	logger.Info("Device enrolled: %s (%s) at %s", saved.Name, saved.ID, saved.URL)
 
 	return &RegisterResponse{
-		DeviceID:           saved.ID,
-		DeviceToken:        saved.Token,
-		HeartbeatInterval:  r.interval,
-		MasterVersion:      r.version,
-		OnDisconnect:       saved.OnDisconnect,
-		DisconnectGraceSec: saved.DisconnectGraceSec,
+		DeviceID:          saved.ID,
+		DeviceToken:       saved.Token,
+		HeartbeatInterval: int(r.interval.Load()),
+		MasterVersion:     r.version,
 	}, nil
 }
 
@@ -179,24 +174,12 @@ func (r *Registry) Heartbeat(deviceID string, stats *system.Stats) error {
 		entry.stats = stats
 	}
 	entry.lastSeen = now
-	save := now.Sub(entry.savedAt) >= statsSaveInterval
-	if save {
-		entry.savedAt = now
-	}
-	stats = entry.stats
 	r.liveMu.Unlock()
-
-	if save {
-		// A failed save must not reject the heartbeat: the live state above is
-		// already correct, and the next save is a minute away.
-		if err := r.store.SaveStats(deviceID, stats, now); err != nil {
-			logger.Warn("Failed to save stats for device %s: %v", deviceID, err)
-		}
-	}
 	return nil
 }
 
-// saveLive writes a device's unsaved heartbeat state to the database.
+// saveLive writes when a device was last heard from to the database. It runs
+// when a device goes offline and when the master stops, not on a timer.
 func (r *Registry) saveLive(deviceID string) {
 	r.liveMu.Lock()
 	entry := r.live[deviceID]
@@ -204,12 +187,12 @@ func (r *Registry) saveLive(deviceID string) {
 		r.liveMu.Unlock()
 		return
 	}
-	stats, seen := entry.stats, entry.lastSeen
+	seen := entry.lastSeen
 	entry.savedAt = seen
 	r.liveMu.Unlock()
 
-	if err := r.store.SaveStats(deviceID, stats, seen); err != nil {
-		logger.Warn("Failed to save stats for device %s: %v", deviceID, err)
+	if err := r.store.SaveLastSeen(deviceID, seen); err != nil {
+		logger.Warn("Failed to save last-seen time for device %s: %v", deviceID, err)
 	}
 }
 
@@ -351,7 +334,14 @@ func (r *Registry) DeleteDeploymentsForDevice(deviceID string) error {
 
 // HeartbeatInterval returns the advertised interval in seconds.
 func (r *Registry) HeartbeatInterval() int {
-	return r.interval
+	return int(r.interval.Load())
+}
+
+// SetHeartbeatInterval updates the advertised interval in seconds.
+func (r *Registry) SetHeartbeatInterval(seconds int) {
+	if seconds > 0 {
+		r.interval.Store(int64(seconds))
+	}
 }
 
 // DeviceTimeout returns the offline timeout in seconds.
@@ -365,6 +355,21 @@ func (r *Registry) SetDeviceTimeout(seconds int) {
 		return
 	}
 	r.timeoutNs.Store(int64(time.Duration(seconds) * time.Second))
+}
+
+// SaveLastSeen writes every device's unsaved last-seen time to the database.
+// The master calls it once while stopping, so a restart does not show devices
+// as last seen at the time they connected.
+func (r *Registry) SaveLastSeen() {
+	r.liveMu.Lock()
+	ids := make([]string, 0, len(r.live))
+	for id := range r.live {
+		ids = append(ids, id)
+	}
+	r.liveMu.Unlock()
+	for _, id := range ids {
+		r.saveLive(id)
+	}
 }
 
 // JoinToken returns the enrollment token agents must present.
@@ -385,25 +390,6 @@ func (r *Registry) SetOffline(id, reason string, since time.Time) error {
 // ClearOffline clears offline status when an agent reconnects.
 func (r *Registry) ClearOffline(id string) error {
 	return r.store.ClearOffline(id)
-}
-
-// SetDisconnectPolicy updates how a device's agent handles prolonged
-// disconnection from the master.
-func (r *Registry) SetDisconnectPolicy(id, policy string, graceSec int) error {
-	if policy != DisconnectKeepRunning && policy != DisconnectStopAfterGrace {
-		return fmt.Errorf("%w: %q", ErrInvalidPolicy, policy)
-	}
-	if graceSec <= 0 {
-		graceSec = DefaultDisconnectGrace
-	}
-	if err := r.store.SetDisconnectPolicy(id, policy, graceSec); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrDeviceNotFound
-		}
-		return err
-	}
-	r.changed()
-	return nil
 }
 
 // decorate applies live heartbeat state, online status and the deployment

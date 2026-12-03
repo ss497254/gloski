@@ -17,17 +17,14 @@ import (
 	slogctx "github.com/veqryn/slog-context"
 )
 
-// JobRunOptions configures script linkage, detachment, disconnect policy,
+// JobRunOptions configures script linkage, the graceful stop command,
 // execution timeout, and environment parameters when launching a job.
 type JobRunOptions struct {
-	ScriptID           string
-	RunKind            string
-	Detach             bool
-	StopCommand        string
-	OnDisconnect       string
-	DisconnectGraceSec int
-	TimeoutSec         int
-	Env                map[string]string
+	ScriptID    string
+	RunKind     string
+	StopCommand string
+	TimeoutSec  int
+	Env         map[string]string
 }
 
 // RunJob stores a pending job, marks it running and sends it to the device. A
@@ -36,13 +33,14 @@ func (svc *Service) RunJob(ctx context.Context, deviceID, command, cwd string) (
 	return svc.RunJobWithOptions(ctx, deviceID, command, cwd, JobRunOptions{})
 }
 
-// RunJobWithOptions launches a job or detached service on a device.
+// RunJobWithOptions launches a job or service on a device. It is a child of
+// the agent and ends with it.
 func (svc *Service) RunJobWithOptions(ctx context.Context, deviceID, command, cwd string, opts JobRunOptions) (*jobs.Job, error) {
 	conn, err := svc.connection(deviceID)
 	if err != nil {
 		return nil, err
 	}
-	job, err := svc.jobs.CreateRun(deviceID, command, cwd, opts.ScriptID, opts.RunKind, opts.Detach)
+	job, err := svc.jobs.CreateRun(deviceID, command, cwd, opts.ScriptID, opts.RunKind)
 	if err != nil {
 		return nil, err
 	}
@@ -53,14 +51,11 @@ func (svc *Service) RunJobWithOptions(ctx context.Context, deviceID, command, cw
 		RequestId: job.ID,
 		Payload: &agentv1.MasterMessage_RunJob{
 			RunJob: &agentv1.RunJob{
-				Command:            command,
-				Cwd:                cwd,
-				Detach:             opts.Detach,
-				StopCommand:        opts.StopCommand,
-				OnDisconnect:       opts.OnDisconnect,
-				DisconnectGraceSec: int32(opts.DisconnectGraceSec),
-				TimeoutSec:         int32(opts.TimeoutSec),
-				Env:                opts.Env,
+				Command:     command,
+				Cwd:         cwd,
+				StopCommand: opts.StopCommand,
+				TimeoutSec:  int32(opts.TimeoutSec),
+				Env:         opts.Env,
 			},
 		},
 	}
@@ -74,20 +69,33 @@ func (svc *Service) RunJobWithOptions(ctx context.Context, deviceID, command, cw
 	return job, nil
 }
 
-// PushDisconnectPolicy sends updated disconnect policy to a connected agent.
-func (svc *Service) PushDisconnectPolicy(ctx context.Context, deviceID, policy string, graceSec int) error {
-	conn, err := svc.connection(deviceID)
-	if err != nil {
-		return err
+// SetMasterGrace sets how long agents may go without the master before they
+// stop everything and exit, and pushes it to every connected agent. Agents
+// that connect later get it in their registration reply.
+func (svc *Service) SetMasterGrace(sec int) {
+	if sec <= 0 || int64(sec) == svc.masterGraceSec.Swap(int64(sec)) {
+		return
 	}
-	return conn.command(ctx, &agentv1.MasterMessage{
-		Payload: &agentv1.MasterMessage_PolicyUpdate{
-			PolicyUpdate: &agentv1.PolicyUpdate{
-				OnDisconnect:       policy,
-				DisconnectGraceSec: int32(graceSec),
+	svc.mu.RLock()
+	conns := make([]*connection, 0, len(svc.connections))
+	for _, conn := range svc.connections {
+		conns = append(conns, conn)
+	}
+	svc.mu.RUnlock()
+	for _, conn := range conns {
+		if err := conn.send(&agentv1.MasterMessage{
+			Payload: &agentv1.MasterMessage_PolicyUpdate{
+				PolicyUpdate: &agentv1.PolicyUpdate{MasterGraceSec: int32(sec)},
 			},
-		},
-	})
+		}); err != nil {
+			logger.Warn("Failed to send the grace period to %s: %v", conn.deviceID, err)
+		}
+	}
+}
+
+// MasterGrace is the grace period sent to agents, in seconds.
+func (svc *Service) MasterGrace() int {
+	return int(svc.masterGraceSec.Load())
 }
 
 // SyncStatsStreams pushes live stats stream cadence updates to connected agents
@@ -120,7 +128,8 @@ func (svc *Service) SyncStatsStreams(wantInterval func(deviceID string) int) {
 	}
 }
 
-// ActiveBlockingJobs counts unfinished non-detached jobs on a device. A
+// ActiveBlockingJobs counts unfinished jobs that replacing the agent would
+// lose (everything but services, which the reconciler restarts). A
 // failed count is an error, not an idle device: the caller must not reinstall
 // an agent over jobs it cannot see.
 func (svc *Service) ActiveBlockingJobs(deviceID string) (int, error) {
@@ -268,9 +277,15 @@ func (svc *Service) StartTransfer(ctx context.Context, deviceID string, request 
 
 // File performs a file operation on an agent and waits for its result.
 func (svc *Service) File(ctx context.Context, deviceID string, request *agentv1.FileRequest) (*agentv1.FileResult, error) {
+	timeout := fileRequestTimeout
+	// Copy, move and a recursive delete all walk a whole tree, which can take
+	// far longer than the 20 s a listing or rename gets.
+	if op := request.GetOp(); op == agentv1.FileOp_FILE_OP_COPY || op == agentv1.FileOp_FILE_OP_MOVE || op == agentv1.FileOp_FILE_OP_DELETE {
+		timeout = fileCopyTimeout
+	}
 	reply, err := svc.request(ctx, deviceID, &agentv1.MasterMessage{
 		Payload: &agentv1.MasterMessage_FileRequest{FileRequest: request},
-	}, fileRequestTimeout)
+	}, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -533,4 +548,103 @@ func (svc *Service) Rejection(name string) string {
 // ActiveJobs counts jobs on a device that have not finished.
 func (svc *Service) ActiveJobs(deviceID string) int {
 	return svc.jobs.Active(deviceID)
+}
+
+// SetHeartbeatInterval changes the heartbeat interval, in seconds, sent to
+// agents in their registration reply. Connected agents keep theirs until they
+// next connect.
+func (svc *Service) SetHeartbeatInterval(sec int) {
+	if sec > 0 {
+		svc.interval.Store(int64(sec))
+	}
+}
+
+// progressSuffix keys the pending channel for a pull's progress updates.
+const progressSuffix = "/progress"
+
+// ServeTransfer asks a device to serve one file to a peer on a short-lived
+// listener and returns the port and addresses it reported.
+func (svc *Service) ServeTransfer(ctx context.Context, deviceID string, request *agentv1.ServeTransfer) (*agentv1.ServeTransferReply, error) {
+	reply, err := svc.request(ctx, deviceID, &agentv1.MasterMessage{
+		Payload: &agentv1.MasterMessage_ServeTransfer{ServeTransfer: request},
+	}, fileRequestTimeout)
+	if err != nil {
+		return nil, err
+	}
+	result := reply.GetServeTransferReply()
+	if result == nil {
+		return nil, errors.New("agent returned no serve transfer reply")
+	}
+	if result.GetError() != "" {
+		return nil, &RemoteError{Message: result.GetError()}
+	}
+	return result, nil
+}
+
+// StopServeTransfer closes a device's listener for transferID. It does not
+// wait: the listener also closes by itself after its idle timeout.
+func (svc *Service) StopServeTransfer(ctx context.Context, deviceID, transferID string) {
+	conn, err := svc.connection(deviceID)
+	if err != nil {
+		return
+	}
+	_ = conn.command(ctx, &agentv1.MasterMessage{
+		Payload: &agentv1.MasterMessage_ServeTransfer{ServeTransfer: &agentv1.ServeTransfer{TransferId: transferID, Stop: true}},
+	})
+}
+
+// PullTransfer asks a device to fetch one file from a peer and waits for the
+// result, calling progress with the bytes written so far. It ends early when
+// ctx is cancelled or the device disconnects; the caller then stops the
+// source's listener, which breaks the device's read.
+func (svc *Service) PullTransfer(ctx context.Context, deviceID string, request *agentv1.PullTransfer, progress func(int64)) (*agentv1.PullTransferResult, error) {
+	conn, err := svc.connection(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	id := uuid.NewString()
+	reply := make(chan *agentv1.AgentMessage, 1)
+	updates := make(chan *agentv1.AgentMessage, 4)
+	conn.mu.Lock()
+	conn.pending[id] = reply
+	conn.pending[id+progressSuffix] = updates
+	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		delete(conn.pending, id)
+		delete(conn.pending, id+progressSuffix)
+		conn.mu.Unlock()
+	}()
+	if err := conn.command(ctx, &agentv1.MasterMessage{
+		RequestId: id,
+		Payload:   &agentv1.MasterMessage_PullTransfer{PullTransfer: request},
+	}); err != nil {
+		return nil, err
+	}
+	for {
+		select {
+		case message := <-reply:
+			if message == nil {
+				return nil, ErrNoAgent
+			}
+			result := message.GetPullTransferResult()
+			if result == nil {
+				return nil, errors.New("agent returned no pull transfer result")
+			}
+			return result, nil
+		case message, ok := <-updates:
+			if !ok {
+				// Closed on disconnect; the reply channel says so next.
+				updates = nil
+				continue
+			}
+			if progress != nil {
+				progress(message.GetTransferProgress().GetBytes())
+			}
+		case <-conn.closed:
+			return nil, ErrNoAgent
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }

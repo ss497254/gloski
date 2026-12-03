@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/jobs"
+	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/scripts"
 	"github.com/ss497254/gloski/proto/agentv1"
 	"google.golang.org/grpc"
@@ -110,39 +111,6 @@ func TestOfflineDeviceActionReturnsPlainReason(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "ssh dial failed: connection refused") {
 		t.Fatalf("response did not include offline reason: %s", rec.Body.String())
-	}
-}
-
-func TestDevicePolicyEndpoint(t *testing.T) {
-	tower := newRoutesTower(t)
-	dev := seedOfflineDevice(t, tower, "garage-pi", "offline")
-
-	req := httptest.NewRequest("PATCH", "/api/devices/"+dev.ID+"/policy",
-		strings.NewReader(`{"on_disconnect":"stop_after_grace","disconnect_grace_sec":90}`))
-	req.Host = "127.0.0.1:8080"
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	tower.Router().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	updated, err := tower.fleetSvc.Get(dev.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if updated.OnDisconnect != fleet.DisconnectStopAfterGrace || updated.DisconnectGraceSec != 90 {
-		t.Fatalf("unexpected device policy: %+v", updated)
-	}
-
-	badReq := httptest.NewRequest("PATCH", "/api/devices/"+dev.ID+"/policy",
-		strings.NewReader(`{"on_disconnect":"bogus","disconnect_grace_sec":30}`))
-	badReq.Host = "127.0.0.1:8080"
-	badReq.Header.Set("Content-Type", "application/json")
-	badRec := httptest.NewRecorder()
-	tower.Router().ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid policy status = %d, want 400; body=%s", badRec.Code, badRec.Body.String())
 	}
 }
 
@@ -375,7 +343,7 @@ func TestReconcilerMissingJobDoesNotLaunchDuplicateService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	job, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 10", "", sc.ID, "service", true)
+	job, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 10", "", sc.ID, "service")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +390,7 @@ func TestReconcilerRestartingWaitsForOldJob(t *testing.T) {
 
 	// Seed an active job in agent_jobs and put the target in TargetRestarting
 	// before connecting the stream so background reconciler ticks cannot race.
-	oldJob, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 10", "", sc.ID, "service", true)
+	oldJob, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 10", "", sc.ID, "service")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +430,7 @@ func TestReconcilerRestartingWaitsForOldJob(t *testing.T) {
 				Platform:  "linux/amd64",
 				Version:   "test",
 				Protocol:  agentv1.ProtocolVersion,
-				Jobs:      []*agentv1.JobState{{Id: oldJob.ID, Detached: true}},
+				Jobs:      []*agentv1.JobState{{Id: oldJob.ID}},
 			},
 		},
 	}); err != nil {
@@ -509,6 +477,112 @@ func TestReconcilerRestartingWaitsForOldJob(t *testing.T) {
 	}
 }
 
+// A service whose agent exited (it lost the master, or was replaced) comes
+// back by itself when the agent reconnects without it, even with restart
+// policy "never": the service did not exit, its agent did.
+func TestServiceRestartsAfterItsAgentExited(t *testing.T) {
+	tower := newRoutesTower(t)
+	dev := seedOfflineDevice(t, tower, "revive-box", "offline")
+
+	sc, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:          "web",
+		Kind:          scripts.KindService,
+		Command:       "sleep 100",
+		Enabled:       true,
+		RestartPolicy: scripts.RestartNever,
+		DeviceIDs:     []string{dev.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldJob, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 100", "", sc.ID, "service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.agentService.Jobs().MarkRunning(oldJob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.scriptStore.UpdateTargetRuntime(sc.ID, dev.ID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &oldJob.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.scriptStore.SetTargetDesiredState(sc.ID, dev.ID, scripts.DesiredRunning, true); err != nil {
+		t.Fatal(err)
+	}
+
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The new agent holds no jobs: the old one stopped them when it exited.
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-1",
+		Payload: &agentv1.AgentMessage_Register{
+			Register: &agentv1.RegisterRequest{
+				JoinToken: tower.JoinToken(),
+				Name:      "revive-box",
+				Hostname:  "revive-box",
+				Platform:  "linux/amd64",
+				Version:   "test",
+				Protocol:  agentv1.ProtocolVersion,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	regMsg, err := stream.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := regMsg.GetRegisterResponse().GetMasterGraceSec(); got != int32(agentstream.DefaultMasterGrace/time.Second) {
+		t.Fatalf("registration reply grace = %d, want the default", got)
+	}
+
+	var runMsg *agentv1.MasterMessage
+	for runMsg == nil {
+		msg, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("no RunJob for the service after reconnect: %v", err)
+		}
+		if msg.GetRunJob() != nil {
+			runMsg = msg
+		}
+	}
+	abandoned, err := tower.agentService.GetJob(oldJob.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if abandoned.Status != jobs.JobAbandoned || abandoned.Error == "" {
+		t.Fatalf("old job = %s %q, want abandoned with a reason", abandoned.Status, abandoned.Error)
+	}
+	// The RunJob goes out before the target row records the new job.
+	var target *scripts.Target
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		target, err = tower.scriptStore.GetTarget(sc.ID, dev.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target.CurrentJobID == runMsg.RequestId || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if target.Status != scripts.TargetRunning || target.DesiredState != scripts.DesiredRunning ||
+		target.CurrentJobID != runMsg.RequestId || target.ConsecutiveFailures != 0 {
+		t.Fatalf("service target after revive = %+v, want running on job %s", target, runMsg.RequestId)
+	}
+}
+
 func TestUpdateScriptCancelsRemovedTargetAndGuardsStaleJobFinish(t *testing.T) {
 	tower := newRoutesTower(t)
 	dev1 := seedOfflineDevice(t, tower, "node-1", "offline")
@@ -524,7 +598,7 @@ func TestUpdateScriptCancelsRemovedTargetAndGuardsStaleJobFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job2, err := tower.agentService.Jobs().CreateRun(dev2.ID, "sleep 30", "", sc.ID, "service", true)
+	job2, err := tower.agentService.Jobs().CreateRun(dev2.ID, "sleep 30", "", sc.ID, "service")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,8 +643,8 @@ func TestUpdateScriptCancelsRemovedTargetAndGuardsStaleJobFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldTaskJob, _ := tower.agentService.Jobs().CreateRun(dev1.ID, "echo ok", "", task.ID, "task", false)
-	newTaskJob, _ := tower.agentService.Jobs().CreateRun(dev1.ID, "echo ok", "", task.ID, "task", false)
+	oldTaskJob, _ := tower.agentService.Jobs().CreateRun(dev1.ID, "echo ok", "", task.ID, "task")
+	newTaskJob, _ := tower.agentService.Jobs().CreateRun(dev1.ID, "echo ok", "", task.ID, "task")
 	_ = tower.agentService.Jobs().Finish(oldTaskJob.ID, 0, "", false)
 	_ = tower.scriptStore.UpdateTargetRuntime(task.ID, dev1.ID, scripts.TargetPatch{
 		Status:       scripts.TargetRunning,

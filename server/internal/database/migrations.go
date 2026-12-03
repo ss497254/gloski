@@ -3,6 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
+	"log/slog"
 )
 
 // migrate runs pending schema migrations.
@@ -28,6 +29,13 @@ func (d *Database) migrate() error {
 			if err := d.runMigration(m); err != nil {
 				return fmt.Errorf("migration %d failed: %w", m.version, err)
 			}
+			if m.after != "" {
+				// The migration is already recorded and the schema is correct,
+				// so a failure here only means space was not reclaimed.
+				if _, err := d.db.Exec(m.after); err != nil {
+					slog.Warn("post-migration step failed", "version", m.version, "step", m.after, "error", err)
+				}
+			}
 		}
 	}
 	return nil
@@ -46,6 +54,9 @@ type migration struct {
 	name    string
 	sql     string
 	apply   func(*sql.Tx) error
+	// after runs once the migration has committed, outside any transaction.
+	// VACUUM needs this: SQLite refuses it inside one.
+	after string
 }
 
 func (d *Database) runMigration(m migration) error {
@@ -81,6 +92,34 @@ var migrations = []migration{
 		version: 2,
 		name:    "deployment_connect_diag",
 		sql:     `ALTER TABLE deployments ADD COLUMN connect_diag TEXT NOT NULL DEFAULT ''`,
+	},
+	{
+		// The database holds only state worth keeping. Job output moved to
+		// files, and metric samples, check results and device stats live in
+		// memory. Dropping tables does not shrink a SQLite file, hence VACUUM.
+		version: 3,
+		name:    "slim_database",
+		sql: `
+DROP TABLE IF EXISTS agent_job_logs;
+DROP TABLE IF EXISTS metric_samples;
+DROP TABLE IF EXISTS check_results;
+ALTER TABLE devices DROP COLUMN stats_json;
+`,
+		after: `VACUUM`,
+	},
+	{
+		// Agents no longer outlive the master or keep detached services, so the
+		// per-device and per-script disconnect policy and the detached flag mean
+		// nothing. None of these columns is indexed.
+		version: 4,
+		name:    "drop_disconnect_policy",
+		sql: `
+ALTER TABLE devices DROP COLUMN on_disconnect;
+ALTER TABLE devices DROP COLUMN disconnect_grace_sec;
+ALTER TABLE scripts DROP COLUMN kill_on_agent_exit;
+ALTER TABLE scripts DROP COLUMN on_disconnect;
+ALTER TABLE agent_jobs DROP COLUMN detached;
+`,
 	},
 }
 

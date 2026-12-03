@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/observability"
 )
 
 func TestRequestLogLevel(t *testing.T) {
@@ -91,9 +93,53 @@ func TestLogBodiesSkipsContentRoutes(t *testing.T) {
 }
 
 func TestLoggedResponseMarksTruncatedJSON(t *testing.T) {
+	observability.Set(observability.Normal)
+	defer observability.Set(observability.Full)
 	writer := &responseWriter{capture: true, truncated: true}
 	if got := loggedResponse(writer); !strings.Contains(got, "over 4096 bytes") {
 		t.Errorf("loggedResponse() = %q, want a truncation marker", got)
+	}
+}
+
+func TestLoggingEmitsSpanAndAPILineOnPanic(t *testing.T) {
+	var logs bytes.Buffer
+	logger.SetSink(&logs)
+	defer logger.SetSink(nil)
+
+	handler := Logging(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	rec := httptest.NewRecorder()
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != http.ErrAbortHandler {
+				t.Fatalf("re-panic = %v, want http.ErrAbortHandler", recovered)
+			}
+		}()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	}()
+	text := logs.String()
+	for _, want := range []string{`"msg":"api"`, `"msg":"span"`, `"error":"panic:`, `"status":500`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("panic log missing %s: %s", want, text)
+		}
+	}
+}
+
+func TestLoggingLeanSkipsCallerAndSpan(t *testing.T) {
+	var logs bytes.Buffer
+	logger.SetSink(&logs)
+	defer logger.SetSink(nil)
+	observability.Set(observability.Lean)
+	defer observability.Set(observability.Full)
+
+	handler := Logging(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	text := logs.String()
+	for _, absent := range []string{`"msg":"span"`, `"ip":`, `"ua":`, `"req":`, `"res":`} {
+		if strings.Contains(text, absent) {
+			t.Fatalf("lean output contained %s: %s", absent, text)
+		}
 	}
 }
 
@@ -154,5 +200,28 @@ func TestLoggingKeepsCallerRequestID(t *testing.T) {
 
 	if id := recorder.Header().Get(requestIDHeader); id != "from-browser" {
 		t.Errorf("request id = %q, want from-browser", id)
+	}
+}
+
+func TestErrorCodeReachesBodyLogLineAndSpan(t *testing.T) {
+	var logs bytes.Buffer
+	logger.SetSink(&logs)
+	defer logger.SetSink(nil)
+
+	// A file route: its bodies are never captured, yet the code must still
+	// reach the log line and the span.
+	handler := Logging(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ErrorWithCode(w, http.StatusBadGateway, "agent_offline", "agent is offline")
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/d1/api/files/upload", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if !strings.Contains(response.Body.String(), `"code":"agent_offline"`) {
+		t.Fatalf("body = %s, want the code", response.Body.String())
+	}
+	text := logs.String()
+	if strings.Count(text, `"code":"agent_offline"`) != 2 {
+		t.Fatalf("want the code on the api line and the span:\n%s", text)
 	}
 }

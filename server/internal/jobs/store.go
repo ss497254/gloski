@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +49,6 @@ type Job struct {
 	CWD        string    `json:"cwd,omitempty"`
 	Status     string    `json:"status"`
 	PID        int       `json:"pid,omitempty"`
-	Detached   bool      `json:"detached,omitempty"`
 	ExitCode   int       `json:"exit_code,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -75,26 +75,36 @@ type LogPage struct {
 	HasMoreAfter  bool   `json:"has_more_after"`
 }
 
-// Store persists jobs and their streamed logs in the master database.
+// Store persists job state in the master database and job output in one file
+// per job under logDir.
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	logDir string
+
+	// appendMu serialises output appends: each one reads the job's offset,
+	// writes the file and then updates the row.
+	appendMu sync.Mutex
 
 	mu      sync.Mutex
 	pending map[string][]byte // trailing incomplete UTF-8 held for the next delta
 }
 
 // NewStore creates the master-side job store after database migrations run.
-func NewStore(db *database.Database) *Store {
-	return &Store{db: db.DB(), pending: make(map[string][]byte)}
+// Job output is written to logDir, which is created if missing.
+func NewStore(db *database.Database, logDir string) (*Store, error) {
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create job log directory: %w", err)
+	}
+	return &Store{db: db.DB(), logDir: logDir, pending: make(map[string][]byte)}, nil
 }
 
 // Create stores a new pending ad-hoc job.
 func (t *Store) Create(deviceID, command, cwd string) (*Job, error) {
-	return t.CreateRun(deviceID, command, cwd, "", "adhoc", false)
+	return t.CreateRun(deviceID, command, cwd, "", "adhoc")
 }
 
 // CreateRun stores a new pending job linked to an optional script and execution mode.
-func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string, detached bool) (*Job, error) {
+func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string) (*Job, error) {
 	if runKind == "" {
 		runKind = "adhoc"
 	}
@@ -106,32 +116,32 @@ func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string, deta
 		Command:   command,
 		CWD:       cwd,
 		Status:    JobPending,
-		Detached:  detached,
 		CreatedAt: time.Now().UTC(),
 	}
 	_, err := t.db.Exec(`
-		INSERT INTO agent_jobs (id, device_id, script_id, run_kind, command, cwd, status, detached, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		job.ID, deviceID, scriptID, runKind, command, cwd, JobPending, detached, job.CreatedAt)
+		INSERT INTO agent_jobs (id, device_id, script_id, run_kind, command, cwd, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		job.ID, deviceID, scriptID, runKind, command, cwd, JobPending, job.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return job, nil
 }
 
-// SetPID records the remote OS PID (and whether the process is detached) for a running job.
-func (t *Store) SetPID(id string, pid int, detached bool) error {
-	_, err := t.db.Exec(`UPDATE agent_jobs SET pid = ?, detached = ? WHERE id = ?`, pid, detached, id)
+// SetPID records the remote OS PID for a running job.
+func (t *Store) SetPID(id string, pid int) error {
+	_, err := t.db.Exec(`UPDATE agent_jobs SET pid = ? WHERE id = ?`, pid, id)
 	return err
 }
 
-// ActiveBlockingCount returns how many non-detached jobs are pending or running on a device.
-// Detached services survive agent restarts and do not block agent upgrades.
+// ActiveBlockingCount returns how many pending or running jobs on a device
+// would be lost by replacing its agent. Services do not count: the reconciler
+// starts them again once the new agent connects. Ad-hoc jobs and tasks do.
 func (t *Store) ActiveBlockingCount(deviceID string) (int, error) {
 	var count int
 	err := t.db.QueryRow(`
 		SELECT COUNT(*) FROM agent_jobs
-		WHERE device_id = ? AND status IN (?, ?) AND detached = 0`,
+		WHERE device_id = ? AND status IN (?, ?) AND run_kind != 'service'`,
 		deviceID, JobPending, JobRunning).Scan(&count)
 	return count, err
 }
@@ -188,16 +198,13 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 	if len(chunk) == 0 {
 		return nil, nil
 	}
-	tx, err := t.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+	t.appendMu.Lock()
+	defer t.appendMu.Unlock()
 
 	var last uint64
 	var logBytes int64
 	var truncated bool
-	if err := tx.QueryRow(`SELECT last_seq, log_bytes, log_truncated FROM agent_jobs WHERE id = ?`, id).Scan(&last, &logBytes, &truncated); err != nil {
+	if err := t.db.QueryRow(`SELECT last_seq, log_bytes, log_truncated FROM agent_jobs WHERE id = ?`, id).Scan(&last, &logBytes, &truncated); err != nil {
 		if err == sql.ErrNoRows {
 			t.mu.Lock()
 			delete(t.pending, id)
@@ -206,7 +213,6 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 		}
 		return nil, err
 	}
-	now := time.Now().UTC()
 	// A previous chunk may have ended in the middle of a UTF-8 rune. Those
 	// bytes are already in the log but not yet emitted; prepend them so the
 	// browser never sees a replacement character mid-text.
@@ -221,7 +227,7 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 			return nil, nil
 		}
 		if seq > last+1 {
-			wrote, err := appendChunk(tx, id, []byte(gapNotice), true, now, &logBytes, &truncated)
+			wrote, err := t.appendChunk(id, []byte(gapNotice), &logBytes, &truncated)
 			if err != nil {
 				return nil, err
 			}
@@ -229,18 +235,15 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 		}
 		last = seq
 	}
-	wrote, err := appendChunk(tx, id, chunk, stderr, now, &logBytes, &truncated)
+	wrote, err := t.appendChunk(id, chunk, &logBytes, &truncated)
 	if err != nil {
 		return nil, err
 	}
 	emitted.Write(wrote)
 	// last_seq advances even when the cap drops the chunk, so a reconnect
 	// does not replay output the master has already decided to discard.
-	if _, err := tx.Exec(`UPDATE agent_jobs SET last_seq = ?, log_bytes = ?, log_truncated = ? WHERE id = ?`,
+	if _, err := t.db.Exec(`UPDATE agent_jobs SET last_seq = ?, log_bytes = ?, log_truncated = ? WHERE id = ?`,
 		last, logBytes, truncated, id); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	text, tail := splitUTF8Edge(emitted.Bytes())
@@ -281,30 +284,24 @@ func splitUTF8Edge(b []byte) ([]byte, []byte) {
 	return b, nil
 }
 
-// appendChunk stores one log chunk unless the job is already at its limit. The
-// chunk that crosses the limit is replaced by a single truncation notice. It
-// updates logBytes and truncated; the caller writes them back to the job row.
-func appendChunk(tx *sql.Tx, id string, chunk []byte, stderr bool, now time.Time, logBytes *int64, truncated *bool) ([]byte, error) {
+// appendChunk writes one log chunk to the job's file unless the job is already
+// at its limit. The chunk that crosses the limit is replaced by a single
+// truncation notice. It updates logBytes and truncated; the caller writes them
+// back to the job row.
+func (t *Store) appendChunk(id string, chunk []byte, logBytes *int64, truncated *bool) ([]byte, error) {
 	if *truncated {
 		return nil, nil
 	}
 	written := chunk
-	isStderr := stderr
 	capLimit := maxJobLogBytes - int64(len(truncationNotice))
 	if *logBytes+int64(len(chunk)) > capLimit {
 		written = []byte(truncationNotice)
-		isStderr = true
 		*truncated = true
 	}
-	startOffset := *logBytes
-	endOffset := startOffset + int64(len(written))
-	if _, err := tx.Exec(`
-		INSERT INTO agent_job_logs (job_id, chunk, stderr, start_offset, end_offset, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		id, written, isStderr, startOffset, endOffset, now); err != nil {
+	if err := t.writeLogAt(id, *logBytes, written); err != nil {
 		return nil, err
 	}
-	*logBytes = endOffset
+	*logBytes += int64(len(written))
 	return written, nil
 }
 
@@ -375,32 +372,32 @@ func (t *Store) Abandon(id, reason string) error {
 
 // Logs returns the complete log as lines.
 func (t *Store) Logs(id string) ([]string, error) {
-	rows, err := t.db.Query(`SELECT chunk FROM agent_job_logs WHERE job_id = ? ORDER BY id ASC`, id)
+	var total int64
+	if err := t.db.QueryRow(`SELECT COALESCE(log_bytes, 0) FROM agent_jobs WHERE id = ?`, id).Scan(&total); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	content, err := t.readLogRange(id, 0, total)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	var buffer bytes.Buffer
 	lines := []string{}
-	for rows.Next() {
-		var chunk []byte
-		if err := rows.Scan(&chunk); err != nil {
-			return nil, err
+	for _, b := range content {
+		if b == '\n' {
+			lines = append(lines, strings.TrimSuffix(buffer.String(), "\r"))
+			buffer.Reset()
+			continue
 		}
-		for _, b := range chunk {
-			if b == '\n' {
-				lines = append(lines, strings.TrimSuffix(buffer.String(), "\r"))
-				buffer.Reset()
-				continue
-			}
-			buffer.WriteByte(b)
-		}
+		buffer.WriteByte(b)
 	}
 	if buffer.Len() > 0 {
 		lines = append(lines, buffer.String())
 	}
-	return lines, rows.Err()
+	return lines, nil
 }
 
 const (
@@ -466,52 +463,12 @@ func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, err
 		rangeStart = max(0, rangeEnd-int64(limit))
 	}
 
-	rows, err := t.db.Query(`
-		SELECT start_offset, end_offset, chunk
-		FROM agent_job_logs
-		WHERE job_id = ? AND end_offset > ? AND start_offset < ?
-		  AND start_offset >= (
-			SELECT COALESCE(MAX(start_offset), 0) FROM agent_job_logs
-			WHERE job_id = ? AND start_offset <= ?)
-		ORDER BY id ASC`,
-		id, rangeStart, rangeEnd, id, rangeStart)
+	raw, err := t.readLogRange(id, rangeStart, rangeEnd)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var buf bytes.Buffer
-	actualStart := int64(-1)
-	actualEnd := rangeStart
-	for rows.Next() {
-		var cs, ce int64
-		var chunk []byte
-		if err := rows.Scan(&cs, &ce, &chunk); err != nil {
-			return nil, err
-		}
-		sliceStart := max(cs, rangeStart) - cs
-		sliceEnd := min(ce, rangeEnd) - cs
-		if sliceEnd <= sliceStart || int(sliceStart) >= len(chunk) {
-			continue
-		}
-		if int(sliceEnd) > len(chunk) {
-			sliceEnd = int64(len(chunk))
-		}
-		if actualStart < 0 {
-			actualStart = cs + sliceStart
-		}
-		actualEnd = cs + sliceEnd
-		buf.Write(chunk[sliceStart:sliceEnd])
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if actualStart < 0 {
-		actualStart = rangeStart
-		actualEnd = rangeStart
-	}
-
-	raw := buf.Bytes()
+	actualStart := rangeStart
+	actualEnd := rangeStart + int64(len(raw))
 	// When slicing backwards from the middle of the stream, advance past a
 	// split first line so the returned text starts at a clean line boundary
 	// (only if a newline exists inside the window).
@@ -563,61 +520,74 @@ func (t *Store) Finish(id string, exitCode int, errMsg string, stopped bool) err
 // PruneFinished deletes terminal jobs older than cutoff along with their
 // logs. Running and pending jobs are never touched.
 func (t *Store) PruneFinished(cutoff time.Time) (int64, error) {
-	tx, err := t.db.Begin()
+	ids, err := t.jobIDs(`
+		SELECT id FROM agent_jobs
+		WHERE status NOT IN (?, ?) AND COALESCE(finished_at, created_at) < ?`,
+		JobPending, JobRunning, cutoff)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`
-		DELETE FROM agent_job_logs WHERE job_id IN (
-			SELECT id FROM agent_jobs
-			WHERE status NOT IN (?, ?) AND COALESCE(finished_at, created_at) < ?)`,
-		JobPending, JobRunning, cutoff); err != nil {
-		return 0, err
-	}
-	result, err := tx.Exec(`
+	result, err := t.db.Exec(`
 		DELETE FROM agent_jobs
 		WHERE status NOT IN (?, ?) AND COALESCE(finished_at, created_at) < ?`,
 		JobPending, JobRunning, cutoff)
 	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
+	// Rows go first: a file left behind by a failed removal is only wasted
+	// space, while a row without its file would show an empty log.
+	if err := t.removeLogs(ids); err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-// DeleteDevice removes every job and log belonging to a device. The master
-// calls this as its single "forget device" hook, so the other per-device result
-// tables are cleared in the same transaction here too.
+// jobIDs returns the job IDs selected by query.
+func (t *Store) jobIDs(query string, args ...interface{}) ([]string, error) {
+	rows, err := t.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// DeleteDevice removes every job and log belonging to a device, and its
+// recorded actions in the same transaction.
 func (t *Store) DeleteDevice(deviceID string) error {
+	ids, err := t.jobIDs(`SELECT id FROM agent_jobs WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return err
+	}
 	tx, err := t.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`
-		DELETE FROM agent_job_logs
-		WHERE job_id IN (SELECT id FROM agent_jobs WHERE device_id = ?)`, deviceID); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(`DELETE FROM agent_jobs WHERE device_id = ?`, deviceID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM check_results WHERE device_id = ?`, deviceID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM device_actions WHERE device_id = ?`, deviceID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return t.removeLogs(ids)
 }
 
 // Job timestamps are read as-is: a job that never started has no start time,
 // and substituting created_at invents a fact the API cannot justify.
 const jobColumns = `id, device_id, COALESCE(script_id, ''), COALESCE(run_kind, 'adhoc'),
-	command, COALESCE(cwd, ''), status, COALESCE(pid, 0), COALESCE(detached, 0),
+	command, COALESCE(cwd, ''), status, COALESCE(pid, 0),
 	exit_code, COALESCE(error, ''), created_at, started_at, finished_at`
 
 type jobScanner interface {
@@ -628,7 +598,7 @@ func scanJob(row jobScanner) (*Job, error) {
 	var job Job
 	var created, started, finished interface{}
 	if err := row.Scan(&job.ID, &job.DeviceID, &job.ScriptID, &job.RunKind,
-		&job.Command, &job.CWD, &job.Status, &job.PID, &job.Detached,
+		&job.Command, &job.CWD, &job.Status, &job.PID,
 		&job.ExitCode, &job.Error, &created, &started, &finished); err != nil {
 		return nil, err
 	}
@@ -749,18 +719,13 @@ func (t *Store) ProblemJobs(limit int) ([]Job, error) {
 
 // Delete removes a job and its logs.
 func (t *Store) Delete(id string) error {
-	tx, err := t.db.Begin()
-	if err != nil {
+	if _, err := t.db.Exec(`DELETE FROM agent_jobs WHERE id = ?`, id); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM agent_job_logs WHERE job_id = ?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM agent_jobs WHERE id = ?`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	t.mu.Lock()
+	delete(t.pending, id)
+	t.mu.Unlock()
+	return t.removeLogs([]string{id})
 }
 
 // scanJobTime accepts the shapes SQLite returns: a time.Time for a timestamp,

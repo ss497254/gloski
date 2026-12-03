@@ -34,8 +34,6 @@ type SaveInput struct {
 	Schedule         string
 	Enabled          bool
 	RestartPolicy    string
-	KillOnAgentExit  bool
-	OnDisconnect     string
 	TimeoutSec       int
 	ConfirmBeforeRun bool
 	Exclusive        bool
@@ -119,14 +117,6 @@ func normalizeInput(in SaveInput) (SaveInput, error) {
 	default:
 		return in, fmt.Errorf("%w: invalid restart policy %q", ErrInvalidScript, in.RestartPolicy)
 	}
-	if in.OnDisconnect == "" {
-		in.OnDisconnect = DisconnectInherit
-	}
-	switch in.OnDisconnect {
-	case DisconnectInherit, DisconnectKeepRunning, DisconnectStopAfterGrace:
-	default:
-		return in, fmt.Errorf("%w: invalid on_disconnect policy %q", ErrInvalidScript, in.OnDisconnect)
-	}
 	in.DeviceIDs = uniqueNonEmpty(in.DeviceIDs)
 	return in, nil
 }
@@ -168,13 +158,12 @@ func (s *Store) Create(in SaveInput) (*Script, error) {
 	_, err = tx.Exec(`
 		INSERT INTO scripts
 			(id, name, kind, command, cwd, stop_command, schedule, enabled,
-			 restart_policy, kill_on_agent_exit, on_disconnect,
-			 timeout_sec, confirm_before_run, exclusive, params_json,
+			 restart_policy, timeout_sec, confirm_before_run, exclusive, params_json,
 			 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, norm.Name, norm.Kind, norm.Command, norm.CWD, norm.StopCommand,
-		norm.Schedule, norm.Enabled, norm.RestartPolicy, norm.KillOnAgentExit,
-		norm.OnDisconnect, norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
+		norm.Schedule, norm.Enabled, norm.RestartPolicy,
+		norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
 		string(paramsJSON), now, now,
 	)
 	if err != nil {
@@ -218,13 +207,12 @@ func (s *Store) Update(id string, in SaveInput) (*Script, error) {
 		UPDATE scripts
 		SET name = ?, kind = ?, command = ?, cwd = ?, stop_command = ?,
 		    schedule = ?, enabled = ?, restart_policy = ?,
-		    kill_on_agent_exit = ?, on_disconnect = ?,
 		    timeout_sec = ?, confirm_before_run = ?, exclusive = ?, params_json = ?,
 		    updated_at = ?
 		WHERE id = ?`,
 		norm.Name, norm.Kind, norm.Command, norm.CWD, norm.StopCommand,
-		norm.Schedule, norm.Enabled, norm.RestartPolicy, norm.KillOnAgentExit,
-		norm.OnDisconnect, norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
+		norm.Schedule, norm.Enabled, norm.RestartPolicy,
+		norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
 		string(paramsJSON), now, id,
 	)
 	if err != nil {
@@ -296,8 +284,7 @@ func (s *Store) Delete(id string) error {
 }
 
 const scriptColumns = `id, name, kind, command, cwd, stop_command, schedule,
-	enabled, restart_policy, kill_on_agent_exit, on_disconnect,
-	timeout_sec, confirm_before_run, exclusive, params_json,
+	enabled, restart_policy, timeout_sec, confirm_before_run, exclusive, params_json,
 	last_scheduled_at, created_at, updated_at`
 
 type rowScanner interface {
@@ -310,8 +297,8 @@ func scanScript(row rowScanner) (*Script, error) {
 	var lastScheduled sql.NullTime
 	if err := row.Scan(
 		&sc.ID, &sc.Name, &sc.Kind, &sc.Command, &sc.CWD, &sc.StopCommand,
-		&sc.Schedule, &sc.Enabled, &sc.RestartPolicy, &sc.KillOnAgentExit,
-		&sc.OnDisconnect, &sc.TimeoutSec, &sc.ConfirmBeforeRun, &sc.Exclusive,
+		&sc.Schedule, &sc.Enabled, &sc.RestartPolicy,
+		&sc.TimeoutSec, &sc.ConfirmBeforeRun, &sc.Exclusive,
 		&paramsJSON, &lastScheduled, &sc.CreatedAt, &sc.UpdatedAt,
 	); err != nil {
 		return nil, err

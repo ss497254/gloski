@@ -15,11 +15,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/observability"
 )
 
-// maxLoggedBody caps what a single request or response contributes to a log
-// line. File contents, uploads and terminal traffic are never logged.
+// maxLoggedBody is the quiet cap; the active cap comes from observability and
+// is larger while broad capture is on. File contents, uploads and terminal
+// traffic are never logged.
 const maxLoggedBody = 4 << 10
+
+func bodyCap() int { return observability.BodyCap() }
 
 // requestIDHeader carries the same id in the browser console and the master
 // log, so one user action can be followed across both.
@@ -33,7 +37,13 @@ type responseWriter struct {
 	body      bytes.Buffer
 	capture   bool
 	truncated bool
+	cap       int
+	bytesOut  int64
+	// errCode is the stable error code the handler answered with, if any.
+	errCode string
 }
+
+func (rw *responseWriter) recordErrorCode(code string) { rw.errCode = code }
 
 func (rw *responseWriter) WriteHeader(code int) {
 	if rw.status == 0 {
@@ -43,8 +53,12 @@ func (rw *responseWriter) WriteHeader(code int) {
 }
 
 func (rw *responseWriter) Write(p []byte) (int, error) {
+	rw.bytesOut += int64(len(p))
 	if rw.capture && strings.HasPrefix(rw.Header().Get("Content-Type"), "application/json") {
-		remaining := maxLoggedBody - rw.body.Len()
+		remaining := rw.cap - rw.body.Len()
+		if remaining < 0 {
+			remaining = 0
+		}
 		if len(p) > remaining {
 			rw.truncated = true
 		}
@@ -84,7 +98,7 @@ func (rw *responseWriter) code() int {
 func Logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/api/health" || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/static/") {
+		if path == "/api/health" || path == "/healthz" || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -95,7 +109,7 @@ func Logging(next http.Handler) http.Handler {
 		}
 		w.Header().Set(requestIDHeader, id)
 
-		capture := logBodies(path)
+		capture := logBodies(path) && !observability.IsLean()
 		requestBody := "-"
 		if capture {
 			requestBody = captureRequestBody(r)
@@ -103,28 +117,82 @@ func Logging(next http.Handler) http.Handler {
 		// The request ID is the trace ID: everything this request causes, on the
 		// master and on agents, is logged with it.
 		ctx := logger.WithTrace(r.Context(), id)
+		ctx, span := logger.StartSpan(ctx, r.Method+" "+path, slog.LevelInfo)
 		start := time.Now()
-		wrapped := &responseWriter{ResponseWriter: w, capture: capture}
-		next.ServeHTTP(wrapped, r.WithContext(ctx))
-		elapsed := time.Since(start)
 
-		level := requestLogLevel(r.Method, path, wrapped.code())
-		attrs := []slog.Attr{
-			slog.String("method", r.Method),
-			slog.String("path", path),
-			slog.Int("status", wrapped.code()),
-			slog.Int64("ms", elapsed.Milliseconds()),
+		var bytesIn int64
+		if r.Body != nil {
+			r.Body = countingReader{source: r.Body, count: &bytesIn}
 		}
-		if deviceID := devicePathID(path); deviceID != "" {
-			attrs = append(attrs, slog.String(logger.KeyDevice, deviceID))
+		wrapped := &responseWriter{ResponseWriter: w, capture: capture, cap: bodyCap()}
+		req := r.WithContext(ctx)
+
+		finish := func(spanErr error) {
+			elapsed := time.Since(start)
+			status := wrapped.code()
+			if spanErr != nil && status < http.StatusBadRequest {
+				status = http.StatusInternalServerError
+			}
+			level := requestLogLevel(r.Method, path, status)
+			route := req.Pattern
+			if route == "" {
+				route = r.Method + " " + path
+			}
+			attrs := []slog.Attr{
+				slog.String("method", r.Method),
+				slog.String("path", path),
+				slog.String("route", capValue(route, 256)),
+				slog.Int("status", status),
+				slog.Int64("ms", elapsed.Milliseconds()),
+			}
+			attrs = append(attrs, callerAttrs(r, route, bytesIn, wrapped.bytesOut)...)
+			if deviceID := devicePathID(path); deviceID != "" {
+				attrs = append(attrs, slog.String(logger.KeyDevice, deviceID))
+			}
+			if wrapped.errCode != "" {
+				attrs = append(attrs, slog.String(logger.KeyCode, wrapped.errCode))
+			}
+			if requestBody != "-" {
+				attrs = append(attrs, slog.String("req", requestBody))
+			}
+			if response := loggedResponse(wrapped); response != "-" {
+				attrs = append(attrs, slog.String("res", response))
+				if reason := errorFromBody(wrapped.body.Bytes()); reason != "" {
+					attrs = append(attrs, slog.String("error", reason))
+				}
+			}
+			slog.LogAttrs(ctx, level, "api", attrs...)
+
+			// A span for every read at "full"; at quieter levels only actions
+			// and failures are kept. Lean records no spans.
+			if !observability.IsLean() && (status >= http.StatusBadRequest || r.Method != http.MethodGet || observability.IsFull()) {
+				if spanErr == nil {
+					if status >= http.StatusBadRequest {
+						spanErr = fmt.Errorf("http %d", status)
+					}
+				}
+				span.Attr("status", status)
+				span.Attr("route", capValue(route, 256))
+				span.Attr("device", devicePathID(path))
+				span.SetCode(wrapped.errCode)
+				span.End(spanErr)
+			} else {
+				span.Skip()
+			}
 		}
-		if requestBody != "-" {
-			attrs = append(attrs, slog.String("req", requestBody))
-		}
-		if response := loggedResponse(wrapped); response != "-" {
-			attrs = append(attrs, slog.String("res", response))
-		}
-		slog.LogAttrs(ctx, level, "api", attrs...)
+
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				finish(fmt.Errorf("panic: %v", recovered))
+				if recovered == http.ErrAbortHandler {
+					panic(http.ErrAbortHandler)
+				}
+				panic(recovered)
+			}
+			finish(nil)
+		}()
+
+		next.ServeHTTP(wrapped, req)
 	})
 }
 
@@ -133,10 +201,15 @@ func Logging(next http.Handler) http.Handler {
 // a probe by an external OpenAI-compatible client, not a Gloski failure.
 func requestLogLevel(method, path string, status int) slog.Level {
 	switch {
-	case !strings.HasPrefix(path, "/api/"):
-		return slog.LevelDebug
 	case status >= http.StatusInternalServerError:
 		return slog.LevelError
+	case strings.HasPrefix(path, "/agent/"):
+		if status >= http.StatusBadRequest {
+			return slog.LevelWarn
+		}
+		return slog.LevelDebug
+	case !strings.HasPrefix(path, "/api/"):
+		return slog.LevelDebug
 	case strings.HasPrefix(path, "/api/v1/") && status == http.StatusNotFound:
 		return slog.LevelDebug
 	case status >= http.StatusBadRequest:
@@ -165,6 +238,9 @@ func devicePathID(path string) string {
 // contents and job output are user data: their metadata is useful in a log,
 // but the bytes themselves are not.
 func logBodies(path string) bool {
+	if strings.HasPrefix(path, "/agent/") {
+		return false
+	}
 	if strings.Contains(path, "/api/files/read") ||
 		strings.Contains(path, "/api/files/write") ||
 		strings.Contains(path, "/api/files/download") ||
@@ -186,15 +262,16 @@ func captureRequestBody(r *http.Request) string {
 	if err != nil || mediaType != "application/json" {
 		return "-"
 	}
-	prefix, err := io.ReadAll(io.LimitReader(r.Body, maxLoggedBody+1))
+	cap := bodyCap()
+	prefix, err := io.ReadAll(io.LimitReader(r.Body, int64(cap)+1))
 	// Restore the handler's body even when the logging read failed, so a
 	// broken capture cannot turn into a broken request.
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), r.Body))
 	if err != nil {
 		return "-"
 	}
-	if len(prefix) > maxLoggedBody {
-		return fmt.Sprintf("<json body over %d bytes>", maxLoggedBody)
+	if len(prefix) > cap {
+		return fmt.Sprintf("<json body over %d bytes>", cap)
 	}
 	return loggedJSON(prefix)
 }
@@ -203,7 +280,7 @@ func captureRequestBody(r *http.Request) string {
 // JSON prefix is a whole document.
 func loggedResponse(rw *responseWriter) string {
 	if rw.truncated {
-		return fmt.Sprintf("<json body over %d bytes>", maxLoggedBody)
+		return fmt.Sprintf("<json body over %d bytes>", bodyCap())
 	}
 	return loggedJSON(rw.body.Bytes())
 }
@@ -223,8 +300,8 @@ func loggedJSON(body []byte) string {
 		return "<not-json>"
 	}
 	text := string(cleaned)
-	if len(text) > maxLoggedBody {
-		text = text[:maxLoggedBody] + "…"
+	if len(text) > bodyCap() {
+		text = text[:bodyCap()] + "…"
 	}
 	return text
 }

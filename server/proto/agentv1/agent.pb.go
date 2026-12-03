@@ -84,19 +84,36 @@ const (
 	FileOp_FILE_OP_RENAME      FileOp = 6
 	// STAT describes a file before the master starts a download transfer.
 	FileOp_FILE_OP_STAT FileOp = 7
+	// COPY copies path to new_path on the same device: a file or a whole tree,
+	// keeping mode bits and modification times; symlinks are copied as links.
+	// The copy is written to <new_path>.gloski-part and renamed into place.
+	FileOp_FILE_OP_COPY FileOp = 10
+	// MOVE moves path to new_path on the same device: a rename, or a copy and
+	// delete when the two are on different filesystems.
+	FileOp_FILE_OP_MOVE FileOp = 11
+	// SYMLINK creates a symlink at path pointing to new_path, replacing a file or
+	// link already there. Used by a copy between devices.
+	FileOp_FILE_OP_SYMLINK FileOp = 12
+	// SET_META sets the mode bits and modification time in meta on path. Used by
+	// a copy between devices for folders, after their contents are written.
+	FileOp_FILE_OP_SET_META FileOp = 13
 )
 
 // Enum value maps for FileOp.
 var (
 	FileOp_name = map[int32]string{
-		0: "FILE_OP_UNSPECIFIED",
-		1: "FILE_OP_LIST",
-		2: "FILE_OP_READ",
-		3: "FILE_OP_WRITE",
-		4: "FILE_OP_DELETE",
-		5: "FILE_OP_MKDIR",
-		6: "FILE_OP_RENAME",
-		7: "FILE_OP_STAT",
+		0:  "FILE_OP_UNSPECIFIED",
+		1:  "FILE_OP_LIST",
+		2:  "FILE_OP_READ",
+		3:  "FILE_OP_WRITE",
+		4:  "FILE_OP_DELETE",
+		5:  "FILE_OP_MKDIR",
+		6:  "FILE_OP_RENAME",
+		7:  "FILE_OP_STAT",
+		10: "FILE_OP_COPY",
+		11: "FILE_OP_MOVE",
+		12: "FILE_OP_SYMLINK",
+		13: "FILE_OP_SET_META",
 	}
 	FileOp_value = map[string]int32{
 		"FILE_OP_UNSPECIFIED": 0,
@@ -107,6 +124,10 @@ var (
 		"FILE_OP_MKDIR":       5,
 		"FILE_OP_RENAME":      6,
 		"FILE_OP_STAT":        7,
+		"FILE_OP_COPY":        10,
+		"FILE_OP_MOVE":        11,
+		"FILE_OP_SYMLINK":     12,
+		"FILE_OP_SET_META":    13,
 	}
 )
 
@@ -155,6 +176,9 @@ type AgentMessage struct {
 	//	*AgentMessage_HostToolResult
 	//	*AgentMessage_TerminalListResult
 	//	*AgentMessage_LogBatch
+	//	*AgentMessage_ServeTransferReply
+	//	*AgentMessage_PullTransferResult
+	//	*AgentMessage_TransferProgress
 	Payload       isAgentMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -312,6 +336,33 @@ func (x *AgentMessage) GetLogBatch() *LogBatch {
 	return nil
 }
 
+func (x *AgentMessage) GetServeTransferReply() *ServeTransferReply {
+	if x != nil {
+		if x, ok := x.Payload.(*AgentMessage_ServeTransferReply); ok {
+			return x.ServeTransferReply
+		}
+	}
+	return nil
+}
+
+func (x *AgentMessage) GetPullTransferResult() *PullTransferResult {
+	if x != nil {
+		if x, ok := x.Payload.(*AgentMessage_PullTransferResult); ok {
+			return x.PullTransferResult
+		}
+	}
+	return nil
+}
+
+func (x *AgentMessage) GetTransferProgress() *TransferProgress {
+	if x != nil {
+		if x, ok := x.Payload.(*AgentMessage_TransferProgress); ok {
+			return x.TransferProgress
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Payload interface {
 	isAgentMessage_Payload()
 }
@@ -364,6 +415,18 @@ type AgentMessage_LogBatch struct {
 	LogBatch *LogBatch `protobuf:"bytes,13,opt,name=log_batch,json=logBatch,proto3,oneof"`
 }
 
+type AgentMessage_ServeTransferReply struct {
+	ServeTransferReply *ServeTransferReply `protobuf:"bytes,14,opt,name=serve_transfer_reply,json=serveTransferReply,proto3,oneof"`
+}
+
+type AgentMessage_PullTransferResult struct {
+	PullTransferResult *PullTransferResult `protobuf:"bytes,15,opt,name=pull_transfer_result,json=pullTransferResult,proto3,oneof"`
+}
+
+type AgentMessage_TransferProgress struct {
+	TransferProgress *TransferProgress `protobuf:"bytes,16,opt,name=transfer_progress,json=transferProgress,proto3,oneof"`
+}
+
 func (*AgentMessage_Register) isAgentMessage_Payload() {}
 
 func (*AgentMessage_Heartbeat) isAgentMessage_Payload() {}
@@ -387,6 +450,12 @@ func (*AgentMessage_HostToolResult) isAgentMessage_Payload() {}
 func (*AgentMessage_TerminalListResult) isAgentMessage_Payload() {}
 
 func (*AgentMessage_LogBatch) isAgentMessage_Payload() {}
+
+func (*AgentMessage_ServeTransferReply) isAgentMessage_Payload() {}
+
+func (*AgentMessage_PullTransferResult) isAgentMessage_Payload() {}
+
+func (*AgentMessage_TransferProgress) isAgentMessage_Payload() {}
 
 // LogBatch carries the agent's own log lines to the master. Each line is one
 // JSON object as written by Go's slog JSON handler.
@@ -457,10 +526,12 @@ type MasterMessage struct {
 	//	*MasterMessage_HostTool
 	//	*MasterMessage_TerminalDetach
 	//	*MasterMessage_TerminalList
+	//	*MasterMessage_ServeTransfer
+	//	*MasterMessage_PullTransfer
 	Payload isMasterMessage_Payload `protobuf_oneof:"payload"`
 	// trace_id ties this command to the browser request that caused it. The
 	// agent puts it on every log line it writes while handling the command.
-	TraceId       string `protobuf:"bytes,20,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
+	TraceId       string `protobuf:"bytes,20,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"` // 21 and up continue the payload oneof above (20 is taken by trace_id).
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -671,6 +742,24 @@ func (x *MasterMessage) GetTerminalList() *TerminalListRequest {
 	return nil
 }
 
+func (x *MasterMessage) GetServeTransfer() *ServeTransfer {
+	if x != nil {
+		if x, ok := x.Payload.(*MasterMessage_ServeTransfer); ok {
+			return x.ServeTransfer
+		}
+	}
+	return nil
+}
+
+func (x *MasterMessage) GetPullTransfer() *PullTransfer {
+	if x != nil {
+		if x, ok := x.Payload.(*MasterMessage_PullTransfer); ok {
+			return x.PullTransfer
+		}
+	}
+	return nil
+}
+
 func (x *MasterMessage) GetTraceId() string {
 	if x != nil {
 		return x.TraceId
@@ -754,6 +843,14 @@ type MasterMessage_TerminalList struct {
 	TerminalList *TerminalListRequest `protobuf:"bytes,19,opt,name=terminal_list,json=terminalList,proto3,oneof"`
 }
 
+type MasterMessage_ServeTransfer struct {
+	ServeTransfer *ServeTransfer `protobuf:"bytes,21,opt,name=serve_transfer,json=serveTransfer,proto3,oneof"`
+}
+
+type MasterMessage_PullTransfer struct {
+	PullTransfer *PullTransfer `protobuf:"bytes,22,opt,name=pull_transfer,json=pullTransfer,proto3,oneof"`
+}
+
 func (*MasterMessage_RegisterResponse) isMasterMessage_Payload() {}
 
 func (*MasterMessage_RunJob) isMasterMessage_Payload() {}
@@ -790,12 +887,17 @@ func (*MasterMessage_TerminalDetach) isMasterMessage_Payload() {}
 
 func (*MasterMessage_TerminalList) isMasterMessage_Payload() {}
 
+func (*MasterMessage_ServeTransfer) isMasterMessage_Payload() {}
+
+func (*MasterMessage_PullTransfer) isMasterMessage_Payload() {}
+
+// PolicyUpdate carries master settings the agent applies live.
 type PolicyUpdate struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	OnDisconnect       string                 `protobuf:"bytes,1,opt,name=on_disconnect,json=onDisconnect,proto3" json:"on_disconnect,omitempty"`
-	DisconnectGraceSec int32                  `protobuf:"varint,2,opt,name=disconnect_grace_sec,json=disconnectGraceSec,proto3" json:"disconnect_grace_sec,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// master_grace_sec: see RegisterResponse.master_grace_sec.
+	MasterGraceSec int32 `protobuf:"varint,3,opt,name=master_grace_sec,json=masterGraceSec,proto3" json:"master_grace_sec,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PolicyUpdate) Reset() {
@@ -828,16 +930,9 @@ func (*PolicyUpdate) Descriptor() ([]byte, []int) {
 	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{3}
 }
 
-func (x *PolicyUpdate) GetOnDisconnect() string {
+func (x *PolicyUpdate) GetMasterGraceSec() int32 {
 	if x != nil {
-		return x.OnDisconnect
-	}
-	return ""
-}
-
-func (x *PolicyUpdate) GetDisconnectGraceSec() int32 {
-	if x != nil {
-		return x.DisconnectGraceSec
+		return x.MasterGraceSec
 	}
 	return 0
 }
@@ -899,8 +994,13 @@ type FileTransfer struct {
 	Direction  FileTransferDirection `protobuf:"varint,2,opt,name=direction,proto3,enum=gloski.agent.v1.FileTransferDirection" json:"direction,omitempty"`
 	Path       string                `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
 	// offset and length select a range; length 0 means to the end of the file.
-	Offset        int64 `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
-	Length        int64 `protobuf:"varint,5,opt,name=length,proto3" json:"length,omitempty"`
+	Offset int64 `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
+	Length int64 `protobuf:"varint,5,opt,name=length,proto3" json:"length,omitempty"`
+	// meta, on an UPLOAD, makes it a copy target: the agent writes
+	// <path>.gloski-part, sets these mode bits and modification time, and renames
+	// it into place. The destination follows the protected-path rules of COPY.
+	// Without meta an upload replaces the file and keeps its old mode.
+	Meta          *FileMeta `protobuf:"bytes,6,opt,name=meta,proto3" json:"meta,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -968,6 +1068,13 @@ func (x *FileTransfer) GetLength() int64 {
 		return x.Length
 	}
 	return 0
+}
+
+func (x *FileTransfer) GetMeta() *FileMeta {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
 }
 
 type ProcessRequest struct {
@@ -1340,12 +1447,12 @@ type RegisterResponse struct {
 	MasterVersion     string                 `protobuf:"bytes,4,opt,name=master_version,json=masterVersion,proto3" json:"master_version,omitempty"`
 	// jobs answers RegisterRequest.jobs, one entry per reported job.
 	Jobs []*JobResume `protobuf:"bytes,5,rep,name=jobs,proto3" json:"jobs,omitempty"`
-	// on_disconnect and disconnect_grace_sec tell the agent what to do with
-	// managed services if the stream drops for longer than the grace window.
-	OnDisconnect       string `protobuf:"bytes,6,opt,name=on_disconnect,json=onDisconnect,proto3" json:"on_disconnect,omitempty"`
-	DisconnectGraceSec int32  `protobuf:"varint,7,opt,name=disconnect_grace_sec,json=disconnectGraceSec,proto3" json:"disconnect_grace_sec,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// master_grace_sec is how long the agent may go without the master. Past
+	// it the agent stops everything it started and exits; the master
+	// reinstalls it. 0 keeps the agent's current value.
+	MasterGraceSec int32 `protobuf:"varint,8,opt,name=master_grace_sec,json=masterGraceSec,proto3" json:"master_grace_sec,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RegisterResponse) Reset() {
@@ -1413,16 +1520,9 @@ func (x *RegisterResponse) GetJobs() []*JobResume {
 	return nil
 }
 
-func (x *RegisterResponse) GetOnDisconnect() string {
+func (x *RegisterResponse) GetMasterGraceSec() int32 {
 	if x != nil {
-		return x.OnDisconnect
-	}
-	return ""
-}
-
-func (x *RegisterResponse) GetDisconnectGraceSec() int32 {
-	if x != nil {
-		return x.DisconnectGraceSec
+		return x.MasterGraceSec
 	}
 	return 0
 }
@@ -1432,15 +1532,13 @@ type JobState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// last_seq is the sequence number of the newest output chunk produced.
-	LastSeq            uint64 `protobuf:"varint,2,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
-	Finished           bool   `protobuf:"varint,3,opt,name=finished,proto3" json:"finished,omitempty"`
-	ExitCode           int32  `protobuf:"varint,4,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	Error              string `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
-	Pid                int32  `protobuf:"varint,6,opt,name=pid,proto3" json:"pid,omitempty"`
-	Detached           bool   `protobuf:"varint,7,opt,name=detached,proto3" json:"detached,omitempty"`
-	ExitedWhileOffline bool   `protobuf:"varint,8,opt,name=exited_while_offline,json=exitedWhileOffline,proto3" json:"exited_while_offline,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	LastSeq       uint64 `protobuf:"varint,2,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
+	Finished      bool   `protobuf:"varint,3,opt,name=finished,proto3" json:"finished,omitempty"`
+	ExitCode      int32  `protobuf:"varint,4,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	Error         string `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
+	Pid           int32  `protobuf:"varint,6,opt,name=pid,proto3" json:"pid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JobState) Reset() {
@@ -1513,20 +1611,6 @@ func (x *JobState) GetPid() int32 {
 		return x.Pid
 	}
 	return 0
-}
-
-func (x *JobState) GetDetached() bool {
-	if x != nil {
-		return x.Detached
-	}
-	return false
-}
-
-func (x *JobState) GetExitedWhileOffline() bool {
-	if x != nil {
-		return x.ExitedWhileOffline
-	}
-	return false
 }
 
 // JobResume tells the agent where to pick a job back up.
@@ -1852,17 +1936,14 @@ func (x *CheckResult) GetDetails() []*CheckDetail {
 }
 
 type RunJob struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Command            string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
-	Cwd                string                 `protobuf:"bytes,2,opt,name=cwd,proto3" json:"cwd,omitempty"`
-	Detach             bool                   `protobuf:"varint,3,opt,name=detach,proto3" json:"detach,omitempty"`
-	StopCommand        string                 `protobuf:"bytes,4,opt,name=stop_command,json=stopCommand,proto3" json:"stop_command,omitempty"`
-	OnDisconnect       string                 `protobuf:"bytes,5,opt,name=on_disconnect,json=onDisconnect,proto3" json:"on_disconnect,omitempty"`
-	DisconnectGraceSec int32                  `protobuf:"varint,6,opt,name=disconnect_grace_sec,json=disconnectGraceSec,proto3" json:"disconnect_grace_sec,omitempty"`
-	TimeoutSec         int32                  `protobuf:"varint,7,opt,name=timeout_sec,json=timeoutSec,proto3" json:"timeout_sec,omitempty"`
-	Env                map[string]string      `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Command       string                 `protobuf:"bytes,1,opt,name=command,proto3" json:"command,omitempty"`
+	Cwd           string                 `protobuf:"bytes,2,opt,name=cwd,proto3" json:"cwd,omitempty"`
+	StopCommand   string                 `protobuf:"bytes,4,opt,name=stop_command,json=stopCommand,proto3" json:"stop_command,omitempty"`
+	TimeoutSec    int32                  `protobuf:"varint,7,opt,name=timeout_sec,json=timeoutSec,proto3" json:"timeout_sec,omitempty"`
+	Env           map[string]string      `protobuf:"bytes,8,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunJob) Reset() {
@@ -1909,32 +1990,11 @@ func (x *RunJob) GetCwd() string {
 	return ""
 }
 
-func (x *RunJob) GetDetach() bool {
-	if x != nil {
-		return x.Detach
-	}
-	return false
-}
-
 func (x *RunJob) GetStopCommand() string {
 	if x != nil {
 		return x.StopCommand
 	}
 	return ""
-}
-
-func (x *RunJob) GetOnDisconnect() string {
-	if x != nil {
-		return x.OnDisconnect
-	}
-	return ""
-}
-
-func (x *RunJob) GetDisconnectGraceSec() int32 {
-	if x != nil {
-		return x.DisconnectGraceSec
-	}
-	return 0
 }
 
 func (x *RunJob) GetTimeoutSec() int32 {
@@ -1954,7 +2014,6 @@ func (x *RunJob) GetEnv() map[string]string {
 type JobStarted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Pid           int32                  `protobuf:"varint,1,opt,name=pid,proto3" json:"pid,omitempty"`
-	Detached      bool                   `protobuf:"varint,2,opt,name=detached,proto3" json:"detached,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1994,13 +2053,6 @@ func (x *JobStarted) GetPid() int32 {
 		return x.Pid
 	}
 	return 0
-}
-
-func (x *JobStarted) GetDetached() bool {
-	if x != nil {
-		return x.Detached
-	}
-	return false
 }
 
 type CancelRequest struct {
@@ -2207,7 +2259,14 @@ type FileRequest struct {
 	NewPath string                 `protobuf:"bytes,4,opt,name=new_path,json=newPath,proto3" json:"new_path,omitempty"`
 	// force_text returns the file even when it looks binary, so the editor can
 	// open text files with an unknown extension.
-	ForceText     bool `protobuf:"varint,8,opt,name=force_text,json=forceText,proto3" json:"force_text,omitempty"`
+	ForceText bool `protobuf:"varint,8,opt,name=force_text,json=forceText,proto3" json:"force_text,omitempty"`
+	// conflict says what COPY and MOVE do when new_path exists: "" fails,
+	// "overwrite" replaces a file or merges into a folder, "skip" leaves it,
+	// "rename" picks a free "name (1).ext".
+	Conflict string `protobuf:"bytes,9,opt,name=conflict,proto3" json:"conflict,omitempty"`
+	// meta is the mode and time for SET_META. On MKDIR it marks a copy target:
+	// the folder is checked against the protected paths like a COPY destination.
+	Meta          *FileMeta `protobuf:"bytes,10,opt,name=meta,proto3" json:"meta,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2277,6 +2336,20 @@ func (x *FileRequest) GetForceText() bool {
 	return false
 }
 
+func (x *FileRequest) GetConflict() string {
+	if x != nil {
+		return x.Conflict
+	}
+	return ""
+}
+
+func (x *FileRequest) GetMeta() *FileMeta {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
 type FileResult struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	Code        int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
@@ -2284,9 +2357,14 @@ type FileResult struct {
 	Content     []byte                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
 	EntriesJson string                 `protobuf:"bytes,4,opt,name=entries_json,json=entriesJson,proto3" json:"entries_json,omitempty"`
 	// size, mod_time_unix and is_dir describe the file for STAT and READ_AT.
-	Size          int64 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`
-	ModTimeUnix   int64 `protobuf:"varint,6,opt,name=mod_time_unix,json=modTimeUnix,proto3" json:"mod_time_unix,omitempty"`
-	IsDir         bool  `protobuf:"varint,7,opt,name=is_dir,json=isDir,proto3" json:"is_dir,omitempty"`
+	Size        int64 `protobuf:"varint,5,opt,name=size,proto3" json:"size,omitempty"`
+	ModTimeUnix int64 `protobuf:"varint,6,opt,name=mod_time_unix,json=modTimeUnix,proto3" json:"mod_time_unix,omitempty"`
+	IsDir       bool  `protobuf:"varint,7,opt,name=is_dir,json=isDir,proto3" json:"is_dir,omitempty"`
+	// skipped is set by COPY and MOVE when the item was left alone (conflict
+	// "skip", or a move onto itself). target is the path actually written,
+	// which differs from new_path after a "rename"; size is the bytes copied.
+	Skipped       bool   `protobuf:"varint,8,opt,name=skipped,proto3" json:"skipped,omitempty"`
+	Target        string `protobuf:"bytes,9,opt,name=target,proto3" json:"target,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2368,6 +2446,20 @@ func (x *FileResult) GetIsDir() bool {
 		return x.IsDir
 	}
 	return false
+}
+
+func (x *FileResult) GetSkipped() bool {
+	if x != nil {
+		return x.Skipped
+	}
+	return false
+}
+
+func (x *FileResult) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
 }
 
 type TerminalOpen struct {
@@ -2822,11 +2914,409 @@ func (x *Shutdown) GetUninstall() bool {
 	return false
 }
 
+// FileMeta is what a copy keeps of a file besides its contents.
+type FileMeta struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// mode is a Go os.FileMode: permission bits plus setuid, setgid and sticky.
+	Mode            uint32 `protobuf:"varint,1,opt,name=mode,proto3" json:"mode,omitempty"`
+	ModTimeUnixNano int64  `protobuf:"varint,2,opt,name=mod_time_unix_nano,json=modTimeUnixNano,proto3" json:"mod_time_unix_nano,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *FileMeta) Reset() {
+	*x = FileMeta{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileMeta) ProtoMessage() {}
+
+func (x *FileMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileMeta.ProtoReflect.Descriptor instead.
+func (*FileMeta) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *FileMeta) GetMode() uint32 {
+	if x != nil {
+		return x.Mode
+	}
+	return 0
+}
+
+func (x *FileMeta) GetModTimeUnixNano() int64 {
+	if x != nil {
+		return x.ModTimeUnixNano
+	}
+	return 0
+}
+
+// ServeTransfer asks the source device of a copy between devices to serve one
+// file to a peer directly. The agent opens a listener on an ephemeral port on
+// all its addresses for this one transfer only: it closes after the file is
+// sent, after idle_timeout_sec without progress (60 s when 0), or on stop.
+// The peer presents transfer_id on GET /peer/transfer/{transfer_id}.
+type ServeTransfer struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TransferId     string                 `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
+	Path           string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	IdleTimeoutSec int32                  `protobuf:"varint,3,opt,name=idle_timeout_sec,json=idleTimeoutSec,proto3" json:"idle_timeout_sec,omitempty"`
+	// stop closes the listener for transfer_id (a cancelled copy). No reply.
+	Stop          bool `protobuf:"varint,4,opt,name=stop,proto3" json:"stop,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServeTransfer) Reset() {
+	*x = ServeTransfer{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServeTransfer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServeTransfer) ProtoMessage() {}
+
+func (x *ServeTransfer) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServeTransfer.ProtoReflect.Descriptor instead.
+func (*ServeTransfer) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *ServeTransfer) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+func (x *ServeTransfer) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ServeTransfer) GetIdleTimeoutSec() int32 {
+	if x != nil {
+		return x.IdleTimeoutSec
+	}
+	return 0
+}
+
+func (x *ServeTransfer) GetStop() bool {
+	if x != nil {
+		return x.Stop
+	}
+	return false
+}
+
+// ServeTransferReply says where the peer can fetch the file.
+type ServeTransferReply struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Error string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	Port  int32                  `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
+	// addresses are the device's non-loopback IPs, best first: Tailscale,
+	// then LAN, then the rest.
+	Addresses     []string `protobuf:"bytes,3,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	Size          int64    `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServeTransferReply) Reset() {
+	*x = ServeTransferReply{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServeTransferReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServeTransferReply) ProtoMessage() {}
+
+func (x *ServeTransferReply) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServeTransferReply.ProtoReflect.Descriptor instead.
+func (*ServeTransferReply) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *ServeTransferReply) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *ServeTransferReply) GetPort() int32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *ServeTransferReply) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+func (x *ServeTransferReply) GetSize() int64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+// PullTransfer asks the target device of a copy between devices to fetch one
+// file from a peer serving it (ServeTransfer). The agent tries each address
+// with a short dial timeout, writes <path>.gloski-part, sets meta and renames
+// it into place. It sends TransferProgress with the same request id while the
+// file arrives and one PullTransferResult at the end.
+type PullTransfer struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	TransferId string                 `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
+	// addresses are host:port pairs, tried in order.
+	Addresses     []string  `protobuf:"bytes,2,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	Path          string    `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	Meta          *FileMeta `protobuf:"bytes,4,opt,name=meta,proto3" json:"meta,omitempty"`
+	DialTimeoutMs int32     `protobuf:"varint,5,opt,name=dial_timeout_ms,json=dialTimeoutMs,proto3" json:"dial_timeout_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PullTransfer) Reset() {
+	*x = PullTransfer{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PullTransfer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PullTransfer) ProtoMessage() {}
+
+func (x *PullTransfer) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PullTransfer.ProtoReflect.Descriptor instead.
+func (*PullTransfer) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *PullTransfer) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+func (x *PullTransfer) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+func (x *PullTransfer) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *PullTransfer) GetMeta() *FileMeta {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
+func (x *PullTransfer) GetDialTimeoutMs() int32 {
+	if x != nil {
+		return x.DialTimeoutMs
+	}
+	return 0
+}
+
+type PullTransferResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Error string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
+	Bytes int64                  `protobuf:"varint,2,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	// not_started is set when nothing was written: no address answered (address
+	// is empty) or the pull broke before its first byte. The master then copies
+	// the file through itself instead.
+	NotStarted bool `protobuf:"varint,3,opt,name=not_started,json=notStarted,proto3" json:"not_started,omitempty"`
+	// address is the host:port that served the file.
+	Address       string `protobuf:"bytes,4,opt,name=address,proto3" json:"address,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PullTransferResult) Reset() {
+	*x = PullTransferResult{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PullTransferResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PullTransferResult) ProtoMessage() {}
+
+func (x *PullTransferResult) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PullTransferResult.ProtoReflect.Descriptor instead.
+func (*PullTransferResult) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *PullTransferResult) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *PullTransferResult) GetBytes() int64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
+func (x *PullTransferResult) GetNotStarted() bool {
+	if x != nil {
+		return x.NotStarted
+	}
+	return false
+}
+
+func (x *PullTransferResult) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+// TransferProgress reports the bytes a PullTransfer has written so far.
+type TransferProgress struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bytes         int64                  `protobuf:"varint,1,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferProgress) Reset() {
+	*x = TransferProgress{}
+	mi := &file_proto_agentv1_agent_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferProgress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferProgress) ProtoMessage() {}
+
+func (x *TransferProgress) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_agentv1_agent_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferProgress.ProtoReflect.Descriptor instead.
+func (*TransferProgress) Descriptor() ([]byte, []int) {
+	return file_proto_agentv1_agent_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *TransferProgress) GetBytes() int64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
 var File_proto_agentv1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x19proto/agentv1/agent.proto\x12\x0fgloski.agent.v1\"\xe6\x06\n" +
+	"\x19proto/agentv1/agent.proto\x12\x0fgloski.agent.v1\"\xea\b\n" +
 	"\fAgentMessage\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12>\n" +
@@ -2846,11 +3336,13 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"jobStarted\x12K\n" +
 	"\x10host_tool_result\x18\v \x01(\v2\x1f.gloski.agent.v1.HostToolResultH\x00R\x0ehostToolResult\x12W\n" +
 	"\x14terminal_list_result\x18\f \x01(\v2#.gloski.agent.v1.TerminalListResultH\x00R\x12terminalListResult\x128\n" +
-	"\tlog_batch\x18\r \x01(\v2\x19.gloski.agent.v1.LogBatchH\x00R\blogBatchB\t\n" +
+	"\tlog_batch\x18\r \x01(\v2\x19.gloski.agent.v1.LogBatchH\x00R\blogBatch\x12W\n" +
+	"\x14serve_transfer_reply\x18\x0e \x01(\v2#.gloski.agent.v1.ServeTransferReplyH\x00R\x12serveTransferReply\x12W\n" +
+	"\x14pull_transfer_result\x18\x0f \x01(\v2#.gloski.agent.v1.PullTransferResultH\x00R\x12pullTransferResult\x12P\n" +
+	"\x11transfer_progress\x18\x10 \x01(\v2!.gloski.agent.v1.TransferProgressH\x00R\x10transferProgressB\t\n" +
 	"\apayload\" \n" +
 	"\bLogBatch\x12\x14\n" +
-	"\x05lines\x18\x01 \x03(\fR\x05lines\"\xaa\n" +
-	"\n" +
+	"\x05lines\x18\x01 \x03(\fR\x05lines\"\xb9\v\n" +
 	"\rMasterMessage\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12P\n" +
@@ -2872,21 +3364,23 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\fstats_stream\x18\x10 \x01(\v2#.gloski.agent.v1.StatsStreamControlH\x00R\vstatsStream\x12?\n" +
 	"\thost_tool\x18\x11 \x01(\v2 .gloski.agent.v1.HostToolRequestH\x00R\bhostTool\x12J\n" +
 	"\x0fterminal_detach\x18\x12 \x01(\v2\x1f.gloski.agent.v1.TerminalDetachH\x00R\x0eterminalDetach\x12K\n" +
-	"\rterminal_list\x18\x13 \x01(\v2$.gloski.agent.v1.TerminalListRequestH\x00R\fterminalList\x12\x19\n" +
+	"\rterminal_list\x18\x13 \x01(\v2$.gloski.agent.v1.TerminalListRequestH\x00R\fterminalList\x12G\n" +
+	"\x0eserve_transfer\x18\x15 \x01(\v2\x1e.gloski.agent.v1.ServeTransferH\x00R\rserveTransfer\x12D\n" +
+	"\rpull_transfer\x18\x16 \x01(\v2\x1d.gloski.agent.v1.PullTransferH\x00R\fpullTransfer\x12\x19\n" +
 	"\btrace_id\x18\x14 \x01(\tR\atraceIdB\t\n" +
-	"\apayload\"e\n" +
-	"\fPolicyUpdate\x12#\n" +
-	"\ron_disconnect\x18\x01 \x01(\tR\fonDisconnect\x120\n" +
-	"\x14disconnect_grace_sec\x18\x02 \x01(\x05R\x12disconnectGraceSec\"7\n" +
+	"\apayload\"i\n" +
+	"\fPolicyUpdate\x12(\n" +
+	"\x10master_grace_sec\x18\x03 \x01(\x05R\x0emasterGraceSecJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\ron_disconnectR\x14disconnect_grace_sec\"7\n" +
 	"\x12StatsStreamControl\x12!\n" +
-	"\finterval_sec\x18\x01 \x01(\x05R\vintervalSec\"\xb9\x01\n" +
+	"\finterval_sec\x18\x01 \x01(\x05R\vintervalSec\"\xe8\x01\n" +
 	"\fFileTransfer\x12\x1f\n" +
 	"\vtransfer_id\x18\x01 \x01(\tR\n" +
 	"transferId\x12D\n" +
 	"\tdirection\x18\x02 \x01(\x0e2&.gloski.agent.v1.FileTransferDirectionR\tdirection\x12\x12\n" +
 	"\x04path\x18\x03 \x01(\tR\x04path\x12\x16\n" +
 	"\x06offset\x18\x04 \x01(\x03R\x06offset\x12\x16\n" +
-	"\x06length\x18\x05 \x01(\x03R\x06length\":\n" +
+	"\x06length\x18\x05 \x01(\x03R\x06length\x12-\n" +
+	"\x04meta\x18\x06 \x01(\v2\x19.gloski.agent.v1.FileMetaR\x04meta\":\n" +
 	"\x0eProcessRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x12\n" +
 	"\x04sort\x18\x02 \x01(\tR\x04sort\"#\n" +
@@ -2917,24 +3411,21 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\x04arch\x18\v \x01(\tR\x04arch\x12\x1d\n" +
 	"\n" +
 	"build_hash\x18\f \x01(\tR\tbuildHash\x12\x1a\n" +
-	"\bprotocol\x18\r \x01(\x05R\bprotocol\"\xaf\x02\n" +
+	"\bprotocol\x18\r \x01(\x05R\bprotocol\"\xb3\x02\n" +
 	"\x10RegisterResponse\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12!\n" +
 	"\fdevice_token\x18\x02 \x01(\tR\vdeviceToken\x12-\n" +
 	"\x12heartbeat_interval\x18\x03 \x01(\x05R\x11heartbeatInterval\x12%\n" +
 	"\x0emaster_version\x18\x04 \x01(\tR\rmasterVersion\x12.\n" +
-	"\x04jobs\x18\x05 \x03(\v2\x1a.gloski.agent.v1.JobResumeR\x04jobs\x12#\n" +
-	"\ron_disconnect\x18\x06 \x01(\tR\fonDisconnect\x120\n" +
-	"\x14disconnect_grace_sec\x18\a \x01(\x05R\x12disconnectGraceSec\"\xe4\x01\n" +
+	"\x04jobs\x18\x05 \x03(\v2\x1a.gloski.agent.v1.JobResumeR\x04jobs\x12(\n" +
+	"\x10master_grace_sec\x18\b \x01(\x05R\x0emasterGraceSecJ\x04\b\x06\x10\aJ\x04\b\a\x10\bR\ron_disconnectR\x14disconnect_grace_sec\"\xc2\x01\n" +
 	"\bJobState\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\blast_seq\x18\x02 \x01(\x04R\alastSeq\x12\x1a\n" +
 	"\bfinished\x18\x03 \x01(\bR\bfinished\x12\x1b\n" +
 	"\texit_code\x18\x04 \x01(\x05R\bexitCode\x12\x14\n" +
 	"\x05error\x18\x05 \x01(\tR\x05error\x12\x10\n" +
-	"\x03pid\x18\x06 \x01(\x05R\x03pid\x12\x1a\n" +
-	"\bdetached\x18\a \x01(\bR\bdetached\x120\n" +
-	"\x14exited_while_offline\x18\b \x01(\bR\x12exitedWhileOffline\"P\n" +
+	"\x03pid\x18\x06 \x01(\x05R\x03pidJ\x04\b\a\x10\bJ\x04\b\b\x10\tR\bdetachedR\x14exited_while_offline\"P\n" +
 	"\tJobResume\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\tacked_seq\x18\x02 \x01(\x04R\backedSeq\x12\x16\n" +
@@ -2960,24 +3451,20 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\asummary\x18\x03 \x01(\tR\asummary\x12\x1f\n" +
 	"\vduration_ms\x18\x04 \x01(\x03R\n" +
 	"durationMs\x126\n" +
-	"\adetails\x18\x05 \x03(\v2\x1c.gloski.agent.v1.CheckDetailR\adetails\"\xd3\x02\n" +
+	"\adetails\x18\x05 \x03(\v2\x1c.gloski.agent.v1.CheckDetailR\adetails\"\xa3\x02\n" +
 	"\x06RunJob\x12\x18\n" +
 	"\acommand\x18\x01 \x01(\tR\acommand\x12\x10\n" +
-	"\x03cwd\x18\x02 \x01(\tR\x03cwd\x12\x16\n" +
-	"\x06detach\x18\x03 \x01(\bR\x06detach\x12!\n" +
-	"\fstop_command\x18\x04 \x01(\tR\vstopCommand\x12#\n" +
-	"\ron_disconnect\x18\x05 \x01(\tR\fonDisconnect\x120\n" +
-	"\x14disconnect_grace_sec\x18\x06 \x01(\x05R\x12disconnectGraceSec\x12\x1f\n" +
+	"\x03cwd\x18\x02 \x01(\tR\x03cwd\x12!\n" +
+	"\fstop_command\x18\x04 \x01(\tR\vstopCommand\x12\x1f\n" +
 	"\vtimeout_sec\x18\a \x01(\x05R\n" +
 	"timeoutSec\x122\n" +
 	"\x03env\x18\b \x03(\v2 .gloski.agent.v1.RunJob.EnvEntryR\x03env\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\":\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x03\x10\x04J\x04\b\x05\x10\x06J\x04\b\x06\x10\aR\x06detachR\ron_disconnectR\x14disconnect_grace_sec\".\n" +
 	"\n" +
 	"JobStarted\x12\x10\n" +
-	"\x03pid\x18\x01 \x01(\x05R\x03pid\x12\x1a\n" +
-	"\bdetached\x18\x02 \x01(\bR\bdetached\"'\n" +
+	"\x03pid\x18\x01 \x01(\x05R\x03pidJ\x04\b\x02\x10\x03R\bdetached\"'\n" +
 	"\rCancelRequest\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"K\n" +
 	"\tJobOutput\x12\x14\n" +
@@ -2987,14 +3474,17 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\x06JobAck\">\n" +
 	"\tJobResult\x12\x1b\n" +
 	"\texit_code\x18\x01 \x01(\x05R\bexitCode\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xb0\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xfb\x01\n" +
 	"\vFileRequest\x12'\n" +
 	"\x02op\x18\x01 \x01(\x0e2\x17.gloski.agent.v1.FileOpR\x02op\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\fR\acontent\x12\x19\n" +
 	"\bnew_path\x18\x04 \x01(\tR\anewPath\x12\x1d\n" +
 	"\n" +
-	"force_text\x18\b \x01(\bR\tforceTextJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\a\x10\b\"\xc6\x01\n" +
+	"force_text\x18\b \x01(\bR\tforceText\x12\x1a\n" +
+	"\bconflict\x18\t \x01(\tR\bconflict\x12-\n" +
+	"\x04meta\x18\n" +
+	" \x01(\v2\x19.gloski.agent.v1.FileMetaR\x04metaJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\a\x10\b\"\xf8\x01\n" +
 	"\n" +
 	"FileResult\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x18\n" +
@@ -3003,7 +3493,9 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\fentries_json\x18\x04 \x01(\tR\ventriesJson\x12\x12\n" +
 	"\x04size\x18\x05 \x01(\x03R\x04size\x12\"\n" +
 	"\rmod_time_unix\x18\x06 \x01(\x03R\vmodTimeUnix\x12\x15\n" +
-	"\x06is_dir\x18\a \x01(\bR\x05isDir\"\xa0\x01\n" +
+	"\x06is_dir\x18\a \x01(\bR\x05isDir\x12\x18\n" +
+	"\askipped\x18\b \x01(\bR\askipped\x12\x16\n" +
+	"\x06target\x18\t \x01(\tR\x06target\"\xa0\x01\n" +
 	"\fTerminalOpen\x12\x10\n" +
 	"\x03cwd\x18\x01 \x01(\tR\x03cwd\x12\x12\n" +
 	"\x04cols\x18\x02 \x01(\rR\x04cols\x12\x12\n" +
@@ -3029,11 +3521,40 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"replay_for\x18\x03 \x01(\tR\treplayFor\"B\n" +
 	"\bShutdown\x12\x18\n" +
 	"\arestart\x18\x01 \x01(\bR\arestart\x12\x1c\n" +
-	"\tuninstall\x18\x02 \x01(\bR\tuninstall*\x8a\x01\n" +
+	"\tuninstall\x18\x02 \x01(\bR\tuninstall\"K\n" +
+	"\bFileMeta\x12\x12\n" +
+	"\x04mode\x18\x01 \x01(\rR\x04mode\x12+\n" +
+	"\x12mod_time_unix_nano\x18\x02 \x01(\x03R\x0fmodTimeUnixNano\"\x82\x01\n" +
+	"\rServeTransfer\x12\x1f\n" +
+	"\vtransfer_id\x18\x01 \x01(\tR\n" +
+	"transferId\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12(\n" +
+	"\x10idle_timeout_sec\x18\x03 \x01(\x05R\x0eidleTimeoutSec\x12\x12\n" +
+	"\x04stop\x18\x04 \x01(\bR\x04stop\"p\n" +
+	"\x12ServeTransferReply\x12\x14\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x1c\n" +
+	"\taddresses\x18\x03 \x03(\tR\taddresses\x12\x12\n" +
+	"\x04size\x18\x04 \x01(\x03R\x04size\"\xb8\x01\n" +
+	"\fPullTransfer\x12\x1f\n" +
+	"\vtransfer_id\x18\x01 \x01(\tR\n" +
+	"transferId\x12\x1c\n" +
+	"\taddresses\x18\x02 \x03(\tR\taddresses\x12\x12\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12-\n" +
+	"\x04meta\x18\x04 \x01(\v2\x19.gloski.agent.v1.FileMetaR\x04meta\x12&\n" +
+	"\x0fdial_timeout_ms\x18\x05 \x01(\x05R\rdialTimeoutMs\"{\n" +
+	"\x12PullTransferResult\x12\x14\n" +
+	"\x05error\x18\x01 \x01(\tR\x05error\x12\x14\n" +
+	"\x05bytes\x18\x02 \x01(\x03R\x05bytes\x12\x1f\n" +
+	"\vnot_started\x18\x03 \x01(\bR\n" +
+	"notStarted\x12\x18\n" +
+	"\aaddress\x18\x04 \x01(\tR\aaddress\"(\n" +
+	"\x10TransferProgress\x12\x14\n" +
+	"\x05bytes\x18\x01 \x01(\x03R\x05bytes*\x8a\x01\n" +
 	"\x15FileTransferDirection\x12'\n" +
 	"#FILE_TRANSFER_DIRECTION_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eFILE_TRANSFER_DIRECTION_UPLOAD\x10\x01\x12$\n" +
-	" FILE_TRANSFER_DIRECTION_DOWNLOAD\x10\x02*\xb1\x01\n" +
+	" FILE_TRANSFER_DIRECTION_DOWNLOAD\x10\x02*\x80\x02\n" +
 	"\x06FileOp\x12\x17\n" +
 	"\x13FILE_OP_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fFILE_OP_LIST\x10\x01\x12\x10\n" +
@@ -3042,7 +3563,12 @@ const file_proto_agentv1_agent_proto_rawDesc = "" +
 	"\x0eFILE_OP_DELETE\x10\x04\x12\x11\n" +
 	"\rFILE_OP_MKDIR\x10\x05\x12\x12\n" +
 	"\x0eFILE_OP_RENAME\x10\x06\x12\x10\n" +
-	"\fFILE_OP_STAT\x10\a\"\x04\b\b\x10\b\"\x04\b\t\x10\t2U\n" +
+	"\fFILE_OP_STAT\x10\a\x12\x10\n" +
+	"\fFILE_OP_COPY\x10\n" +
+	"\x12\x10\n" +
+	"\fFILE_OP_MOVE\x10\v\x12\x13\n" +
+	"\x0fFILE_OP_SYMLINK\x10\f\x12\x14\n" +
+	"\x10FILE_OP_SET_META\x10\r\"\x04\b\b\x10\b\"\x04\b\t\x10\t2U\n" +
 	"\x05Agent\x12L\n" +
 	"\aConnect\x12\x1d.gloski.agent.v1.AgentMessage\x1a\x1e.gloski.agent.v1.MasterMessage(\x010\x01B2Z0github.com/ss497254/gloski/proto/agentv1;agentv1b\x06proto3"
 
@@ -3059,7 +3585,7 @@ func file_proto_agentv1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_agentv1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_proto_agentv1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_proto_agentv1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
 var file_proto_agentv1_agent_proto_goTypes = []any{
 	(FileTransferDirection)(0),  // 0: gloski.agent.v1.FileTransferDirection
 	(FileOp)(0),                 // 1: gloski.agent.v1.FileOp
@@ -3098,7 +3624,13 @@ var file_proto_agentv1_agent_proto_goTypes = []any{
 	(*TerminalResize)(nil),      // 34: gloski.agent.v1.TerminalResize
 	(*TerminalOutput)(nil),      // 35: gloski.agent.v1.TerminalOutput
 	(*Shutdown)(nil),            // 36: gloski.agent.v1.Shutdown
-	nil,                         // 37: gloski.agent.v1.RunJob.EnvEntry
+	(*FileMeta)(nil),            // 37: gloski.agent.v1.FileMeta
+	(*ServeTransfer)(nil),       // 38: gloski.agent.v1.ServeTransfer
+	(*ServeTransferReply)(nil),  // 39: gloski.agent.v1.ServeTransferReply
+	(*PullTransfer)(nil),        // 40: gloski.agent.v1.PullTransfer
+	(*PullTransferResult)(nil),  // 41: gloski.agent.v1.PullTransferResult
+	(*TransferProgress)(nil),    // 42: gloski.agent.v1.TransferProgress
+	nil,                         // 43: gloski.agent.v1.RunJob.EnvEntry
 }
 var file_proto_agentv1_agent_proto_depIdxs = []int32{
 	12, // 0: gloski.agent.v1.AgentMessage.register:type_name -> gloski.agent.v1.RegisterRequest
@@ -3113,37 +3645,45 @@ var file_proto_agentv1_agent_proto_depIdxs = []int32{
 	11, // 9: gloski.agent.v1.AgentMessage.host_tool_result:type_name -> gloski.agent.v1.HostToolResult
 	31, // 10: gloski.agent.v1.AgentMessage.terminal_list_result:type_name -> gloski.agent.v1.TerminalListResult
 	3,  // 11: gloski.agent.v1.AgentMessage.log_batch:type_name -> gloski.agent.v1.LogBatch
-	13, // 12: gloski.agent.v1.MasterMessage.register_response:type_name -> gloski.agent.v1.RegisterResponse
-	20, // 13: gloski.agent.v1.MasterMessage.run_job:type_name -> gloski.agent.v1.RunJob
-	22, // 14: gloski.agent.v1.MasterMessage.cancel:type_name -> gloski.agent.v1.CancelRequest
-	26, // 15: gloski.agent.v1.MasterMessage.file_request:type_name -> gloski.agent.v1.FileRequest
-	28, // 16: gloski.agent.v1.MasterMessage.terminal_open:type_name -> gloski.agent.v1.TerminalOpen
-	32, // 17: gloski.agent.v1.MasterMessage.terminal_input:type_name -> gloski.agent.v1.TerminalInput
-	33, // 18: gloski.agent.v1.MasterMessage.terminal_close:type_name -> gloski.agent.v1.TerminalClose
-	36, // 19: gloski.agent.v1.MasterMessage.shutdown:type_name -> gloski.agent.v1.Shutdown
-	8,  // 20: gloski.agent.v1.MasterMessage.process_request:type_name -> gloski.agent.v1.ProcessRequest
-	24, // 21: gloski.agent.v1.MasterMessage.job_ack:type_name -> gloski.agent.v1.JobAck
-	34, // 22: gloski.agent.v1.MasterMessage.terminal_resize:type_name -> gloski.agent.v1.TerminalResize
-	7,  // 23: gloski.agent.v1.MasterMessage.file_transfer:type_name -> gloski.agent.v1.FileTransfer
-	17, // 24: gloski.agent.v1.MasterMessage.check_request:type_name -> gloski.agent.v1.CheckRequest
-	5,  // 25: gloski.agent.v1.MasterMessage.policy_update:type_name -> gloski.agent.v1.PolicyUpdate
-	6,  // 26: gloski.agent.v1.MasterMessage.stats_stream:type_name -> gloski.agent.v1.StatsStreamControl
-	10, // 27: gloski.agent.v1.MasterMessage.host_tool:type_name -> gloski.agent.v1.HostToolRequest
-	29, // 28: gloski.agent.v1.MasterMessage.terminal_detach:type_name -> gloski.agent.v1.TerminalDetach
-	30, // 29: gloski.agent.v1.MasterMessage.terminal_list:type_name -> gloski.agent.v1.TerminalListRequest
-	0,  // 30: gloski.agent.v1.FileTransfer.direction:type_name -> gloski.agent.v1.FileTransferDirection
-	14, // 31: gloski.agent.v1.RegisterRequest.jobs:type_name -> gloski.agent.v1.JobState
-	15, // 32: gloski.agent.v1.RegisterResponse.jobs:type_name -> gloski.agent.v1.JobResume
-	18, // 33: gloski.agent.v1.CheckResult.details:type_name -> gloski.agent.v1.CheckDetail
-	37, // 34: gloski.agent.v1.RunJob.env:type_name -> gloski.agent.v1.RunJob.EnvEntry
-	1,  // 35: gloski.agent.v1.FileRequest.op:type_name -> gloski.agent.v1.FileOp
-	2,  // 36: gloski.agent.v1.Agent.Connect:input_type -> gloski.agent.v1.AgentMessage
-	4,  // 37: gloski.agent.v1.Agent.Connect:output_type -> gloski.agent.v1.MasterMessage
-	37, // [37:38] is the sub-list for method output_type
-	36, // [36:37] is the sub-list for method input_type
-	36, // [36:36] is the sub-list for extension type_name
-	36, // [36:36] is the sub-list for extension extendee
-	0,  // [0:36] is the sub-list for field type_name
+	39, // 12: gloski.agent.v1.AgentMessage.serve_transfer_reply:type_name -> gloski.agent.v1.ServeTransferReply
+	41, // 13: gloski.agent.v1.AgentMessage.pull_transfer_result:type_name -> gloski.agent.v1.PullTransferResult
+	42, // 14: gloski.agent.v1.AgentMessage.transfer_progress:type_name -> gloski.agent.v1.TransferProgress
+	13, // 15: gloski.agent.v1.MasterMessage.register_response:type_name -> gloski.agent.v1.RegisterResponse
+	20, // 16: gloski.agent.v1.MasterMessage.run_job:type_name -> gloski.agent.v1.RunJob
+	22, // 17: gloski.agent.v1.MasterMessage.cancel:type_name -> gloski.agent.v1.CancelRequest
+	26, // 18: gloski.agent.v1.MasterMessage.file_request:type_name -> gloski.agent.v1.FileRequest
+	28, // 19: gloski.agent.v1.MasterMessage.terminal_open:type_name -> gloski.agent.v1.TerminalOpen
+	32, // 20: gloski.agent.v1.MasterMessage.terminal_input:type_name -> gloski.agent.v1.TerminalInput
+	33, // 21: gloski.agent.v1.MasterMessage.terminal_close:type_name -> gloski.agent.v1.TerminalClose
+	36, // 22: gloski.agent.v1.MasterMessage.shutdown:type_name -> gloski.agent.v1.Shutdown
+	8,  // 23: gloski.agent.v1.MasterMessage.process_request:type_name -> gloski.agent.v1.ProcessRequest
+	24, // 24: gloski.agent.v1.MasterMessage.job_ack:type_name -> gloski.agent.v1.JobAck
+	34, // 25: gloski.agent.v1.MasterMessage.terminal_resize:type_name -> gloski.agent.v1.TerminalResize
+	7,  // 26: gloski.agent.v1.MasterMessage.file_transfer:type_name -> gloski.agent.v1.FileTransfer
+	17, // 27: gloski.agent.v1.MasterMessage.check_request:type_name -> gloski.agent.v1.CheckRequest
+	5,  // 28: gloski.agent.v1.MasterMessage.policy_update:type_name -> gloski.agent.v1.PolicyUpdate
+	6,  // 29: gloski.agent.v1.MasterMessage.stats_stream:type_name -> gloski.agent.v1.StatsStreamControl
+	10, // 30: gloski.agent.v1.MasterMessage.host_tool:type_name -> gloski.agent.v1.HostToolRequest
+	29, // 31: gloski.agent.v1.MasterMessage.terminal_detach:type_name -> gloski.agent.v1.TerminalDetach
+	30, // 32: gloski.agent.v1.MasterMessage.terminal_list:type_name -> gloski.agent.v1.TerminalListRequest
+	38, // 33: gloski.agent.v1.MasterMessage.serve_transfer:type_name -> gloski.agent.v1.ServeTransfer
+	40, // 34: gloski.agent.v1.MasterMessage.pull_transfer:type_name -> gloski.agent.v1.PullTransfer
+	0,  // 35: gloski.agent.v1.FileTransfer.direction:type_name -> gloski.agent.v1.FileTransferDirection
+	37, // 36: gloski.agent.v1.FileTransfer.meta:type_name -> gloski.agent.v1.FileMeta
+	14, // 37: gloski.agent.v1.RegisterRequest.jobs:type_name -> gloski.agent.v1.JobState
+	15, // 38: gloski.agent.v1.RegisterResponse.jobs:type_name -> gloski.agent.v1.JobResume
+	18, // 39: gloski.agent.v1.CheckResult.details:type_name -> gloski.agent.v1.CheckDetail
+	43, // 40: gloski.agent.v1.RunJob.env:type_name -> gloski.agent.v1.RunJob.EnvEntry
+	1,  // 41: gloski.agent.v1.FileRequest.op:type_name -> gloski.agent.v1.FileOp
+	37, // 42: gloski.agent.v1.FileRequest.meta:type_name -> gloski.agent.v1.FileMeta
+	37, // 43: gloski.agent.v1.PullTransfer.meta:type_name -> gloski.agent.v1.FileMeta
+	2,  // 44: gloski.agent.v1.Agent.Connect:input_type -> gloski.agent.v1.AgentMessage
+	4,  // 45: gloski.agent.v1.Agent.Connect:output_type -> gloski.agent.v1.MasterMessage
+	45, // [45:46] is the sub-list for method output_type
+	44, // [44:45] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_proto_agentv1_agent_proto_init() }
@@ -3164,6 +3704,9 @@ func file_proto_agentv1_agent_proto_init() {
 		(*AgentMessage_HostToolResult)(nil),
 		(*AgentMessage_TerminalListResult)(nil),
 		(*AgentMessage_LogBatch)(nil),
+		(*AgentMessage_ServeTransferReply)(nil),
+		(*AgentMessage_PullTransferResult)(nil),
+		(*AgentMessage_TransferProgress)(nil),
 	}
 	file_proto_agentv1_agent_proto_msgTypes[2].OneofWrappers = []any{
 		(*MasterMessage_RegisterResponse)(nil),
@@ -3184,6 +3727,8 @@ func file_proto_agentv1_agent_proto_init() {
 		(*MasterMessage_HostTool)(nil),
 		(*MasterMessage_TerminalDetach)(nil),
 		(*MasterMessage_TerminalList)(nil),
+		(*MasterMessage_ServeTransfer)(nil),
+		(*MasterMessage_PullTransfer)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -3191,7 +3736,7 @@ func file_proto_agentv1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_agentv1_agent_proto_rawDesc), len(file_proto_agentv1_agent_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   36,
+			NumMessages:   42,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

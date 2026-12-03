@@ -61,7 +61,7 @@ func TestConnectPublishesOnlyAfterRegisterResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(db, fleetSvc, nil, "test", 10)
+	svc, err := New(db, fleetSvc, nil, "test", 10, filepath.Join(t.TempDir(), "job-logs"))
 	if err != nil {
 		t.Fatal(err)
 	}

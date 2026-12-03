@@ -135,13 +135,11 @@ func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, target 
 
 	cmd, cwd := scripts.EffectiveCommand(sc, &target)
 	job, err := s.agentService.RunJobWithOptions(context.Background(), deviceID, cmd, cwd, agentstream.JobRunOptions{
-		ScriptID:     sc.ID,
-		RunKind:      "schedule",
-		Detach:       !sc.KillOnAgentExit,
-		StopCommand:  sc.StopCommand,
-		OnDisconnect: sc.OnDisconnect,
-		TimeoutSec:   sc.TimeoutSec,
-		Env:          env,
+		ScriptID:    sc.ID,
+		RunKind:     "schedule",
+		StopCommand: sc.StopCommand,
+		TimeoutSec:  sc.TimeoutSec,
+		Env:         env,
 	})
 	if err != nil {
 		errMsg := err.Error()

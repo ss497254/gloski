@@ -2,6 +2,8 @@ package master
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -94,50 +96,58 @@ func (p *probeRunner) run(ctx context.Context, deviceID string, store *checks.St
 }
 
 // probeDefinitions converts configured probes, skipping bad entries with a
-// plain reason rather than guessing what the operator meant.
+// plain reason rather than guessing what the operator meant. The Settings
+// page refuses bad entries up front; this covers the config file and
+// environment.
 func probeDefinitions(configured []config.ProbeDefinition) []checks.Definition {
 	definitions := make([]checks.Definition, 0, len(configured))
 	for _, item := range configured {
-		kind := checks.ProbeKind(strings.ToLower(strings.TrimSpace(item.Kind)))
-		switch kind {
-		case checks.ProbeTCP, checks.ProbeHTTP, checks.ProbeDNS, checks.ProbeTLS:
-		default:
-			logger.Warn("Skipping probe with unknown kind %q", item.Kind)
+		definition, err := probeDefinition(item)
+		if err != nil {
+			logger.Warn("Skipping %s probe %q: %v", item.Kind, item.Target, err)
 			continue
-		}
-		if strings.TrimSpace(item.Target) == "" {
-			logger.Warn("Skipping %s probe with no target", kind)
-			continue
-		}
-		definition := checks.Definition{
-			Kind:       kind,
-			Target:     item.Target,
-			Accepted:   item.Accepted,
-			SkipVerify: item.SkipVerify,
-		}
-		definition.Interval = checks.DefaultProbeInterval
-		if item.Interval != "" {
-			interval, err := time.ParseDuration(item.Interval)
-			if err != nil || interval <= 0 {
-				logger.Warn("Skipping %s probe %s: bad interval %q", kind, item.Target, item.Interval)
-				continue
-			}
-			definition.Interval = interval
-		}
-		definition.Timeout = checks.DefaultProbeTimeout
-		if item.Timeout != "" {
-			timeout, err := time.ParseDuration(item.Timeout)
-			if err != nil || timeout <= 0 {
-				logger.Warn("Skipping %s probe %s: bad timeout %q", kind, item.Target, item.Timeout)
-				continue
-			}
-			if timeout > maxProbeTimeout {
-				logger.Warn("Clamping %s probe %s timeout to %s", kind, item.Target, maxProbeTimeout)
-				timeout = maxProbeTimeout
-			}
-			definition.Timeout = timeout
 		}
 		definitions = append(definitions, definition)
 	}
 	return definitions
+}
+
+// probeDefinition converts one configured probe or says why it cannot.
+func probeDefinition(item config.ProbeDefinition) (checks.Definition, error) {
+	kind := checks.ProbeKind(strings.ToLower(strings.TrimSpace(item.Kind)))
+	switch kind {
+	case checks.ProbeTCP, checks.ProbeHTTP, checks.ProbeDNS, checks.ProbeTLS:
+	default:
+		return checks.Definition{}, fmt.Errorf("unknown kind %q (use tcp, http, dns or tls)", item.Kind)
+	}
+	if strings.TrimSpace(item.Target) == "" {
+		return checks.Definition{}, errors.New("no target")
+	}
+	definition := checks.Definition{
+		Kind:       kind,
+		Target:     item.Target,
+		Accepted:   item.Accepted,
+		SkipVerify: item.SkipVerify,
+	}
+	definition.Interval = checks.DefaultProbeInterval
+	if item.Interval != "" {
+		interval, err := time.ParseDuration(item.Interval)
+		if err != nil || interval <= 0 {
+			return checks.Definition{}, fmt.Errorf("bad interval %q (use a duration such as 5m)", item.Interval)
+		}
+		definition.Interval = interval
+	}
+	definition.Timeout = checks.DefaultProbeTimeout
+	if item.Timeout != "" {
+		timeout, err := time.ParseDuration(item.Timeout)
+		if err != nil || timeout <= 0 {
+			return checks.Definition{}, fmt.Errorf("bad timeout %q (use a duration such as 5s)", item.Timeout)
+		}
+		if timeout > maxProbeTimeout {
+			logger.Warn("Clamping %s probe %s timeout to %s", kind, item.Target, maxProbeTimeout)
+			timeout = maxProbeTimeout
+		}
+		definition.Timeout = timeout
+	}
+	return definition, nil
 }

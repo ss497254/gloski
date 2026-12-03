@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ss497254/gloski/internal/errcode"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -21,16 +22,31 @@ import (
 // lists identities. Keys on disk are always tried as a fallback.
 const agentSignerTimeout = 2 * time.Second
 
+// AuthNone is the auth method reported when the device let the master in
+// without a key: SSH tries "none" first and Tailscale SSH accepts it.
+const AuthNone = "none (Tailscale SSH)"
+
 func (i *Installer) connect(ctx context.Context, target Target) (*ssh.Client, error) {
-	auth, cleanup, err := i.authMethods()
+	client, _, err := i.connectAuth(ctx, target)
+	return client, err
+}
+
+// connectAuth opens an SSH connection and also reports which auth method the
+// device accepted: AuthNone, "ssh-agent key" or "key <path>".
+func (i *Installer) connectAuth(ctx context.Context, target Target) (*ssh.Client, string, error) {
+	// The ssh client asks a method for its keys only when it tries that
+	// method, and tries them in order after "none" fails. The last one asked
+	// is therefore the one that worked; none asked means "none" worked.
+	used := ""
+	auth, cleanup, err := i.authMethods(func(label string) { used = label })
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer cleanup()
 
 	hostKey, err := i.hostKeyCallback()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	user := target.User
@@ -38,7 +54,7 @@ func (i *Installer) connect(ctx context.Context, target Target) (*ssh.Client, er
 		user = currentUser()
 	}
 	if user == "" {
-		return nil, errors.New("ssh user is required")
+		return nil, "", errors.New("ssh user is required")
 	}
 
 	config := &ssh.ClientConfig{
@@ -51,7 +67,7 @@ func (i *Installer) connect(ctx context.Context, target Target) (*ssh.Client, er
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach %s over SSH (is the device on and on the tailnet?): %w", addr, err)
+		return nil, "", errcode.Wrap(errcode.SSHUnreachable, fmt.Errorf("cannot reach %s over SSH (is the device on and on the tailnet?): %w", addr, err))
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
@@ -63,17 +79,30 @@ func (i *Installer) connect(ctx context.Context, target Target) (*ssh.Client, er
 		var keyErr *knownhosts.KeyError
 		switch {
 		case errors.As(err, &keyErr):
-			return nil, fmt.Errorf("%w: %s presented a different key than last time (it was probably reinstalled)", ErrHostKeyChanged, addr)
+			return nil, "", errcode.Wrap(errcode.SSHHostKeyChanged, fmt.Errorf("%w: %s presented a different key than last time (it was probably reinstalled)", ErrHostKeyChanged, addr))
 		case strings.Contains(err.Error(), "unable to authenticate"):
-			return nil, fmt.Errorf("%s refused SSH login for user %q; enable Tailscale SSH on the device or add the master's public key to that user's authorized_keys", addr, user)
+			return nil, "", errcode.Wrap(errcode.SSHAuthFailed, fmt.Errorf("%s refused SSH login for user %q; enable Tailscale SSH on the device or add the master's public key to that user's authorized_keys", addr, user))
 		default:
-			return nil, fmt.Errorf("ssh handshake with %s: %w", addr, err)
+			return nil, "", fmt.Errorf("ssh handshake with %s: %w", addr, err)
 		}
 	}
-	return ssh.NewClient(clientConn, channels, requests), nil
+	if used == "" {
+		used = AuthNone
+	}
+	return ssh.NewClient(clientConn, channels, requests), used, nil
 }
 
-func (i *Installer) authMethods() ([]ssh.AuthMethod, func(), error) {
+// authMethods lists the key methods to offer. onTry, when set, is called with
+// a label each time the ssh client tries one of them.
+func (i *Installer) authMethods(onTry func(label string)) ([]ssh.AuthMethod, func(), error) {
+	offer := func(label string, signers ...ssh.Signer) ssh.AuthMethod {
+		return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			if onTry != nil {
+				onTry(label)
+			}
+			return signers, nil
+		})
+	}
 	var methods []ssh.AuthMethod
 	var closers []io.Closer
 	cleanup := func() {
@@ -94,7 +123,7 @@ func (i *Installer) authMethods() ([]ssh.AuthMethod, func(), error) {
 			signers, signerErr := agent.NewClient(conn).Signers()
 			_ = conn.SetDeadline(time.Time{})
 			if signerErr == nil && len(signers) > 0 {
-				methods = append(methods, ssh.PublicKeys(signers...))
+				methods = append(methods, offer("ssh-agent key", signers...))
 				closers = append(closers, conn)
 			} else {
 				_ = conn.Close()
@@ -102,16 +131,17 @@ func (i *Installer) authMethods() ([]ssh.AuthMethod, func(), error) {
 		}
 	}
 
-	for _, keyPath := range i.keyFiles() {
+	configured := i.KeyFile()
+	for _, keyPath := range keyFiles(configured) {
 		signer, err := loadSigner(keyPath, i.KeyPassphrase)
 		if err != nil {
-			if keyPath == i.KeyFile {
+			if keyPath == configured {
 				cleanup()
-				return nil, func() {}, fmt.Errorf("failed to load ssh key %s: %w", keyPath, err)
+				return nil, func() {}, errcode.Wrap(errcode.SSHKeyUnreadable, fmt.Errorf("failed to load ssh key %s: %w", keyPath, err))
 			}
 			continue
 		}
-		methods = append(methods, ssh.PublicKeys(signer))
+		methods = append(methods, offer("key "+keyPath, signer))
 	}
 
 	// No keys is not an error. The SSH protocol tries "none" auth first, and
@@ -122,9 +152,9 @@ func (i *Installer) authMethods() ([]ssh.AuthMethod, func(), error) {
 	return methods, cleanup, nil
 }
 
-func (i *Installer) keyFiles() []string {
-	if i.KeyFile != "" {
-		return []string{i.KeyFile}
+func keyFiles(configured string) []string {
+	if configured != "" {
+		return []string{configured}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -80,13 +80,6 @@ const (
 	TargetSkipped    = "skipped"
 )
 
-// Disconnect override values on a script.
-const (
-	DisconnectInherit        = "inherit"
-	DisconnectKeepRunning    = "keep_running"
-	DisconnectStopAfterGrace = "stop_after_grace"
-)
-
 // Sentinel errors returned by the scripts store.
 var (
 	ErrScriptNotFound = errors.New("script not found")
@@ -106,8 +99,6 @@ type Script struct {
 	Schedule         string        `json:"schedule,omitempty"`
 	Enabled          bool          `json:"enabled"`
 	RestartPolicy    string        `json:"restart_policy"`
-	KillOnAgentExit  bool          `json:"kill_on_agent_exit"`
-	OnDisconnect     string        `json:"on_disconnect"`
 	TimeoutSec       int           `json:"timeout_sec"`
 	ConfirmBeforeRun bool          `json:"confirm_before_run"`
 	Exclusive        bool          `json:"exclusive"`

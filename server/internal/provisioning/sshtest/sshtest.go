@@ -23,6 +23,16 @@ type Server struct {
 // Start listens on addr (use "127.0.0.1:0" for any free port) with a freshly
 // generated host key, so every Start looks like a reinstalled machine.
 func Start(addr string) (*Server, error) {
+	return start(addr, false)
+}
+
+// StartKeyless is Start for a server that lets any user in without a key, as
+// Tailscale SSH does on a tailnet peer.
+func StartKeyless(addr string) (*Server, error) {
+	return start(addr, true)
+}
+
+func start(addr string, keyless bool) (*Server, error) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -36,6 +46,7 @@ func Start(addr string) (*Server, error) {
 			return &ssh.Permissions{}, nil
 		},
 	}
+	config.NoClientAuth = keyless
 	config.AddHostKey(hostKey)
 
 	listener, err := net.Listen("tcp", addr)

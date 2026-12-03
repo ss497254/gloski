@@ -8,7 +8,6 @@ func validTarget() Target {
 		Host:      "100.64.0.2",
 		User:      "root",
 		SSHPort:   22,
-		AgentPort: 18081,
 		MasterURL: "https://tower.tailnet.ts.net",
 		JoinToken: "join-token",
 		DeployID:  "deploy-id",

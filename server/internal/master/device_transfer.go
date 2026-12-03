@@ -217,7 +217,7 @@ func (d *deviceHandlers) uploadToDevice(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if err := tr.wait(); err != nil {
-		httpapi.Error(w, http.StatusBadRequest, err.Error())
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, transferErrorCode(err), err.Error())
 		return
 	}
 	if copy.err != nil {

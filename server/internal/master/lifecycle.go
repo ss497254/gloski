@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/provisioning"
@@ -192,9 +193,14 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 	}
 
 	message := ""
+	code := ""
 	switch {
 	case err != nil:
 		message = err.Error()
+		code = errcode.Of(err)
+		if code == "" {
+			code = errcode.DeployFailed
+		}
 	case deployment.DeviceID == "":
 		// A first install has no device to watch yet. Success is only known
 		// once the new agent has enrolled and attached its stream.
@@ -203,16 +209,20 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 			deployment.DeviceID = deviceID
 		} else {
 			message = fmt.Sprintf("agent installed but not connected to the master after %s", agentConnectWait)
+			code = errcode.AgentNotConnected
 			if rejected := t.agentService.Rejection(deployment.Name); rejected != "" {
 				message = "the master refused the agent: " + rejected
+				code = errcode.AgentRejected
 			}
 		}
 	case automatic && !result.Started:
 		// The agent process is alive on the device yet has no connection.
 		masterURL, _ := t.agentGRPCURL()
 		message = fmt.Sprintf("the agent is running on the device but has not connected to the master at %s; check that the device can reach that address", masterURL)
+		code = errcode.AgentNotConnected
 		if rejected := t.agentService.Rejection(deployment.Name); rejected != "" {
 			message = "the master refused the agent: " + rejected
+			code = errcode.AgentRejected
 		}
 	}
 
@@ -251,7 +261,7 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 	now := time.Now()
 	if message != "" {
 		level := l.messageLevel(deployment.ID, message)
-		attrs := []any{"deployment", deployment.ID, "name", deployment.Name, "host", deployment.Host, "error", message}
+		attrs := []any{"deployment", deployment.ID, "name", deployment.Name, "host", deployment.Host, "error", message, logger.KeyCode, code}
 		if deployment.DeviceID != "" {
 			attrs = append(attrs, logger.KeyDevice, deployment.DeviceID)
 		}
@@ -263,7 +273,7 @@ func (l *lifecycle) install(deployment *fleet.Deployment, force, automatic bool)
 			_ = t.fleetSvc.SetOffline(deployment.DeviceID, message, now)
 		}
 		if err == nil {
-			err = fmt.Errorf("%s", message)
+			err = errcode.New(code, message)
 		}
 		return result, err
 	}
@@ -370,11 +380,10 @@ func (t *Tower) deploymentTarget(deployment *fleet.Deployment) (provisioning.Tar
 		return provisioning.Target{}, err
 	}
 	return provisioning.Target{
-		Name:      deployment.Name,
-		Host:      deployment.Host,
-		User:      deployment.User,
-		SSHPort:   deployment.SSHPort,
-		AgentPort: deployment.AgentPort,
+		Name:    deployment.Name,
+		Host:    deployment.Host,
+		User:    deployment.User,
+		SSHPort: deployment.SSHPort,
 		// Always the master's current address, which may have changed since
 		// the device was first deployed.
 		MasterURL: masterURL,

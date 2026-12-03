@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"sync"
 
 	"github.com/ss497254/gloski/internal/actions"
 	"github.com/ss497254/gloski/internal/agentdist"
@@ -24,4 +25,11 @@ type deployHandlers struct {
 	agentBinary   string
 	agentGRPCURL  func() (string, error)
 	ctx           context.Context
+
+	// access caches the last SSH access check per device for /health; see
+	// health_access.go. runMu lets one check run at a time.
+	agentURLOverride func() string
+	accessRunMu      sync.Mutex
+	accessMu         sync.Mutex
+	access           map[string]deviceAccess
 }

@@ -49,7 +49,9 @@ CREATE TABLE IF NOT EXISTS logs (
 	device_id TEXT NOT NULL DEFAULT '',  -- device the line is about, if any
 	trace     TEXT NOT NULL DEFAULT '',
 	msg       TEXT NOT NULL,
-	attrs     TEXT NOT NULL DEFAULT '{}' -- remaining attributes as a JSON object
+	attrs     TEXT NOT NULL DEFAULT '{}', -- remaining attributes as a JSON object
+	kind      TEXT NOT NULL DEFAULT 'log', -- "span" for timed operations
+	span_id   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts);
 CREATE INDEX IF NOT EXISTS idx_logs_device ON logs(device_id, id);
@@ -66,6 +68,10 @@ type Entry struct {
 	Trace    string          `json:"trace,omitempty"`
 	Message  string          `json:"msg"`
 	Attrs    json.RawMessage `json:"attrs,omitempty"`
+	Kind     string          `json:"kind,omitempty"`
+	SpanID   string          `json:"span_id,omitempty"`
+	// Code is the stable error code (internal/errcode) the line carried.
+	Code string `json:"code,omitempty"`
 }
 
 // Store writes and reads log lines.
@@ -92,6 +98,21 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create log schema: %w", err)
+	}
+	// logs.db predates span columns. Add them to an existing store so a master
+	// upgrade never needs to delete the history it can already read.
+	for _, statement := range []string{
+		`ALTER TABLE logs ADD COLUMN kind TEXT NOT NULL DEFAULT 'log'`,
+		`ALTER TABLE logs ADD COLUMN span_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_logs_kind_span ON logs(kind, span_id) WHERE kind = 'span'`,
+		`CREATE INDEX IF NOT EXISTS idx_logs_level_ts ON logs(level, ts)`,
+		`ALTER TABLE logs ADD COLUMN code TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_logs_code ON logs(code, id) WHERE code != ''`,
+	} {
+		if _, err := db.Exec(statement); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			db.Close()
+			return nil, fmt.Errorf("upgrade log schema: %w", err)
+		}
 	}
 	store := &Store{
 		db:       db,
@@ -168,6 +189,9 @@ func parseLine(line []byte) (Entry, bool) {
 	entry.Message = take("msg")
 	entry.Trace = take(logger.KeyTrace)
 	entry.DeviceID = take(logger.KeyDevice)
+	entry.Kind = take(logger.KeyKind) // "span_kind": "span" marks a timed operation
+	entry.SpanID = take(logger.KeySpan)
+	entry.Code = take(logger.KeyCode)
 	if len(fields) > 0 {
 		entry.Attrs, _ = json.Marshal(fields)
 	}
@@ -241,7 +265,7 @@ func (s *Store) insert(batch []Entry) error {
 	}
 	defer tx.Rollback()
 	statement, err := tx.Prepare(`
-		INSERT INTO logs (ts, level, source, device_id, trace, msg, attrs) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		INSERT INTO logs (ts, level, source, device_id, trace, msg, attrs, kind, span_id, code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -251,8 +275,11 @@ func (s *Store) insert(batch []Entry) error {
 		if attrs == "" {
 			attrs = "{}"
 		}
+		if entry.Kind == "" {
+			entry.Kind = "log"
+		}
 		if _, err := statement.Exec(entry.Time.UnixMilli(), entry.Level, entry.Source,
-			entry.DeviceID, entry.Trace, entry.Message, attrs); err != nil {
+			entry.DeviceID, entry.Trace, entry.Message, attrs, entry.Kind, entry.SpanID, entry.Code); err != nil {
 			return err
 		}
 	}
@@ -274,6 +301,12 @@ type Filter struct {
 	// Level is the lowest level to return: "warn" also returns errors.
 	Level string
 	Trace string
+	// Kind is "span" or "log"; empty matches both.
+	Kind string
+	// SpanID finds every row for one timed operation.
+	SpanID string
+	// Code matches one stable error code, such as "agent_offline".
+	Code string
 	// Text must appear in the message or the attributes.
 	Text string
 	// Before returns lines older than this ID, for paging backwards.
@@ -313,6 +346,15 @@ func (s *Store) Query(ctx context.Context, filter Filter) ([]Entry, error) {
 	if filter.Trace != "" {
 		add("trace = ?", filter.Trace)
 	}
+	if filter.Kind != "" {
+		add("kind = ?", filter.Kind)
+	}
+	if filter.SpanID != "" {
+		add("span_id = ?", filter.SpanID)
+	}
+	if filter.Code != "" {
+		add("code = ?", filter.Code)
+	}
 	if filter.Text != "" {
 		add("(instr(msg, ?) > 0 OR instr(attrs, ?) > 0)", filter.Text, filter.Text)
 	}
@@ -329,7 +371,7 @@ func (s *Store) Query(ctx context.Context, filter Filter) ([]Entry, error) {
 	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, ts, level, source, device_id, trace, msg, attrs FROM logs
+		SELECT id, ts, level, source, device_id, trace, msg, attrs, kind, span_id, code FROM logs
 		WHERE `+strings.Join(where, " AND ")+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -342,7 +384,7 @@ func (s *Store) Query(ctx context.Context, filter Filter) ([]Entry, error) {
 		var millis int64
 		var attrs string
 		if err := rows.Scan(&entry.ID, &millis, &entry.Level, &entry.Source,
-			&entry.DeviceID, &entry.Trace, &entry.Message, &attrs); err != nil {
+			&entry.DeviceID, &entry.Trace, &entry.Message, &attrs, &entry.Kind, &entry.SpanID, &entry.Code); err != nil {
 			return nil, err
 		}
 		entry.Time = time.UnixMilli(millis).UTC()

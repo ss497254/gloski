@@ -5,6 +5,7 @@ package master
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -27,11 +28,13 @@ import (
 	"github.com/ss497254/gloski/internal/logstore"
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/metrics"
+	"github.com/ss497254/gloski/internal/observability"
 	"github.com/ss497254/gloski/internal/provisioning"
 	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/internal/scripts"
 	"github.com/ss497254/gloski/internal/system"
 	"github.com/ss497254/gloski/internal/tailnet"
+	"github.com/ss497254/gloski/internal/webui"
 	"github.com/ss497254/gloski/proto/agentv1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
@@ -53,6 +56,7 @@ type Tower struct {
 	name          string
 	startedAt     time.Time
 	webDir        string
+	webFS         fs.FS
 	indexHTML     []byte
 	ctx           context.Context
 	cancel        context.CancelFunc
@@ -76,6 +80,13 @@ type Tower struct {
 	dashboardAPI *dashboardHandlers
 	scriptAPI    *scriptHandlers
 
+	// fileOps holds copies and moves between devices (memory only).
+	fileOps *fileOpManager
+	// directTransfersOff turns off direct device-to-device copies (tower
+	// setting direct_transfers, on by default), so every copy between
+	// devices goes through the master.
+	directTransfersOff atomic.Bool
+
 	checkStore  *checks.Store
 	actionStore *actions.Store
 	metricStore *metrics.Store
@@ -96,7 +107,12 @@ type Tower struct {
 	lastMaintenance    time.Time
 	lastMaintenanceErr error
 
-	deployTimeoutSec atomic.Int64
+	deployTimeoutSec     atomic.Int64
+	agentGRPCURLOverride atomic.Value // string; empty means derive from Tailscale
+	// Settings the dashboard can change at runtime; see tower_settings.go.
+	allowedOriginsList atomic.Pointer[[]string]
+	probeConfig        atomic.Pointer[[]config.ProbeDefinition]
+	probes             atomic.Pointer[probeRunner] // nil when no probe is configured
 }
 
 // New opens the database and wires the HTTP API, gRPC listeners, and local agent.
@@ -125,8 +141,8 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	metricStore := metrics.NewStore(db)
-	agentService, err := agentstream.New(db, fleetSvc, metricStore, version, cfg.Master.HeartbeatInterval)
+	metricStore := metrics.NewStore()
+	agentService, err := agentstream.New(db, fleetSvc, metricStore, version, cfg.Master.HeartbeatInterval, filepath.Join(cfg.DataDir, "job-logs"))
 	if err != nil {
 		cancel()
 		db.Close()
@@ -175,7 +191,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		done:            make(chan struct{}),
 		agentService:    agentService,
 		agentGRPCServer: grpcServer,
-		checkStore:      checks.NewStore(db),
+		checkStore:      checks.NewStore(),
 		actionStore:     actions.NewStore(db),
 		metricStore:     metricStore,
 		scriptStore:     scripts.NewStore(db),
@@ -278,6 +294,10 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 			}
 			return
 		}
+		if topic == fileOpTopic {
+			t.fileOps.replayTo(reply)
+			return
+		}
 		if topic == "fleet:stats" {
 			t.touchStatsAccess()
 			if list, err := fleetSvc.List(); err == nil {
@@ -301,6 +321,9 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		dispatchLocks: dispatchLocks,
 		onChange:      broadcastScript,
 	}
+	t.fileOps = newFileOpManager(func(view fileOpView) {
+		t.fleetEvents.BroadcastTopic(fileOpTopic, fleet.Event{Type: "file_op.updated", Operation: view})
+	})
 	t.deviceAPI = &deviceHandlers{
 		agentService: agentService,
 		fleetSvc:     fleetSvc,
@@ -308,16 +331,20 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		transfers:    make(map[string]*transfer),
 		touchStats:   t.touchStatsAccess,
 	}
+	t.deviceAPI.fileOps = t.fileOps
+	t.deviceAPI.lifetime = ctx
+	t.deviceAPI.directTransfers = func() bool { return !t.directTransfersOff.Load() }
 	t.deployAPI = &deployHandlers{
-		fleetSvc:      fleetSvc,
-		installer:     t.installer,
-		actionStore:   t.actionStore,
-		tailnetClient: t.tailnetClient,
-		agentService:  agentService,
-		dist:          dist,
-		agentBinary:   agentBinary,
-		agentGRPCURL:  t.agentGRPCURL,
-		ctx:           ctx,
+		fleetSvc:         fleetSvc,
+		installer:        t.installer,
+		actionStore:      t.actionStore,
+		tailnetClient:    t.tailnetClient,
+		agentService:     agentService,
+		dist:             dist,
+		agentBinary:      agentBinary,
+		agentGRPCURL:     t.agentGRPCURL,
+		agentURLOverride: t.currentAgentGRPCURL,
+		ctx:              ctx,
 	}
 	t.fleetAPI = &fleetHandlers{
 		name:          hostname,
@@ -335,7 +362,11 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		towerInfo:     t.towerInfoPayload,
 		updateConfig:  t.applyTowerSettings,
 		runMaint:      t.runMaintenanceNow,
-		ctx:           ctx,
+		forgetDevice: func(deviceID string) {
+			_, _ = t.checkStore.DeleteDevice(ctx, deviceID)
+			t.metricStore.DeleteDevice(deviceID)
+		},
+		ctx: ctx,
 	}
 	t.dashboardAPI = &dashboardHandlers{
 		fleetSvc:     fleetSvc,
@@ -354,8 +385,12 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 			defer t.listenersMu.Unlock()
 			return append([]string(nil), t.agentBoundAddrs...)
 		},
-		agentURL: t.agentGRPCURL,
-		ctx:      ctx,
+		agentURL:      t.agentGRPCURL,
+		agentOverride: t.currentAgentGRPCURL,
+		agentPort:     cfg.Master.AgentGRPCPort,
+		installer:     t.installer,
+		tailnetClient: t.tailnetClient,
+		ctx:           ctx,
 	}
 
 	if cfg.Master.DeployTimeout > 0 {
@@ -363,29 +398,26 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	} else {
 		t.deployTimeoutSec.Store(120)
 	}
+	if validAgentGrace(cfg.Master.AgentGrace) {
+		t.agentService.SetMasterGrace(cfg.Master.AgentGrace)
+	} else {
+		logger.Warn("Ignoring agent_grace %d: it must be between %d and %d seconds", cfg.Master.AgentGrace, minAgentGrace, maxAgentGrace)
+	}
+	if observability.Valid(cfg.ObservabilityLevel) {
+		observability.Set(cfg.ObservabilityLevel)
+	}
+	// The heartbeat hook always exists; it runs whichever probes the current
+	// settings define, so a probe added on the Settings page starts at once.
+	agentService.SetHeartbeatHook(func(deviceID string) {
+		runner := t.probes.Load()
+		if runner == nil || !t.probesActive() {
+			return
+		}
+		runner.run(t.ctx, deviceID, t.checkStore)
+	})
+	origins := append([]string{}, cfg.AllowedOrigins...)
+	t.allowedOriginsList.Store(&origins)
 	t.loadTowerSettings()
-
-	definitions := probeDefinitions(cfg.Probes)
-	if len(definitions) > 0 {
-		runner := newProbeRunner(definitions, t.agentService.Check)
-		agentService.SetHeartbeatHook(func(deviceID string) {
-			if !t.probesActive() {
-				return
-			}
-			runner.run(t.ctx, deviceID, t.checkStore)
-		})
-	}
-	// A changed probe target gets a new check ID. Drop results for probes that
-	// are no longer configured so a device does not show stale health forever.
-	activeChecks := make([]string, 0, len(definitions))
-	for _, definition := range definitions {
-		activeChecks = append(activeChecks, definition.ID())
-	}
-	if removed, err := t.checkStore.PruneUnknownChecks(ctx, activeChecks, len(definitions) == 0); err != nil {
-		logger.Warn("Could not prune results for removed probes: %v", err)
-	} else if removed > 0 {
-		logger.Info("Removed %d results for probes that are no longer configured", removed)
-	}
 
 	fleetSvc.SetOnChange(func() {
 		list, err := fleetSvc.List()
@@ -396,6 +428,14 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	})
 
 	t.webDir = resolveWebDir(cfg.Master.WebDir)
+	t.webFS = webui.FS()
+	// The embedded bundle is also the fallback if a disk copy disappears while
+	// the master is running.
+	if t.webFS != nil {
+		if data, err := fs.ReadFile(t.webFS, "index.html"); err == nil {
+			t.indexHTML = data
+		}
+	}
 	if t.webDir != "" {
 		if data, err := os.ReadFile(filepath.Join(t.webDir, "index.html")); err == nil {
 			t.indexHTML = data
@@ -412,7 +452,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	t.router = t.routes()
 	t.startAgentTransport(cfg)
 	t.startLocalAgent(cfg, version)
-	logger.Info("Control tower initialized (db=%s, web=%s)", cfg.MasterDBPath(), displayPath(t.webDir))
+	logger.Info("Control tower initialized (db=%s, web=%s)", cfg.MasterDBPath(), displayPath(t.webSource()))
 	return t, nil
 }
 
@@ -460,6 +500,7 @@ func (t *Tower) Close() error {
 	if t.agentSocketPath != "" {
 		_ = os.Remove(t.agentSocketPath)
 	}
+	t.fleetSvc.SaveLastSeen()
 	t.closeLogStore()
 	return t.db.Close()
 }

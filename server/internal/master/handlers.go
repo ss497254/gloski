@@ -3,9 +3,11 @@ package master
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
@@ -22,9 +24,20 @@ func (f *fleetHandlers) handleUpdateTowerSettings(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
+	// Refuse a list that would lock out the browser making this change: the
+	// next write from the same page would be rejected with no way back.
+	if req.AllowedOrigins != nil && !httpapi.OriginAllowed(r, cleanOrigins(*req.AllowedOrigins)) {
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.SettingInvalid,
+			fmt.Sprintf("allowed_origins would block this browser (origin %q); add it to the list", r.Header.Get("Origin")))
+		return
+	}
 	if err := f.updateConfig(req); err != nil {
+		if errors.Is(err, errSettingPinned) {
+			httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.SettingPinned, err.Error())
+			return
+		}
 		if errors.Is(err, errInvalidSetting) {
-			httpapi.BadRequest(w, err.Error())
+			httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.SettingInvalid, err.Error())
 			return
 		}
 		httpapi.InternalError(w, "failed to save settings", err.Error())
@@ -125,6 +138,9 @@ func (f *fleetHandlers) handleDeleteDevice(w http.ResponseWriter, r *http.Reques
 		}
 		if err := f.agentService.ForgetDevice(deviceID); err != nil {
 			logger.Warn("Failed to delete jobs for device %s: %v", deviceID, err)
+		}
+		if f.forgetDevice != nil {
+			f.forgetDevice(deviceID)
 		}
 	}
 	if err := f.fleetSvc.Delete(deviceID); err != nil {

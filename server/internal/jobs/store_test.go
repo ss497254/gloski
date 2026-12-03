@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func TestResumeReportsDatabaseErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 
-	store := NewStore(db)
+	store := newTestStore(t, db)
 
 	job, err := store.Create("device-1", "echo hello", "")
 	if err != nil {
@@ -78,7 +79,7 @@ func TestPendingJobHasNoReportedStartOrFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	job, err := store.Create("device-1", "echo hello", "")
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func TestLogDeltaAcrossSplitRune(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	job, err := store.Create("device-1", "unicode", "")
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +159,7 @@ func TestStoreTerminalStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	status := func(id string) string {
 		job, err := store.Get(id)
 		if err != nil {
@@ -226,18 +227,13 @@ func TestStoreTerminalStates(t *testing.T) {
 	}
 }
 
-func TestDeleteDeviceClearsOtherPerDeviceTables(t *testing.T) {
+func TestDeleteDeviceClearsDeviceActions(t *testing.T) {
 	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
-	if _, err := db.DB().Exec(`
-		INSERT INTO check_results (check_id, device_id, status, summary, ran_at)
-		VALUES ('disk', 'device-1', 'ok', 'fine', datetime('now'))`); err != nil {
-		t.Fatal(err)
-	}
+	store := newTestStore(t, db)
 	if _, err := db.DB().Exec(`
 		INSERT INTO device_actions (id, device_id, kind, result, created_at)
 		VALUES ('action-1', 'device-1', 'restart', 'ok', datetime('now'))`); err != nil {
@@ -246,7 +242,7 @@ func TestDeleteDeviceClearsOtherPerDeviceTables(t *testing.T) {
 	if err := store.DeleteDevice("device-1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"check_results", "device_actions"} {
+	for _, table := range []string{"device_actions"} {
 		var count int
 		if err := db.DB().QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE device_id = 'device-1'`).Scan(&count); err != nil {
 			t.Fatal(err)
@@ -263,7 +259,7 @@ func TestStoreLogCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	job, err := store.Create("device-1", "chatty task", "")
 	if err != nil {
 		t.Fatal(err)
@@ -294,9 +290,7 @@ func TestStoreLogCap(t *testing.T) {
 	}
 
 	var total int64
-	if err := store.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(chunk)), 0) FROM agent_job_logs WHERE job_id = ?`, job.ID).Scan(&total); err != nil {
-		t.Fatal(err)
-	}
+	total = logFileSize(t, store, job.ID)
 	if total > maxJobLogBytes {
 		t.Errorf("stored %d log bytes, want at most %d", total, maxJobLogBytes)
 	}
@@ -318,9 +312,7 @@ func TestStoreLogCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	var boundaryTotal int64
-	if err := store.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(chunk)), 0) FROM agent_job_logs WHERE job_id = ?`, boundaryJob.ID).Scan(&boundaryTotal); err != nil {
-		t.Fatal(err)
-	}
+	boundaryTotal = logFileSize(t, store, boundaryJob.ID)
 	if boundaryTotal != maxJobLogBytes {
 		t.Errorf("boundary total = %d, want %d", boundaryTotal, maxJobLogBytes)
 	}
@@ -332,7 +324,7 @@ func TestStorePruneFinished(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 
 	create := func(command string, finish bool) *Job {
 		t.Helper()
@@ -399,7 +391,7 @@ func TestStoreOutputSequencing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	job, err := store.Create("device-1", "long task", "")
 	if err != nil {
 		t.Fatal(err)
@@ -465,7 +457,7 @@ func TestLogDeltaAndStrictPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	store := NewStore(db)
+	store := newTestStore(t, db)
 	job, err := store.Create("device-1", "paginated", "")
 	if err != nil {
 		t.Fatal(err)
@@ -526,5 +518,132 @@ func TestLogDeltaAndStrictPagination(t *testing.T) {
 	}
 	if afterPage.StartOffset != prevPage.StartOffset || afterPage.Text != full[afterPage.StartOffset:afterPage.EndOffset] {
 		t.Fatalf("after slice mismatch: %+v", afterPage)
+	}
+}
+
+func newTestStore(t *testing.T, db *database.Database) *Store {
+	t.Helper()
+	store, err := NewStore(db, filepath.Join(t.TempDir(), "job-logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func logFileSize(t *testing.T, store *Store, id string) int64 {
+	t.Helper()
+	info, err := os.Stat(store.logPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// Output is a file per job: deleting, pruning or forgetting the device removes
+// it, and bytes left by a write whose row update was lost are overwritten.
+func TestJobLogFilesFollowTheJob(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := newTestStore(t, db)
+
+	exists := func(id string) bool {
+		_, err := os.Stat(store.logPath(id))
+		return err == nil
+	}
+	newJob := func(device string) *Job {
+		job, err := store.Create(device, "echo", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AppendLog(job.ID, 1, []byte("hello\n"), false); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(job.ID) {
+			t.Fatalf("no log file for job %s", job.ID)
+		}
+		return job
+	}
+
+	deleted := newJob("dev-a")
+	if err := store.Delete(deleted.ID); err != nil {
+		t.Fatal(err)
+	}
+	if exists(deleted.ID) {
+		t.Error("Delete left the log file")
+	}
+
+	pruned := newJob("dev-a")
+	if err := store.Finish(pruned.ID, 0, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PruneFinished(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if exists(pruned.ID) {
+		t.Error("PruneFinished left the log file")
+	}
+
+	forgotten := newJob("dev-b")
+	if err := store.DeleteDevice("dev-b"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(forgotten.ID) {
+		t.Error("DeleteDevice left the log file")
+	}
+
+	// Simulate a crash after the file write but before the row update.
+	job := newJob("dev-c")
+	if err := store.writeLogAt(job.ID, 6, []byte("LOST-WRITE")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendLog(job.ID, 2, []byte("world\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.LogPage(job.ID, "tail", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Text != "hello\nworld\n" || page.TotalBytes != 12 {
+		t.Errorf("page = %q (%d bytes), want %q", page.Text, page.TotalBytes, "hello\nworld\n")
+	}
+}
+
+// A service does not hold back an agent upgrade: the reconciler starts it again
+// on the new agent. Ad-hoc jobs and tasks would be lost, so they do.
+func TestActiveBlockingCountSkipsServices(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := newTestStore(t, db)
+
+	for _, kind := range []string{"service", "service"} {
+		job, err := store.CreateRun("device-1", "sleep 100", "", "script-1", kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkRunning(job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count, err := store.ActiveBlockingCount("device-1"); err != nil || count != 0 {
+		t.Fatalf("ActiveBlockingCount with only services = %d, %v; want 0", count, err)
+	}
+
+	for _, kind := range []string{"adhoc", "task"} {
+		job, err := store.CreateRun("device-1", "sleep 100", "", "", kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkRunning(job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count, err := store.ActiveBlockingCount("device-1"); err != nil || count != 2 {
+		t.Fatalf("ActiveBlockingCount with a job and a task = %d, %v; want 2", count, err)
 	}
 }

@@ -15,6 +15,12 @@ type FileEntry struct {
 	Size        int64     `json:"size"`
 	Modified    time.Time `json:"modified"`
 	Permissions string    `json:"permissions"`
+	// Mode is the Go os.FileMode of the entry itself (symlinks are not
+	// followed), so a copy between devices can tell links, folders and
+	// special files apart and keep permission bits.
+	Mode uint32 `json:"mode"`
+	// LinkTarget is where a symlink points.
+	LinkTarget string `json:"link_target,omitempty"`
 }
 
 // ListResponse is a directory listing.
@@ -67,6 +73,16 @@ func (s *Service) ListWithContext(ctx context.Context, path string) (*ListRespon
 		}
 
 		entryAbsPath := filepath.Join(absPath, entry.Name())
+		linkTarget := ""
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, _ = os.Readlink(entryAbsPath)
+			// A link to a folder is shown as a folder so it can be opened.
+			// Mode still says symlink, so copies recreate the link and do
+			// not walk into it. A broken link stays a file.
+			if target, err := os.Stat(entryAbsPath); err == nil && target.IsDir() {
+				entryType = "directory"
+			}
+		}
 		fileEntries = append(fileEntries, FileEntry{
 			Name:        entry.Name(),
 			Path:        ToTildePath(entryAbsPath),
@@ -74,6 +90,8 @@ func (s *Service) ListWithContext(ctx context.Context, path string) (*ListRespon
 			Size:        info.Size(),
 			Modified:    info.ModTime(),
 			Permissions: info.Mode().String(),
+			Mode:        uint32(info.Mode()),
+			LinkTarget:  linkTarget,
 		})
 	}
 

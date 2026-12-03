@@ -51,12 +51,21 @@ func OriginAllowed(r *http.Request, allowed []string) bool {
 
 // SameOrigin rejects cross-site writes and WebSocket handshakes. Plain GETs
 // are left alone: the browser's same-origin policy already stops another site
-// from reading their responses.
-func SameOrigin(allowed []string) func(http.Handler) http.Handler {
+// from reading their responses. allowed is read on every request, so the
+// list can change at runtime; nil allows same-origin only.
+func SameOrigin(allowed func() []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if (isWrite(r.Method) || isWebSocket(r)) && !OriginAllowed(r, allowed) {
-				logger.Warn("Rejected cross-origin %s %s from origin %q (host %q); if this is your reverse proxy, forward the Host header or set GLOSKI_ALLOWED_ORIGINS",
+			if !isWrite(r.Method) && !isWebSocket(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var list []string
+			if allowed != nil {
+				list = allowed()
+			}
+			if !OriginAllowed(r, list) {
+				logger.Warn("Rejected cross-origin %s %s from origin %q (host %q); if this is your reverse proxy, forward the Host header or add the origin under Settings 'Allowed origins' (or GLOSKI_ALLOWED_ORIGINS)",
 					r.Method, r.URL.Path, r.Header.Get("Origin"), r.Host)
 				Forbidden(w, "cross-origin request rejected")
 				return

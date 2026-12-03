@@ -2,54 +2,52 @@ package metrics
 
 import (
 	"context"
-	"path/filepath"
+	"sort"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/ss497254/gloski/internal/database"
 	"github.com/ss497254/gloski/internal/system"
 )
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return NewStore(db)
+	return NewStore()
 }
 
+// seed places one sample directly in the store, bypassing the throttle and
+// keeping the series oldest first.
 func seed(t *testing.T, store *Store, device, metric string, ts time.Time, value float64) {
 	t.Helper()
-	utc := ts.UTC()
-	_, err := store.db.Exec(`
-		INSERT INTO metric_samples (device_id, metric, ts, day, value) VALUES (?, ?, ?, ?, ?)`,
-		device, metric, utc, dayKey(utc), value)
-	if err != nil {
-		t.Fatal(err)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.series[device] == nil {
+		store.series[device] = make(map[string][]Sample)
 	}
+	series := append(store.series[device][metric], Sample{DeviceID: device, Metric: metric, TS: ts.UTC(), Value: value})
+	sort.Slice(series, func(i, j int) bool { return series[i].TS.Before(series[j].TS) })
+	store.series[device][metric] = series
 }
 
 func count(t *testing.T, store *Store) int {
 	t.Helper()
-	var n int
-	if err := store.db.QueryRow(`SELECT COUNT(*) FROM metric_samples`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
+	return countMetric(t, store, "")
 }
 
-func TestMigrationCreatesTableAndIndex(t *testing.T) {
-	store := newTestStore(t)
-	for _, name := range []string{"metric_samples", "idx_metric_samples_series"} {
-		var found string
-		err := store.db.QueryRow(`SELECT name FROM sqlite_master WHERE name = ?`, name).Scan(&found)
-		if err != nil || found != name {
-			t.Fatalf("%s not found: %v", name, err)
+// countMetric counts kept samples across devices; an empty metric counts all.
+func countMetric(t *testing.T, store *Store, metric string) int {
+	t.Helper()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	n := 0
+	for _, device := range store.series {
+		for name, series := range device {
+			if metric == "" || name == metric {
+				n += len(series)
+			}
 		}
 	}
+	return n
 }
 
 func TestRecordThrottlesBySampleInterval(t *testing.T) {
@@ -128,10 +126,7 @@ func TestRecordThrottlesEachMetricIndependently(t *testing.T) {
 		t.Fatalf("second record = %v, %v; want true", written, err)
 	}
 	for metric, want := range map[string]int{MetricCPU: 1, MetricMemory: 1, MetricSwap: 1} {
-		var n int
-		if err := store.db.QueryRow(`SELECT COUNT(*) FROM metric_samples WHERE metric = ?`, metric).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
+		n := countMetric(t, store, metric)
 		if n != want {
 			t.Fatalf("rows for %s = %d, want %d", metric, n, want)
 		}

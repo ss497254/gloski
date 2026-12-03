@@ -18,6 +18,13 @@ func (m *MasterMessage) Describe() (kind string, routine bool) {
 		return name, op == FileOp_FILE_OP_LIST || op == FileOp_FILE_OP_STAT || op == FileOp_FILE_OP_READ
 	case *MasterMessage_FileTransfer:
 		return "file_transfer", false
+	case *MasterMessage_ServeTransfer:
+		if payload.ServeTransfer.GetStop() {
+			return "serve_transfer_stop", false
+		}
+		return "serve_transfer", false
+	case *MasterMessage_PullTransfer:
+		return "pull_transfer", false
 	case *MasterMessage_HostTool:
 		request := payload.HostTool
 		return "host_tool_" + request.GetKind() + "_" + request.GetOp(), request.GetOp() == "list"

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ss497254/gloski/internal/database"
@@ -23,12 +24,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// DefaultMasterGrace is how long an agent may go without the master before it
+// stops everything it started and exits, unless the owner sets another value.
+const DefaultMasterGrace = 5 * time.Minute
+
 const (
 	defaultHeartbeatInterval = 10
 	agentURLLabel            = "grpc://agent"
 	fileRequestTimeout       = 20 * time.Second
-	processRequestTimeout    = 10 * time.Second
-	hostToolRequestTimeout   = 25 * time.Second
+	// fileCopyTimeout bounds one copy, move or recursive delete. A large tree takes
+	// a while; the browser request stays open for the whole copy.
+	fileCopyTimeout        = 2 * time.Hour
+	processRequestTimeout  = 10 * time.Second
+	hostToolRequestTimeout = 25 * time.Second
 )
 
 // checkRequestTimeout is a var so transport tests can shorten the deadline
@@ -61,7 +69,12 @@ type Service struct {
 	onStats     func(deviceID string, stats *system.Stats)
 	onLogs      func(deviceID string, lines [][]byte)
 	version     string
-	interval    int
+	// interval is the heartbeat interval in seconds sent in the registration
+	// reply; the Settings page can change it for agents that connect later.
+	interval atomic.Int64
+	// masterGraceSec is sent to agents: past it without the master they stop
+	// everything and exit.
+	masterGraceSec atomic.Int64
 
 	mu          sync.RWMutex
 	connections map[string]*connection
@@ -75,20 +88,25 @@ type Service struct {
 }
 
 // New creates the master-side stream service and its job store.
-func New(db *database.Database, fleetSvc *fleet.Registry, metricStore *metrics.Store, version string, interval int) (*Service, error) {
-	jobStore := jobs.NewStore(db)
+func New(db *database.Database, fleetSvc *fleet.Registry, metricStore *metrics.Store, version string, interval int, jobLogDir string) (*Service, error) {
+	jobStore, err := jobs.NewStore(db, jobLogDir)
+	if err != nil {
+		return nil, err
+	}
 	if interval <= 0 {
 		interval = defaultHeartbeatInterval
 	}
-	return &Service{
+	svc := &Service{
 		fleetSvc:    fleetSvc,
 		jobs:        jobStore,
 		metrics:     metricStore,
 		version:     version,
-		interval:    interval,
 		connections: make(map[string]*connection),
 		stopping:    make(map[string]struct{}),
-	}, nil
+	}
+	svc.interval.Store(int64(interval))
+	svc.masterGraceSec.Store(int64(DefaultMasterGrace / time.Second))
+	return svc, nil
 }
 
 // SetHeartbeatHook installs work that should run after a heartbeat is stored.
@@ -164,6 +182,15 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		return status.Error(codes.AlreadyExists, reason)
 	}
 
+	// When this device was last heard from, read before registering updates it.
+	// It explains jobs the agent no longer holds.
+	var lastSeen time.Time
+	if id, _, found := svc.fleetSvc.Identity(registration.GetName()); found {
+		if previous, err := svc.fleetSvc.Get(id); err == nil {
+			lastSeen = previous.LastSeen
+		}
+	}
+
 	stats := decodeStats(registration.GetStatsJson())
 	registered, err := svc.fleetSvc.Register(fleet.RegisterRequest{
 		JoinToken: registration.GetJoinToken(),
@@ -208,19 +235,18 @@ func (svc *Service) Connect(stream agentv1.Agent_ConnectServer) error {
 		terms:        make(map[string]*terminalSubscribers),
 		replayViews:  make(map[string]*TerminalOutput),
 	}
-	resumes := svc.reconcileJobs(device.ID, registration.GetJobs())
+	resumes := svc.reconcileJobs(device.ID, registration.GetJobs(), svc.abandonReason(lastSeen))
 
 	response := &agentv1.MasterMessage{
 		RequestId: first.RequestId,
 		Payload: &agentv1.MasterMessage_RegisterResponse{
 			RegisterResponse: &agentv1.RegisterResponse{
-				DeviceId:           device.ID,
-				DeviceToken:        registered.DeviceToken,
-				HeartbeatInterval:  int32(svc.interval),
-				MasterVersion:      svc.version,
-				Jobs:               resumes,
-				OnDisconnect:       device.OnDisconnect,
-				DisconnectGraceSec: int32(device.DisconnectGraceSec),
+				DeviceId:          device.ID,
+				DeviceToken:       registered.DeviceToken,
+				HeartbeatInterval: int32(svc.interval.Load()),
+				MasterVersion:     svc.version,
+				Jobs:              resumes,
+				MasterGraceSec:    int32(svc.masterGraceSec.Load()),
 			},
 		},
 	}
@@ -313,7 +339,7 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 			go routine.SafeWrap(func() { svc.onHeartbeat(conn.deviceID) })
 		}
 	case *agentv1.AgentMessage_JobStarted:
-		if err := svc.jobs.SetPID(message.RequestId, int(payload.JobStarted.GetPid()), payload.JobStarted.GetDetached()); err != nil {
+		if err := svc.jobs.SetPID(message.RequestId, int(payload.JobStarted.GetPid())); err != nil {
 			logger.Warn("Failed to store PID for job %s: %v", message.RequestId, err)
 			break
 		}
@@ -358,6 +384,14 @@ func (svc *Service) handle(conn *connection, message *agentv1.AgentMessage) {
 		conn.respond(message.RequestId, message)
 	case *agentv1.AgentMessage_TerminalListResult:
 		conn.respond(message.RequestId, message)
+	case *agentv1.AgentMessage_ServeTransferReply:
+		conn.respond(message.RequestId, message)
+	case *agentv1.AgentMessage_PullTransferResult:
+		conn.respond(message.RequestId, message)
+	case *agentv1.AgentMessage_TransferProgress:
+		// Progress has its own channel so a dropped update can never crowd
+		// out the final result.
+		conn.respond(message.RequestId+progressSuffix, message)
 	case *agentv1.AgentMessage_TerminalOutput:
 		conn.terminalOutput(message.RequestId, payload.TerminalOutput)
 	case *agentv1.AgentMessage_LogBatch:
@@ -445,11 +479,25 @@ func decodeStats(raw string) *system.Stats {
 	return &stats
 }
 
+// abandonReason explains why an agent came back without jobs it was running.
+// Away for longer than the grace period means the agent stopped them and
+// exited (it could not reach the master, or the device was off); otherwise it
+// was restarted (replaced, killed or crashed). lastSeen is zero for a new
+// device. The master cannot tell these apart for sure, so the reason only
+// states what it knows.
+func (svc *Service) abandonReason(lastSeen time.Time) string {
+	grace := time.Duration(svc.masterGraceSec.Load()) * time.Second
+	if !lastSeen.IsZero() && grace > 0 && time.Since(lastSeen) >= grace {
+		return "agent exited: away from the master for more than " + grace.String()
+	}
+	return "agent restarted"
+}
+
 // reconcileJobs settles job state when an agent (re)connects. For each job
 // the agent holds, the master says where to resume or to forget it. Jobs the
 // master is waiting on that the agent does not hold are abandoned: the agent
-// process that ran them is gone.
-func (svc *Service) reconcileJobs(deviceID string, states []*agentv1.JobState) []*agentv1.JobResume {
+// process that ran them is gone, and reason says why.
+func (svc *Service) reconcileJobs(deviceID string, states []*agentv1.JobState, reason string) []*agentv1.JobResume {
 	held := make(map[string]bool, len(states))
 	resumes := make([]*agentv1.JobResume, 0, len(states))
 	for _, state := range states {
@@ -466,12 +514,12 @@ func (svc *Service) reconcileJobs(deviceID string, states []*agentv1.JobState) [
 		if active {
 			held[state.GetId()] = true
 			if state.GetPid() > 0 {
-				_ = svc.jobs.SetPID(state.GetId(), int(state.GetPid()), state.GetDetached())
+				_ = svc.jobs.SetPID(state.GetId(), int(state.GetPid()))
 			}
 		}
 		resumes = append(resumes, &agentv1.JobResume{Id: state.GetId(), AckedSeq: acked, Forget: !active})
 	}
-	abandoned, err := svc.jobs.AbandonMissingIDs(deviceID, held, "agent restarted")
+	abandoned, err := svc.jobs.AbandonMissingIDs(deviceID, held, reason)
 	if err != nil {
 		logger.Warn("Failed to reconcile jobs for %s: %v", deviceID, err)
 	}

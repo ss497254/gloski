@@ -71,7 +71,7 @@ func TestSelfTestEndpoint(t *testing.T) {
 
 func TestSelfTestSections(t *testing.T) {
 	result := newRoutesTower(t).selfTest(context.Background())
-	known := map[string]bool{sectionData: true, sectionAgents: true, sectionOther: true}
+	known := map[string]bool{sectionData: true, sectionAgents: true, sectionNetwork: true, sectionOther: true}
 	seen := map[string]bool{}
 	for _, line := range result.Lines {
 		if !known[line.Section] {

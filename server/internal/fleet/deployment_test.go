@@ -4,7 +4,7 @@ import "testing"
 
 func deployment(id, host string, port int) *Deployment {
 	return &Deployment{
-		ID: id, Name: host, Host: host, SSHPort: port, AgentPort: 18081,
+		ID: id, Name: host, Host: host, SSHPort: port,
 		MasterURL: "http://127.0.0.1:9090", Status: DeployPending,
 	}
 }

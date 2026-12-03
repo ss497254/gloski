@@ -12,35 +12,51 @@ import (
 
 	"github.com/ss497254/gloski/internal/agentdist"
 	"github.com/ss497254/gloski/internal/database"
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/system"
 )
 
-// selfTestLine is one read-only observation about the master itself. A skip is
-// a check that cannot apply yet, never a failure.
+// selfTestLine is one read-only observation about the master itself, or, on
+// /health, about the master's SSH access to one device. A skip is a check that
+// cannot apply yet, never a failure.
+//
+// Borrowed from Tailscale's health "Warnable": Code is a stable name for the
+// problem this check reports (from internal/errcode), Severity is how bad it
+// is when it fails, and DependsOn names the code of the check it relies on.
+// When that parent fails, HiddenBy is set to the failing root's code and the
+// line does not count towards the verdict: the parent already explains it.
 type selfTestLine struct {
-	Key     string `json:"key"`
-	Section string `json:"section"`
-	Title   string `json:"title"`
-	Status  string `json:"status"`
-	Summary string `json:"summary"`
-	Detail  string `json:"detail,omitempty"`
+	Key       string `json:"key"`
+	Section   string `json:"section"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Summary   string `json:"summary"`
+	Detail    string `json:"detail,omitempty"`
+	Advice    string `json:"advice,omitempty"`
+	Code      string `json:"code,omitempty"`
+	Severity  string `json:"severity,omitempty"`
+	DependsOn string `json:"depends_on,omitempty"`
+	HiddenBy  string `json:"hidden_by,omitempty"`
 }
 
 // The report is grouped so a wall of lines reads as a few short sections.
 // Keys map to sections in one place; new lines get a sensible default.
 const (
-	sectionData   = "Data & storage"
-	sectionAgents = "Agents & builds"
-	sectionOther  = "Other"
+	sectionData    = "Data & storage"
+	sectionAgents  = "Agents & builds"
+	sectionNetwork = "Network & SSH"
+	sectionOther   = "Other"
 )
 
 func selfTestSection(key string) string {
 	switch key {
 	case "database", "size", "data-dir", "free-space", "backups", "maintenance":
 		return sectionData
-	case "join-token", "local-agent", "builds", "agent-address":
+	case "join-token", "local-agent", "builds":
 		return sectionAgents
+	case "tailscale", "tailscale-api", "tailscale-dns", "agent-address", "agent-url-local", "ssh-key":
+		return sectionNetwork
 	default:
 		return sectionOther
 	}
@@ -74,7 +90,7 @@ func (d *dashboardHandlers) selfTest(ctx context.Context) selfTestResult {
 	result := selfTestResult{Lines: []selfTestLine{}, GeneratedAt: time.Now().UTC()}
 	add := func(line selfTestLine) {
 		line.Section = selfTestSection(line.Key)
-		result.Lines = append(result.Lines, line)
+		result.Lines = append(result.Lines, withSelfTestMeta(line))
 	}
 
 	d.selfTestDatabase(ctx, add)
@@ -83,21 +99,29 @@ func (d *dashboardHandlers) selfTest(ctx context.Context) selfTestResult {
 	d.selfTestFreeSpace(add)
 	d.selfTestBackups(add)
 	d.selfTestLocalAgent(add)
+	d.selfTestTailscale(ctx, add)
 	d.selfTestAgentAddress(add)
+	d.selfTestAgentURLLocal(ctx, add)
+	d.selfTestSSHKey(add)
 	d.selfTestBuilds(add)
 	d.selfTestLog(add)
 	d.selfTestMaintenance(add)
 	d.selfTestRuntime(add)
 
+	applyDependencies(result.Lines)
 	result.Status = selfTestStatus(result.Lines)
 	return result
 }
 
-// selfTestStatus folds the lines into one verdict. Skipped lines never count;
-// a single critical beats any number of warnings.
+// selfTestStatus folds the lines into one verdict. Skipped lines and lines
+// hidden by a failed parent never count; a single critical beats any number
+// of warnings.
 func selfTestStatus(lines []selfTestLine) string {
 	status := diagOK
 	for _, line := range lines {
+		if line.HiddenBy != "" {
+			continue
+		}
 		if line.Status == diagCritical {
 			return diagCritical
 		}
@@ -397,11 +421,17 @@ func (d *dashboardHandlers) selfTestAgentAddress(add func(selfTestLine)) {
 	}
 	url, err := d.agentURL()
 	if err != nil {
-		add(selfTestLine{
+		line := selfTestLine{
 			Key: "agent-address", Title: "Remote agent address", Status: diagWarning,
 			Summary: "No address is configured for remote agents.",
 			Detail:  err.Error() + " The deploy button refuses until this is set.",
-		})
+		}
+		// Without an explicit URL the address comes from Tailscale, so a
+		// missing tailscale0 is the real cause.
+		if d.agentOverride == nil || d.agentOverride() == "" {
+			line.DependsOn = errcode.TailscaleDown
+		}
+		add(line)
 		return
 	}
 	bound := []string{}

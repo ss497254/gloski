@@ -19,6 +19,11 @@ const (
 	ModeAgent  = "agent"
 )
 
+// DefaultDataDir is where the master keeps its database, logs and agent
+// builds. It is relative on purpose: a binary run from a directory keeps its
+// state in <working directory>/data, so "just run it" needs no setup.
+const DefaultDataDir = "data"
+
 // ProbeDefinition is one native probe supplied by the master. Kind is tcp,
 // http, dns or tls; interval and timeout are duration strings such as "5m".
 type ProbeDefinition struct {
@@ -42,7 +47,7 @@ type Config struct {
 	ShutdownTimeout int    `json:"shutdown_timeout"` // Shutdown timeout in seconds (default: 5)
 
 	// Data directory
-	DataDir string `json:"data_dir"` // Directory for database and logs (default: ~/.gloski/data)
+	DataDir string `json:"data_dir"` // Directory for database and logs (default: ./data)
 
 	// Authentication
 	APIKey string `json:"api_key"` // API key for authentication
@@ -66,6 +71,9 @@ type Config struct {
 
 	// Logging
 	LogLevel string `json:"log_level"` // debug, info, warn, error
+	// ObservabilityLevel is full (default), normal or lean. It controls log
+	// volume, spans, header capture and metrics verbosity with one switch.
+	ObservabilityLevel string `json:"observability_level"`
 
 	// Master settings
 	Master MasterConfig `json:"master"`
@@ -75,6 +83,11 @@ type Config struct {
 
 	// Tailscale LocalAPI settings
 	Tailscale TailscaleConfig `json:"tailscale"`
+
+	// sourceFile is the config file Load read, if any. It is not serialized.
+	sourceFile string
+	// pins maps web settings fixed by the file or environment to their source.
+	pins map[string]string
 }
 
 // TailscaleConfig controls access to the local tailscaled API.
@@ -85,7 +98,8 @@ type TailscaleConfig struct {
 
 // MasterConfig holds settings for the control tower.
 type MasterConfig struct {
-	// WebDir is the directory containing the built SPA (default: web/dist)
+	// WebDir optionally serves the dashboard from a directory instead of the
+	// copy embedded in the binary (useful while developing the frontend).
 	WebDir string `json:"web_dir"`
 	// JoinToken is the one-time token agents use to enroll. If empty, one is generated.
 	JoinToken string `json:"join_token"`
@@ -100,6 +114,10 @@ type MasterConfig struct {
 	SSHKeyFile string `json:"ssh_key_file"`
 	// DeployTimeout is the maximum time for an SSH deployment (seconds).
 	DeployTimeout int `json:"deploy_timeout"`
+	// AgentGrace is how long an agent may go without reaching the master before
+	// it stops everything it started and exits (seconds). The master reinstalls
+	// it when it can. The Settings page can change it.
+	AgentGrace int `json:"agent_grace"`
 	// LocalAgent controls whether the master also runs an agent for itself.
 	LocalAgent bool `json:"local_agent"`
 	// LocalAgentName overrides the display name of the master device.
@@ -131,24 +149,23 @@ type AgentConfig struct {
 // DefaultConfig returns the built-in defaults before the config file and
 // environment are applied.
 func DefaultConfig() *Config {
-	homeDir, _ := os.UserHomeDir()
-	dataDir := filepath.Join(homeDir, ".gloski", "data")
-
 	return &Config{
-		Mode:            ModeMaster,
-		Host:            "127.0.0.1",
-		Port:            8080,
-		ShutdownTimeout: 5,
-		DataDir:         dataDir,
-		AllowedOrigins:  []string{},
-		AllowedPaths:    []string{},
-		Shell:           getDefaultShell(),
-		LogLevel:        "info",
+		Mode:               ModeMaster,
+		Host:               "127.0.0.1",
+		Port:               8080,
+		ShutdownTimeout:    5,
+		DataDir:            DefaultDataDir,
+		AllowedOrigins:     []string{},
+		AllowedPaths:       []string{},
+		Shell:              getDefaultShell(),
+		LogLevel:           "info",
+		ObservabilityLevel: "full",
 		Master: MasterConfig{
-			WebDir:            "web/dist",
+			WebDir:            "",
 			DeviceTimeout:     45,
 			HeartbeatInterval: 10,
 			DeployTimeout:     120,
+			AgentGrace:        300,
 			LocalAgent:        true,
 			AgentGRPCPort:     9090,
 		},
@@ -165,9 +182,15 @@ func (c *Config) MasterDBPath() string {
 }
 
 // Load reads the optional JSON config file, applies environment overrides and
-// validates the result.
+// validates the result. With no explicit path it uses <data_dir>/config.json
+// when that file exists; GLOSKI_DATA_DIR chooses which data directory is
+// checked. Everything stays optional: no file means built-in defaults.
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
+
+	if path == "" {
+		path = discoverConfigPath(cfg)
+	}
 
 	// An explicitly requested config file must exist and must not carry keys
 	// we do not understand; silently using defaults hides operator mistakes.
@@ -181,10 +204,17 @@ func Load(path string) (*Config, error) {
 		if err := decoder.Decode(cfg); err != nil {
 			return nil, fmt.Errorf("failed to parse config file %q: %w", path, err)
 		}
+		if abs, err := filepath.Abs(path); err == nil {
+			cfg.sourceFile = abs
+		} else {
+			cfg.sourceFile = path
+		}
+		cfg.pins = filePins(cfg, data, cfg.sourceFile)
 	}
 
 	// Override with environment variables
 	cfg.loadFromEnv()
+	cfg.pins = envPins(cfg.pins)
 
 	// Validate configuration
 	if err := cfg.validate(); err != nil {
@@ -194,7 +224,39 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// discoverConfigPath looks for the conventional config file in the data
+// directory, which is where "gloski setup" writes it.
+func discoverConfigPath(cfg *Config) string {
+	dir := cfg.DataDir
+	if env := strings.TrimSpace(os.Getenv("GLOSKI_DATA_DIR")); env != "" {
+		dir = env
+	}
+	candidate := filepath.Join(dir, "config.json")
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		return candidate
+	}
+	return ""
+}
+
+// SourceFile returns the config file Load read, or "" when it used defaults.
+func (c *Config) SourceFile() string {
+	return c.sourceFile
+}
+
+// Validate re-checks the configuration after callers apply flag overrides.
+func (c *Config) Validate() error {
+	return c.validate()
+}
+
 func (c *Config) validate() error {
+	if strings.TrimSpace(c.DataDir) == "" {
+		c.DataDir = DefaultDataDir
+	}
+	// Resolve once so the database, logs and lock all point at the same place
+	// no matter which directory a later process is started from.
+	if abs, err := filepath.Abs(c.DataDir); err == nil {
+		c.DataDir = abs
+	}
 	if c.Port < 1 || c.Port > 65535 {
 		return fmt.Errorf("invalid port: %d", c.Port)
 	}
@@ -210,6 +272,9 @@ func (c *Config) validate() error {
 		}
 		if c.Master.DeployTimeout <= 0 {
 			c.Master.DeployTimeout = 120
+		}
+		if c.Master.AgentGrace <= 0 {
+			c.Master.AgentGrace = 300
 		}
 	case ModeAgent:
 		// The device token is assigned during enrollment, so API auth is not
@@ -238,18 +303,80 @@ func (c *Config) Addr() string {
 	return fmt.Sprintf("%s:%d", c.Host, c.Port)
 }
 
-// Save writes the configuration as JSON with owner-only permissions.
+// startupFile is what Save writes: only what the master needs before the
+// dashboard is up. Everything else is set from the Settings page; a value
+// written here would pin it there.
+type startupFile struct {
+	DataDir          string        `json:"data_dir"`
+	Host             string        `json:"host"`
+	Port             int           `json:"port"`
+	APIKey           string        `json:"api_key,omitempty"`
+	JWTPublicKeyFile string        `json:"jwt_public_key_file,omitempty"`
+	Master           startupMaster `json:"master"`
+}
+
+type startupMaster struct {
+	WebDir        string `json:"web_dir,omitempty"`
+	LocalAgent    bool   `json:"local_agent"`
+	AgentGRPCPort int    `json:"agent_grpc_port"`
+}
+
+// Save writes the startup fields as JSON with owner-only permissions. When the
+// file exists, its other fields (allowed_paths, join_token, a pinned setting)
+// are kept as they are: Save only replaces the startup fields.
 func (c *Config) Save(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
 
-	data, err := json.MarshalIndent(c, "", "  ")
+	startup, err := json.Marshal(startupFile{
+		DataDir:          c.DataDir,
+		Host:             c.Host,
+		Port:             c.Port,
+		APIKey:           c.APIKey,
+		JWTPublicKeyFile: c.JWTPublicKeyFile,
+		Master: startupMaster{
+			WebDir:        c.Master.WebDir,
+			LocalAgent:    c.Master.LocalAgent,
+			AgentGRPCPort: c.Master.AgentGRPCPort,
+		},
+	})
 	if err != nil {
 		return err
 	}
+	var fields map[string]any
+	if err := json.Unmarshal(startup, &fields); err != nil {
+		return err
+	}
 
+	merged := map[string]any{}
+	if existing, err := os.ReadFile(path); err == nil {
+		// An unreadable old file is replaced rather than blocking the save.
+		_ = json.Unmarshal(existing, &merged)
+		if merged == nil {
+			merged = map[string]any{}
+		}
+	}
+	for key, value := range fields {
+		if key != "master" {
+			merged[key] = value
+			continue
+		}
+		master, _ := merged["master"].(map[string]any)
+		if master == nil {
+			master = map[string]any{}
+		}
+		for mk, mv := range value.(map[string]any) {
+			master[mk] = mv
+		}
+		merged["master"] = master
+	}
+
+	data, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return err
+	}
 	return os.WriteFile(path, data, 0600)
 }
 

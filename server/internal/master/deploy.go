@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/actions"
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
@@ -20,11 +21,10 @@ import (
 )
 
 type deployRequest struct {
-	Name      string `json:"name"`
-	Host      string `json:"host"`
-	User      string `json:"user"`
-	SSHPort   int    `json:"ssh_port"`
-	AgentPort int    `json:"agent_port"`
+	Name    string `json:"name"`
+	Host    string `json:"host"`
+	User    string `json:"user"`
+	SSHPort int    `json:"ssh_port"`
 }
 
 func (d *deployHandlers) handleTailnetPeers(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +60,7 @@ func (d *deployHandlers) handleTailnetPeers(w http.ResponseWriter, r *http.Reque
 
 func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Request) {
 	if !d.installer.Available() {
-		httpapi.BadRequest(w, "the master has no agent builds to install; run 'make build' on the master")
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.DeployNoBuilds, "the master has no agent builds to install; run 'make build' on the master")
 		return
 	}
 
@@ -74,7 +74,7 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 	// we cannot work out is an error, never 127.0.0.1 on a remote device.
 	masterURL, err := d.agentGRPCURL()
 	if err != nil {
-		httpapi.BadRequest(w, err.Error())
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.DeployNoMasterURL, err.Error())
 		return
 	}
 
@@ -83,13 +83,12 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 		Host:      strings.TrimSpace(request.Host),
 		User:      strings.TrimSpace(request.User),
 		SSHPort:   request.SSHPort,
-		AgentPort: request.AgentPort,
 		MasterURL: masterURL,
 		JoinToken: d.fleetSvc.JoinToken(),
 		DeployID:  uuid.NewString(),
 	}
 	if err := target.Validate(); err != nil {
-		httpapi.BadRequest(w, err.Error())
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.DeployInvalid, err.Error())
 		return
 	}
 
@@ -100,7 +99,6 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 		Host:      target.Host,
 		User:      target.User,
 		SSHPort:   target.SSHPort,
-		AgentPort: target.AgentPort,
 		MasterURL: target.MasterURL,
 		Status:    fleet.DeployPending,
 		CreatedAt: now,
@@ -163,7 +161,7 @@ func (d *deployHandlers) installNow(w http.ResponseWriter, r *http.Request, trus
 		return
 	}
 	if device.Deploy == nil {
-		httpapi.BadRequest(w, errNotDeployed.Error())
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.NotDeployed, errNotDeployed.Error())
 		return
 	}
 
@@ -188,7 +186,7 @@ func (d *deployHandlers) installNow(w http.ResponseWriter, r *http.Request, trus
 		Kind: kind, Target: "agent", From: from, To: to, Undoable: !trustHost,
 	}, err)
 	if err != nil {
-		httpapi.InternalError(w, "failed to install the agent", err.Error())
+		httpapi.ErrorWithCode(w, http.StatusInternalServerError, deployErrorCode(err), "failed to install the agent: "+err.Error())
 		return
 	}
 	httpapi.SuccessWithMessage(w, map[string]interface{}{"pid": result.PID, "status": to})
@@ -224,9 +222,9 @@ func (d *deployHandlers) handleStopDevice(w http.ResponseWriter, r *http.Request
 	}, err)
 	if err != nil {
 		if errors.Is(err, errStopUnreachable) {
-			httpapi.BadRequest(w, err.Error())
+			httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.NotDeployed, err.Error())
 		} else {
-			httpapi.InternalError(w, "failed to stop agent", err.Error())
+			httpapi.ErrorWithCode(w, http.StatusInternalServerError, deployErrorCode(err), "failed to stop agent: "+err.Error())
 		}
 		return
 	}
@@ -299,25 +297,7 @@ func (d *deployHandlers) deviceTarget(deviceID string) (provisioning.Target, err
 		Host:      deployment.Host,
 		User:      deployment.User,
 		SSHPort:   deployment.SSHPort,
-		AgentPort: deployment.AgentPort,
 		MasterURL: deployment.MasterURL,
-		JoinToken: d.fleetSvc.JoinToken(),
-		DeployID:  deployment.ID,
-	}, nil
-}
-
-func (d *deployHandlers) deploymentTarget(deployment *fleet.Deployment) (provisioning.Target, error) {
-	masterURL, err := d.agentGRPCURL()
-	if err != nil {
-		return provisioning.Target{}, err
-	}
-	return provisioning.Target{
-		Name:      deployment.Name,
-		Host:      deployment.Host,
-		User:      deployment.User,
-		SSHPort:   deployment.SSHPort,
-		AgentPort: deployment.AgentPort,
-		MasterURL: masterURL,
 		JoinToken: d.fleetSvc.JoinToken(),
 		DeployID:  deployment.ID,
 	}, nil
@@ -345,4 +325,13 @@ func (t *Tower) diagnoseSSH(ctx context.Context, deployment *fleet.Deployment, r
 
 func (t *Tower) diagnoseDevice(ctx context.Context, device *fleet.Device) diagnosis {
 	return t.deployAPI.diagnoseDevice(ctx, device)
+}
+
+// deployErrorCode names a failed install or stop: the code the SSH layer or
+// lifecycle attached, else a plain deploy failure.
+func deployErrorCode(err error) string {
+	if code := errcode.Of(err); code != "" {
+		return code
+	}
+	return errcode.DeployFailed
 }

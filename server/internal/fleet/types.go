@@ -13,31 +13,21 @@ const (
 	StatusOffline = "offline"
 )
 
-// Disconnect policy values controlling what an agent does if it loses the
-// stream to the master for longer than DisconnectGraceSec.
-const (
-	DisconnectKeepRunning    = "keep_running"
-	DisconnectStopAfterGrace = "stop_after_grace"
-	DefaultDisconnectGrace   = 60
-)
-
 // Device is a machine enrolled with the control tower.
 type Device struct {
-	ID                 string        `json:"id"`
-	Name               string        `json:"name"`
-	URL                string        `json:"url"`
-	Hostname           string        `json:"hostname"`
-	Platform           string        `json:"platform"`
-	Version            string        `json:"version"`
-	Status             string        `json:"status"`
-	Stats              *system.Stats `json:"stats,omitempty"`
-	CreatedAt          time.Time     `json:"created_at"`
-	LastSeen           time.Time     `json:"last_seen"`
-	OnDisconnect       string        `json:"on_disconnect"`
-	DisconnectGraceSec int           `json:"disconnect_grace_sec"`
-	OfflineSince       *time.Time    `json:"offline_since,omitempty"`
-	OfflineReason      string        `json:"offline_reason,omitempty"`
-	Token              string        `json:"-"`
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	URL           string        `json:"url"`
+	Hostname      string        `json:"hostname"`
+	Platform      string        `json:"platform"`
+	Version       string        `json:"version"`
+	Status        string        `json:"status"`
+	Stats         *system.Stats `json:"stats,omitempty"`
+	CreatedAt     time.Time     `json:"created_at"`
+	LastSeen      time.Time     `json:"last_seen"`
+	OfflineSince  *time.Time    `json:"offline_since,omitempty"`
+	OfflineReason string        `json:"offline_reason,omitempty"`
+	Token         string        `json:"-"`
 	// MachineID is the agent-reported hash of the machine identity.
 	MachineID string `json:"-"`
 
@@ -64,12 +54,10 @@ type RegisterRequest struct {
 
 // RegisterResponse is returned to a newly enrolled agent.
 type RegisterResponse struct {
-	DeviceID           string `json:"device_id"`
-	DeviceToken        string `json:"device_token"`
-	HeartbeatInterval  int    `json:"heartbeat_interval"`
-	MasterVersion      string `json:"master_version,omitempty"`
-	OnDisconnect       string `json:"on_disconnect,omitempty"`
-	DisconnectGraceSec int    `json:"disconnect_grace_sec,omitempty"`
+	DeviceID          string `json:"device_id"`
+	DeviceToken       string `json:"device_token"`
+	HeartbeatInterval int    `json:"heartbeat_interval"`
+	MasterVersion     string `json:"master_version,omitempty"`
 }
 
 // Notification is a lightweight toast/alert pushed over the global WebSocket.
@@ -95,4 +83,7 @@ type Event struct {
 	ScriptID     string        `json:"script_id,omitempty"`
 	Delta        any           `json:"delta,omitempty"`
 	Notification *Notification `json:"notification,omitempty"`
+	// Operation is a file operation (copy or move between devices) for
+	// file_op.updated events.
+	Operation any `json:"operation,omitempty"`
 }

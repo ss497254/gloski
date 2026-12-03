@@ -57,6 +57,34 @@ stop_pid_file() {
   rm -f "$1"
 }
 
+# stop_legacy_services stops services left running by a protocol 1 agent, which
+# started them detached so they survived it. Agents no longer do that, so
+# without this sweep the reconciler would start a second copy beside them.
+stop_legacy_services() {
+  svc_root=$1
+  [ -d "$svc_root" ] || return 0
+  for meta in "$svc_root"/*/meta.json; do
+    [ -f "$meta" ] || continue
+    pid=$(tr '{},' '\n' < "$meta" 2>/dev/null | sed -n 's/^"pid":[[:space:]]*\([0-9][0-9]*\)$/\1/p' | head -n 1)
+    start=$(tr '{},' '\n' < "$meta" 2>/dev/null | sed -n 's/^"start_time":[[:space:]]*\([0-9][0-9]*\)$/\1/p' | head -n 1)
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    # A reused pid belongs to someone else: only kill the recorded process.
+    if [ -n "$start" ] && [ -r "/proc/$pid/stat" ] && command -v awk >/dev/null 2>&1; then
+      actual=$(awk -F') ' '{split($NF, f, " "); print f[20]}' "/proc/$pid/stat" 2>/dev/null || true)
+      [ "$actual" = "$start" ] || continue
+    fi
+    kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do
+      sleep 0.1 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+    kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  done
+  rm -rf "$svc_root"
+}
+
 start_agent() {
   STARTED=no
   PID=$(running_pid "$DIR/agent.pid" "$BIN")
@@ -210,6 +238,8 @@ fi
 PHASE=replace
 if [ "$CHANGED" = 1 ]; then
   stop_pid_file "$DIR/agent.pid" "$BIN"
+  stop_legacy_services "$DIR/data/services"
+  stop_legacy_services /tmp/gloski-services
   if [ -f "$BIN.upload" ]; then
     STAGE=$(mktemp "$DIR/.gloski-agent.XXXXXX") || fail 43 "cannot stage the agent binary in $DIR"
     cp "$BIN.upload" "$STAGE" || fail 43 "cannot stage the agent binary in $DIR"

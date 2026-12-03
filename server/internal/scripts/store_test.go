@@ -36,7 +36,6 @@ func TestStoreCRUDAndTargets(t *testing.T) {
 		StopCommand:   "kill -TERM $(cat /tmp/app.pid) || true",
 		Enabled:       true,
 		RestartPolicy: RestartAlways,
-		OnDisconnect:  DisconnectStopAfterGrace,
 		DeviceIDs:     []string{"dev-1", "dev-2"},
 	})
 	if err != nil {

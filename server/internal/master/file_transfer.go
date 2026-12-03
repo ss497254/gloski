@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/proto/agentv1"
@@ -154,4 +156,20 @@ func (d *deviceHandlers) startUpload(ctx context.Context, deviceID, path string)
 		Direction: agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_UPLOAD,
 		Path:      path,
 	})
+}
+
+// transferErrorCode names a failed download or upload. The agent reports the
+// failure as text, so the common causes are recognised by their words.
+func transferErrorCode(err error) string {
+	if code := agentErrorCode(err); code != "" && code != errcode.AgentError {
+		return code
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "deadline") {
+		return errcode.TransferTimeout
+	}
+	if code := errcode.FromMessage(err.Error()); code != "" {
+		return code
+	}
+	return errcode.TransferFailed
 }

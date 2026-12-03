@@ -29,5 +29,7 @@ type fleetHandlers struct {
 	towerInfo     func() map[string]interface{}
 	updateConfig  func(towerSettingsPatch) error
 	runMaint      func() (time.Time, error)
-	ctx           context.Context
+	// forgetDevice drops what the master holds in memory for a removed device.
+	forgetDevice func(deviceID string)
+	ctx          context.Context
 }

@@ -2,245 +2,176 @@ package checks
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
-	"errors"
+	"sort"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/ss497254/gloski/internal/database"
 )
 
 // HistoryLimit is how many results are kept per (check, device) pair.
 const HistoryLimit = 20
 
-// Store persists check results in the master database.
+// probeCheckPrefix marks the check IDs that belong to configured probes.
+const probeCheckPrefix = "connect_"
+
+type pairKey struct {
+	checkID  string
+	deviceID string
+}
+
+// Store keeps check results in memory. Nothing is written to disk: results
+// start empty after a master restart and fill again as checks run.
 type Store struct {
-	db *sql.DB
+	mu sync.Mutex
+	// runs holds each pair's results in the order they were saved.
+	runs map[pairKey][]Result
 }
 
-// NewStore creates a check result store backed by the master database.
-func NewStore(db *database.Database) *Store {
-	return &Store{db: db.DB()}
+// NewStore creates an empty in-memory check result store.
+func NewStore() *Store {
+	return &Store{runs: make(map[pairKey][]Result)}
 }
 
-// Save records one run of a check. It keeps the whole history; call Prune from
-// the maintenance pass to bound it.
-func (s *Store) Save(ctx context.Context, result Result) error {
-	details := result.Details
-	if details == nil {
-		details = []Detail{}
+// Save records one run of a check, keeping the newest HistoryLimit runs of
+// its (check, device) pair.
+func (s *Store) Save(_ context.Context, result Result) error {
+	if result.Details == nil {
+		result.Details = []Detail{}
 	}
-	encoded, err := json.Marshal(details)
-	if err != nil {
-		return err
+	result.RanAt = result.RanAt.UTC()
+	key := pairKey{result.CheckID, result.DeviceID}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs[key] = keepNewest(append(s.runs[key], result), HistoryLimit)
+	return nil
+}
+
+// keepNewest returns the newest keep runs of one pair. Newest means the
+// latest RanAt; among equal times, the one saved last.
+func keepNewest(runs []Result, keep int) []Result {
+	sort.SliceStable(runs, func(i, j int) bool { return runs[i].RanAt.Before(runs[j].RanAt) })
+	if len(runs) <= keep {
+		return runs
 	}
-	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO check_results
-			(check_id, device_id, status, summary, details_json, ran_at, duration_ms, interval_ns)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		result.CheckID, result.DeviceID, string(result.Status), result.Summary,
-		string(encoded), result.RanAt.UTC(), result.DurationMS, result.Interval.Nanoseconds(),
-	)
-	return err
+	return append([]Result(nil), runs[len(runs)-keep:]...)
+}
+
+// fresh returns a copy of result with staleness computed for now.
+func fresh(result Result) Result {
+	result.Details = append([]Detail(nil), result.Details...)
+	result.RefreshStale(time.Now())
+	return result
 }
 
 // Latest returns the most recent result for one check on one device.
-func (s *Store) Latest(ctx context.Context, checkID, deviceID string) (Result, bool, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT check_id, device_id, status, summary, details_json, ran_at, duration_ms, interval_ns
-		FROM check_results
-		WHERE check_id = ? AND device_id = ?
-		ORDER BY ran_at DESC, id DESC LIMIT 1`, checkID, deviceID)
-	result, err := scanResult(row)
-	if errors.Is(err, sql.ErrNoRows) {
+func (s *Store) Latest(_ context.Context, checkID, deviceID string) (Result, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	runs := s.runs[pairKey{checkID, deviceID}]
+	if len(runs) == 0 {
 		return Result{}, false, nil
 	}
-	if err != nil {
-		return Result{}, false, err
-	}
-	result.RefreshStale(time.Now())
-	return result, true, nil
+	return fresh(runs[len(runs)-1]), true, nil
 }
 
-// LatestForDevice returns one result per check, newest first by check ID.
-func (s *Store) LatestForDevice(ctx context.Context, deviceID string) ([]Result, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.check_id, r.device_id, r.status, r.summary, r.details_json, r.ran_at, r.duration_ms, r.interval_ns
-		FROM check_results r
-		WHERE r.device_id = ? AND r.id = (
-			SELECT id FROM check_results
-			WHERE check_id = r.check_id AND device_id = r.device_id
-			ORDER BY ran_at DESC, id DESC LIMIT 1
-		)
-		ORDER BY r.check_id`, deviceID)
-	if err != nil {
-		return nil, err
+// latestWhere returns the newest result of every pair that match accepts.
+func (s *Store) latestWhere(match func(pairKey) bool) []Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	results := []Result{}
+	for key, runs := range s.runs {
+		if len(runs) > 0 && match(key) {
+			results = append(results, fresh(runs[len(runs)-1]))
+		}
 	}
-	defer rows.Close()
-	return scanResults(rows)
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].DeviceID != results[j].DeviceID {
+			return results[i].DeviceID < results[j].DeviceID
+		}
+		return results[i].CheckID < results[j].CheckID
+	})
+	return results
+}
+
+// LatestForDevice returns one result per check, sorted by check ID.
+func (s *Store) LatestForDevice(_ context.Context, deviceID string) ([]Result, error) {
+	return s.latestWhere(func(key pairKey) bool { return key.deviceID == deviceID }), nil
 }
 
 // LatestForAllDevices returns one result per (check, device) pair across the
 // fleet, sorted by device then check. Staleness is recomputed on read like
 // every other result query.
-func (s *Store) LatestForAllDevices(ctx context.Context) ([]Result, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.check_id, r.device_id, r.status, r.summary, r.details_json, r.ran_at, r.duration_ms, r.interval_ns
-		FROM check_results r
-		WHERE r.id = (
-			SELECT id FROM check_results
-			WHERE check_id = r.check_id AND device_id = r.device_id
-			ORDER BY ran_at DESC, id DESC LIMIT 1
-		)
-		ORDER BY r.device_id, r.check_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanResults(rows)
+func (s *Store) LatestForAllDevices(_ context.Context) ([]Result, error) {
+	return s.latestWhere(func(pairKey) bool { return true }), nil
 }
 
-// History returns the last limit results for one check on one device.
-func (s *Store) History(ctx context.Context, checkID, deviceID string, limit int) ([]Result, error) {
+// History returns the last limit results for one check on one device, newest
+// first.
+func (s *Store) History(_ context.Context, checkID, deviceID string, limit int) ([]Result, error) {
 	if limit <= 0 {
 		limit = HistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT check_id, device_id, status, summary, details_json, ran_at, duration_ms, interval_ns
-		FROM check_results
-		WHERE check_id = ? AND device_id = ?
-		ORDER BY ran_at DESC, id DESC LIMIT ?`, checkID, deviceID, limit)
-	if err != nil {
-		return nil, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	runs := s.runs[pairKey{checkID, deviceID}]
+	results := []Result{}
+	for i := len(runs) - 1; i >= 0 && len(results) < limit; i-- {
+		results = append(results, fresh(runs[i]))
 	}
-	defer rows.Close()
-	return scanResults(rows)
+	return results, nil
 }
 
-// Prune keeps only the newest keep results per (check, device) pair. It is
-// meant to be called by the daily maintenance pass, not after every save.
-func (s *Store) Prune(ctx context.Context, keep int) (int64, error) {
+// Prune keeps only the newest keep results per (check, device) pair and
+// returns how many were dropped.
+func (s *Store) Prune(_ context.Context, keep int) (int64, error) {
 	if keep < 1 {
 		keep = HistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, check_id, device_id FROM check_results
-		ORDER BY check_id, device_id, ran_at DESC, id DESC`)
-	if err != nil {
-		return 0, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var dropped int64
+	for key, runs := range s.runs {
+		kept := keepNewest(runs, keep)
+		dropped += int64(len(runs) - len(kept))
+		s.runs[key] = kept
 	}
-	var stale []int64
-	seen := make(map[[2]string]int)
-	for rows.Next() {
-		var id int64
-		var checkID, deviceID string
-		if err := rows.Scan(&id, &checkID, &deviceID); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		key := [2]string{checkID, deviceID}
-		seen[key]++
-		if seen[key] > keep {
-			stale = append(stale, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	rows.Close()
+	return dropped, nil
+}
 
-	for _, id := range stale {
-		if _, err := s.db.ExecContext(ctx, "DELETE FROM check_results WHERE id = ?", id); err != nil {
-			return 0, err
+// dropWhere removes every pair that match accepts and returns how many
+// results went with them.
+func (s *Store) dropWhere(match func(pairKey) bool) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var dropped int64
+	for key, runs := range s.runs {
+		if match(key) {
+			dropped += int64(len(runs))
+			delete(s.runs, key)
 		}
 	}
-	// A deleted device leaves no owner for its results. Remove them in the
-	// same maintenance pass instead of showing stale verdicts in the matrix.
-	deleted, err := s.db.ExecContext(ctx, `
-		DELETE FROM check_results
-		WHERE device_id NOT IN (SELECT id FROM devices)
-		  AND EXISTS (SELECT 1 FROM devices)`)
-	if err != nil {
-		return 0, err
-	}
-	orphaned, _ := deleted.RowsAffected()
-	return int64(len(stale)) + orphaned, nil
+	return dropped
 }
 
 // DeleteDevice removes every check result belonging to a device. Call it when
-// a device is deleted so the matrix does not keep its verdicts until the next
-// maintenance pass.
-func (s *Store) DeleteDevice(ctx context.Context, deviceID string) (int64, error) {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM check_results WHERE device_id = ?`, deviceID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+// a device is deleted so the matrix does not keep its verdicts.
+func (s *Store) DeleteDevice(_ context.Context, deviceID string) (int64, error) {
+	return s.dropWhere(func(key pairKey) bool { return key.deviceID == deviceID }), nil
 }
 
 // PruneUnknownChecks removes results for probe check IDs that are no longer
 // configured, for example after a probe target changes and its stable ID moves.
 // An empty active set is only a full prune when pruneAll is set: shell checks
-// may also use this table and must survive.
-func (s *Store) PruneUnknownChecks(ctx context.Context, activeCheckIDs []string, pruneAll bool) (int64, error) {
-	if len(activeCheckIDs) == 0 {
-		if !pruneAll {
-			return 0, nil
-		}
-		result, err := s.db.ExecContext(ctx, `DELETE FROM check_results WHERE substr(check_id, 1, 8) = 'connect_'`)
-		if err != nil {
-			return 0, err
-		}
-		return result.RowsAffected()
+// also live here and must survive.
+func (s *Store) PruneUnknownChecks(_ context.Context, activeCheckIDs []string, pruneAll bool) (int64, error) {
+	if len(activeCheckIDs) == 0 && !pruneAll {
+		return 0, nil
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(activeCheckIDs)), ",")
-	args := make([]interface{}, len(activeCheckIDs))
-	for i, id := range activeCheckIDs {
-		args[i] = id
+	active := make(map[string]bool, len(activeCheckIDs))
+	for _, id := range activeCheckIDs {
+		active[id] = true
 	}
-	args = append([]interface{}{"connect_"}, args...)
-	result, err := s.db.ExecContext(ctx,
-		`DELETE FROM check_results WHERE substr(check_id, 1, 8) = ? AND check_id NOT IN (`+placeholders+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-type scanner interface {
-	Scan(dest ...interface{}) error
-}
-
-func scanResult(row scanner) (Result, error) {
-	var result Result
-	var status, detailsJSON string
-	var durationMS, intervalNS int64
-	err := row.Scan(
-		&result.CheckID, &result.DeviceID, &status, &result.Summary,
-		&detailsJSON, &result.RanAt, &durationMS, &intervalNS,
-	)
-	if err != nil {
-		return Result{}, err
-	}
-	result.Status = Status(status)
-	result.DurationMS = durationMS
-	result.Interval = time.Duration(intervalNS)
-	// A malformed details blob must not hide the summary and verdict.
-	_ = json.Unmarshal([]byte(detailsJSON), &result.Details)
-	return result, nil
-}
-
-func scanResults(rows *sql.Rows) ([]Result, error) {
-	results := []Result{}
-	for rows.Next() {
-		result, err := scanResult(rows)
-		if err != nil {
-			return nil, err
-		}
-		result.RefreshStale(time.Now())
-		results = append(results, result)
-	}
-	return results, rows.Err()
+	return s.dropWhere(func(key pairKey) bool {
+		return strings.HasPrefix(key.checkID, probeCheckPrefix) && !active[key.checkID]
+	}), nil
 }

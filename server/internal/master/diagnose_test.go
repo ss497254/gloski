@@ -71,7 +71,6 @@ func TestDiagnoseStoppedDeviceDoesNotUseSSH(t *testing.T) {
 		Name:      "stopped box",
 		Host:      "127.0.0.1",
 		SSHPort:   1, // would fail if the diagnosis tried to reach it
-		AgentPort: 18081,
 		MasterURL: "http://127.0.0.1:9090",
 		Status:    fleet.DeployStopped,
 	}
@@ -107,7 +106,6 @@ func TestDiagnoseSSHUsesDefaultPort(t *testing.T) {
 		ID:        "deploy-defaults",
 		Name:      "defaults",
 		Host:      "127.0.0.1",
-		AgentPort: 18081,
 		MasterURL: "http://127.0.0.1:9090",
 		Status:    fleet.DeployRunning,
 	}

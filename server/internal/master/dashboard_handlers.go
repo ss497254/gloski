@@ -10,6 +10,8 @@ import (
 	"github.com/ss497254/gloski/internal/database"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/master/agentstream"
+	"github.com/ss497254/gloski/internal/provisioning"
+	"github.com/ss497254/gloski/internal/tailnet"
 )
 
 // dashboardHandlers owns fleet health aggregation, dashboard issue generation,
@@ -28,7 +30,12 @@ type dashboardHandlers struct {
 	logReady     func() bool
 	agentAddrs   func() []string
 	agentURL     func() (string, error)
-	ctx          context.Context
+	// agentOverride is the explicit agent URL from Settings, or "".
+	agentOverride func() string
+	agentPort     int
+	installer     *provisioning.Installer
+	tailnetClient *tailnet.Client
+	ctx           context.Context
 
 	samplesMu      sync.Mutex
 	runtimeSamples []runtimeSample

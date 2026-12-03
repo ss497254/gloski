@@ -15,11 +15,9 @@ import (
 // commands and exclusive checks. Accepting script_id or run_kind here would let
 // a caller skip all of them.
 type runJobRequest struct {
-	Command      string `json:"command"`
-	CWD          string `json:"cwd"`
-	Detach       bool   `json:"detach"`
-	StopCommand  string `json:"stop_command"`
-	OnDisconnect string `json:"on_disconnect"`
+	Command     string `json:"command"`
+	CWD         string `json:"cwd"`
+	StopCommand string `json:"stop_command"`
 }
 
 func (d *deviceHandlers) handleListJobs(w http.ResponseWriter, r *http.Request) {
@@ -46,11 +44,9 @@ func (d *deviceHandlers) handleRunJob(w http.ResponseWriter, r *http.Request) {
 		job *jobs.Job
 		err error
 	)
-	if request.Detach || request.StopCommand != "" || request.OnDisconnect != "" {
+	if request.StopCommand != "" {
 		job, err = d.agentService.RunJobWithOptions(r.Context(), deviceID, request.Command, request.CWD, agentstream.JobRunOptions{
-			Detach:       request.Detach,
-			StopCommand:  request.StopCommand,
-			OnDisconnect: request.OnDisconnect,
+			StopCommand: request.StopCommand,
 		})
 	} else {
 		job, err = d.agentService.RunJob(r.Context(), deviceID, request.Command, request.CWD)

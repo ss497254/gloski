@@ -20,8 +20,6 @@ import (
 	"github.com/ss497254/gloski/internal/agentdist"
 )
 
-const defaultAgentPort = 18081
-
 // defaultRemoteDir is a variable so tests can point the default at a temporary
 // directory; production code never changes it.
 var defaultRemoteDir = agentdist.DefaultDir
@@ -34,12 +32,10 @@ var (
 
 // Target describes one remote agent deployment.
 type Target struct {
-	Name    string
-	Host    string
-	User    string
-	SSHPort int
-	// AgentPort is retained in deployment records only; agents do not listen on HTTP.
-	AgentPort  int
+	Name       string
+	Host       string
+	User       string
+	SSHPort    int
 	MasterURL  string
 	JoinToken  string
 	DeployID   string
@@ -48,6 +44,22 @@ type Target struct {
 
 // Validate normalizes and checks a deployment target.
 func (t *Target) Validate() error {
+	if err := t.ValidateSSH(); err != nil {
+		return err
+	}
+	if t.MasterURL == "" {
+		return errors.New("master URL is required")
+	}
+	parsed, err := url.Parse(t.MasterURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("invalid master URL %q", t.MasterURL)
+	}
+	return nil
+}
+
+// ValidateSSH checks and fills in only what an SSH connection needs (host,
+// user, port and install directory), for read-only checks that do not install.
+func (t *Target) ValidateSSH() error {
 	t.Host = strings.TrimSpace(t.Host)
 	t.User = strings.TrimSpace(t.User)
 	t.Name = strings.TrimSpace(t.Name)
@@ -63,24 +75,11 @@ func (t *Target) Validate() error {
 	if t.SSHPort == 0 {
 		t.SSHPort = 22
 	}
-	if t.AgentPort == 0 {
-		t.AgentPort = defaultAgentPort
-	}
 	if t.SSHPort < 1 || t.SSHPort > 65535 {
 		return fmt.Errorf("invalid ssh port %d", t.SSHPort)
 	}
-	if t.AgentPort < 1 || t.AgentPort > 65535 {
-		return fmt.Errorf("invalid agent port %d", t.AgentPort)
-	}
 	if t.Name == "" {
 		t.Name = t.Host
-	}
-	if t.MasterURL == "" {
-		return errors.New("master URL is required")
-	}
-	parsed, err := url.Parse(t.MasterURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("invalid master URL %q", t.MasterURL)
 	}
 	if t.RemoteBase == "" {
 		t.RemoteBase = defaultRemoteDir
@@ -95,17 +94,40 @@ func (t *Target) Validate() error {
 // and uninstall scripts the master serves over HTTP.
 type Installer struct {
 	Dist          *agentdist.Dist
-	KeyFile       string
 	KeyPassphrase string
 	KnownHosts    string
 
 	mu sync.Mutex // guards writes to the known-hosts file
+
+	keyMu   sync.RWMutex
+	keyFile string // optional private key; the Settings page can change it
 }
 
 // NewInstaller creates an agent installer. knownHosts should be a writable file that
 // the master owns; unknown hosts are trusted on first use.
 func NewInstaller(dist *agentdist.Dist, keyFile, knownHosts string) *Installer {
-	return &Installer{Dist: dist, KeyFile: keyFile, KnownHosts: knownHosts}
+	return &Installer{Dist: dist, keyFile: keyFile, KnownHosts: knownHosts}
+}
+
+// KeyFile returns the configured private key path, or "" for the defaults
+// (ssh-agent, ~/.ssh keys, then key-less Tailscale SSH).
+func (i *Installer) KeyFile() string {
+	i.keyMu.RLock()
+	defer i.keyMu.RUnlock()
+	return i.keyFile
+}
+
+// SetKeyFile changes the private key used for the next SSH connection.
+func (i *Installer) SetKeyFile(path string) {
+	i.keyMu.Lock()
+	i.keyFile = path
+	i.keyMu.Unlock()
+}
+
+// CheckKeyFile reports whether path holds a private key the master can use.
+func (i *Installer) CheckKeyFile(path string) error {
+	_, err := loadSigner(path, i.KeyPassphrase)
+	return err
 }
 
 // Available reports whether there is an agent build to install.

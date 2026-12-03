@@ -55,8 +55,8 @@ func fleetStateDigest(devices []fleet.Device) string {
 			depStatus = d.Deploy.Status
 			depErr = d.Deploy.Error
 		}
-		fmt.Fprintf(&b, "%s|%s|%s|%s|%s|%s|%d;",
-			d.ID, d.Status, d.OfflineReason, depStatus, depErr, d.OnDisconnect, d.DisconnectGraceSec)
+		fmt.Fprintf(&b, "%s|%s|%s|%s|%s;",
+			d.ID, d.Status, d.OfflineReason, depStatus, depErr)
 	}
 	return b.String()
 }

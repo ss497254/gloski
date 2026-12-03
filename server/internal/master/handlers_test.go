@@ -98,17 +98,17 @@ func TestWaitDisconnectAndForgetUnusedKnownHost(t *testing.T) {
 	now := time.Now().UTC()
 	dep1 := &fleet.Deployment{
 		ID: "dep-shared-1", Name: "del-online", Host: "10.0.0.5", User: "root",
-		SSHPort: 22, AgentPort: 18081, MasterURL: "http://127.0.0.1:9090",
+		SSHPort: 22, MasterURL: "http://127.0.0.1:9090",
 		DeviceID: deviceID, Status: fleet.DeployRunning, CreatedAt: now, UpdatedAt: now,
 	}
 	dep2 := &fleet.Deployment{
 		ID: "dep-shared-2", Name: "other-box", Host: "10.0.0.5", User: "root",
-		SSHPort: 22, AgentPort: 18081, MasterURL: "http://127.0.0.1:9090",
+		SSHPort: 22, MasterURL: "http://127.0.0.1:9090",
 		Status: fleet.DeployRunning, CreatedAt: now, UpdatedAt: now,
 	}
 	dep3 := &fleet.Deployment{
 		ID: "dep-solo", Name: "solo-box", Host: "10.0.0.6", User: "root",
-		SSHPort: 2222, AgentPort: 18081, MasterURL: "http://127.0.0.1:9090",
+		SSHPort: 2222, MasterURL: "http://127.0.0.1:9090",
 		Status: fleet.DeployRunning, CreatedAt: now, UpdatedAt: now,
 	}
 	for _, dep := range []*fleet.Deployment{dep1, dep2, dep3} {
@@ -193,7 +193,7 @@ func TestDeleteOfflineDeviceTriggersSSHUninstallAndForgetsHost(t *testing.T) {
 	now := time.Now().UTC()
 	dep := &fleet.Deployment{
 		ID: "dep-offline-ssh", Name: dev.Name, Host: host, User: "tester",
-		SSHPort: sshPort, AgentPort: 18081, MasterURL: "http://127.0.0.1:9090",
+		SSHPort: sshPort, MasterURL: "http://127.0.0.1:9090",
 		DeviceID: dev.ID, Status: fleet.DeployFailed, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := tower.fleetSvc.CreateDeployment(dep); err != nil {

@@ -33,7 +33,7 @@ func TestFailedStartIsRecorded(t *testing.T) {
 	tower := newActionTestTower(t)
 	deployment := &fleet.Deployment{
 		ID: "dep", Name: "box", Host: "127.0.0.1", SSHPort: 1,
-		AgentPort: 18081, MasterURL: "http://127.0.0.1:9090", Status: fleet.DeployStopped,
+		MasterURL: "http://127.0.0.1:9090", Status: fleet.DeployStopped,
 	}
 	if err := tower.fleetSvc.CreateDeployment(deployment); err != nil {
 		t.Fatal(err)

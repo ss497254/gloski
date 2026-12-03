@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
@@ -61,8 +62,6 @@ type saveScriptRequest struct {
 	Schedule         string                `json:"schedule"`
 	Enabled          *bool                 `json:"enabled"`
 	RestartPolicy    string                `json:"restart_policy"`
-	KillOnAgentExit  bool                  `json:"kill_on_agent_exit"`
-	OnDisconnect     string                `json:"on_disconnect"`
 	TimeoutSec       int                   `json:"timeout_sec"`
 	ConfirmBeforeRun bool                  `json:"confirm_before_run"`
 	Exclusive        bool                  `json:"exclusive"`
@@ -127,8 +126,6 @@ func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Reque
 		Schedule:         req.Schedule,
 		Enabled:          enabled,
 		RestartPolicy:    req.RestartPolicy,
-		KillOnAgentExit:  req.KillOnAgentExit,
-		OnDisconnect:     req.OnDisconnect,
 		TimeoutSec:       req.TimeoutSec,
 		ConfirmBeforeRun: req.ConfirmBeforeRun,
 		Exclusive:        req.Exclusive,
@@ -167,8 +164,6 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 		Schedule:         req.Schedule,
 		Enabled:          enabled,
 		RestartPolicy:    req.RestartPolicy,
-		KillOnAgentExit:  req.KillOnAgentExit,
-		OnDisconnect:     req.OnDisconnect,
 		TimeoutSec:       req.TimeoutSec,
 		ConfirmBeforeRun: req.ConfirmBeforeRun,
 		Exclusive:        req.Exclusive,
@@ -333,13 +328,11 @@ func (h *scriptHandlers) runTarget(ctx context.Context, now time.Time, sc script
 	}
 
 	job, err := h.agentService.RunJobWithOptions(ctx, deviceID, cmd, cwd, agentstream.JobRunOptions{
-		ScriptID:     sc.ID,
-		RunKind:      "task",
-		Detach:       !sc.KillOnAgentExit,
-		StopCommand:  sc.StopCommand,
-		OnDisconnect: sc.OnDisconnect,
-		TimeoutSec:   sc.TimeoutSec,
-		Env:          env,
+		ScriptID:    sc.ID,
+		RunKind:     "task",
+		StopCommand: sc.StopCommand,
+		TimeoutSec:  sc.TimeoutSec,
+		Env:         env,
 	})
 	if err != nil {
 		errMsg := err.Error()
@@ -408,7 +401,7 @@ func (h *scriptHandlers) handleStartTarget(w http.ResponseWriter, r *http.Reques
 		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
 			msg = offlineErrorMessage(dev)
 		}
-		httpapi.Error(w, http.StatusBadGateway, msg)
+		httpapi.ErrorWithCode(w, http.StatusBadGateway, errcode.AgentOffline, msg)
 		return
 	}
 	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
@@ -479,7 +472,7 @@ func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Requ
 		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
 			msg = offlineErrorMessage(dev)
 		}
-		httpapi.Error(w, http.StatusBadGateway, msg)
+		httpapi.ErrorWithCode(w, http.StatusBadGateway, errcode.AgentOffline, msg)
 		return
 	}
 

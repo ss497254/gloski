@@ -174,6 +174,15 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 			return
 		}
 
+		// The job died with its agent (the agent lost the master, was replaced
+		// or crashed), not by the service's own exit. Start it again at once,
+		// whatever the restart policy, without counting a failure.
+		if job.Status == jobs.JobAbandoned && target.Status == scripts.TargetRunning {
+			logger.Info("reconciler: restarting service %s on %s after its agent exited (%s)", sc.ID, target.DeviceID, job.Error)
+			r.launchService(now, sc, target)
+			return
+		}
+
 		// Old job finished while waiting for a restart -> launch replacement now.
 		if target.Status == scripts.TargetRestarting {
 			r.launchService(now, sc, target)
@@ -283,25 +292,11 @@ func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Scri
 }
 
 func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, target scripts.Target) {
-	// Only bake a non-zero grace override when the script explicitly sets
-	// stop_after_grace; "inherit" leaves grace 0 so live device policy updates
-	// apply immediately without restarting the service.
-	grace := 0
-	if sc.OnDisconnect == scripts.DisconnectStopAfterGrace {
-		grace = fleet.DefaultDisconnectGrace
-		if dev, err := r.fleetSvc.Get(target.DeviceID); err == nil && dev.DisconnectGraceSec > 0 {
-			grace = dev.DisconnectGraceSec
-		}
-	}
-
 	cmd, cwd := scripts.EffectiveCommand(sc, &target)
 	job, err := r.agentService.RunJobWithOptions(context.Background(), target.DeviceID, cmd, cwd, agentstream.JobRunOptions{
-		ScriptID:           sc.ID,
-		RunKind:            "service",
-		Detach:             !sc.KillOnAgentExit,
-		StopCommand:        sc.StopCommand,
-		OnDisconnect:       sc.OnDisconnect,
-		DisconnectGraceSec: grace,
+		ScriptID:    sc.ID,
+		RunKind:     "service",
+		StopCommand: sc.StopCommand,
 	})
 	if err != nil {
 		failures := target.ConsecutiveFailures + 1

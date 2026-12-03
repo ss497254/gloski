@@ -25,6 +25,8 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("POST /api/tower/maintenance", t.userAuth(http.HandlerFunc(fleetH.handleRunMaintenance)))
 	mux.Handle("GET /api/dashboard", t.userAuth(http.HandlerFunc(dash.handleDashboard)))
 	mux.Handle("GET /api/system/self-test", t.userAuth(http.HandlerFunc(dash.handleSelfTest)))
+	mux.Handle("GET /api/health/access", t.userAuth(http.HandlerFunc(deploy.handleGetAccess)))
+	mux.Handle("POST /api/health/access", t.userAuth(http.HandlerFunc(deploy.handleCheckAccess)))
 	mux.Handle("GET /api/logs", t.userAuth(http.HandlerFunc(t.handleLogs)))
 	mux.Handle("GET /api/fleet/ws", t.userAuth(http.HandlerFunc(fleetH.handleFleetWS)))
 
@@ -40,7 +42,6 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("GET /api/devices/{id}/history", t.userAuth(http.HandlerFunc(device.handleDeviceHistory)))
 	mux.Handle("POST /api/devices/{id}/actions/{actionId}/undo", t.userAuth(http.HandlerFunc(deploy.handleUndoAction)))
 	mux.Handle("POST /api/devices/{id}/trust-host", t.userAuth(http.HandlerFunc(deploy.handleTrustHost)))
-	mux.Handle("PATCH /api/devices/{id}/policy", t.userAuth(http.HandlerFunc(device.handleSetDevicePolicy)))
 
 	// Master-managed scripts, services, and schedules.
 	mux.Handle("GET /api/scripts", t.userAuth(http.HandlerFunc(script.handleListScripts)))
@@ -76,6 +77,11 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("POST /api/devices/{id}/api/files/write", t.userAuth(http.HandlerFunc(device.handleWriteFile)))
 	mux.Handle("POST /api/devices/{id}/api/files/mkdir", t.userAuth(http.HandlerFunc(device.handleMkdir)))
 	mux.Handle("POST /api/devices/{id}/api/files/rename", t.userAuth(http.HandlerFunc(device.handleRename)))
+	mux.Handle("POST /api/devices/{id}/api/files/copy", t.userAuth(http.HandlerFunc(device.handleCopyFiles)))
+	// Copies and moves between devices run in the background on the master.
+	mux.Handle("GET /api/file-ops", t.userAuth(http.HandlerFunc(t.handleListFileOps)))
+	mux.Handle("GET /api/file-ops/{id}", t.userAuth(http.HandlerFunc(t.handleGetFileOp)))
+	mux.Handle("POST /api/file-ops/{id}/cancel", t.userAuth(http.HandlerFunc(t.handleCancelFileOp)))
 	mux.Handle("POST /api/devices/{id}/api/files/upload", t.userAuth(http.HandlerFunc(device.handleUploadFile)))
 	mux.Handle("GET /api/devices/{id}/api/terminal", t.userAuth(http.HandlerFunc(device.handleTerminalWS)))
 	mux.Handle("GET /api/devices/{id}/api/terminals", t.userAuth(http.HandlerFunc(device.handleListTerminals)))
@@ -89,7 +95,7 @@ func (t *Tower) routes() http.Handler {
 	// Dashboard static assets and SPA fallback.
 	mux.HandleFunc("/", t.serveSPA)
 
-	return httpapi.Logging(securityHeaders(httpapi.SameOrigin(t.cfg.AllowedOrigins)(mux)))
+	return httpapi.Logging(securityHeaders(httpapi.SameOrigin(t.allowedOrigins)(mux)))
 }
 
 func (t *Tower) userAuth(next http.Handler) http.Handler {

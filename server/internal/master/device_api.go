@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/ss497254/gloski/internal/actions"
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
@@ -109,40 +110,10 @@ func (d *deviceHandlers) handleDeviceProcesses(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(raw)
 }
 
-type devicePolicyRequest struct {
-	OnDisconnect       string `json:"on_disconnect"`
-	DisconnectGraceSec int    `json:"disconnect_grace_sec"`
-}
-
-func (d *deviceHandlers) handleSetDevicePolicy(w http.ResponseWriter, r *http.Request) {
-	request, ok := decodeJSON[devicePolicyRequest](w, r, 64<<10)
-	if !ok {
-		return
-	}
-	deviceID := r.PathValue("id")
-	if err := d.fleetSvc.SetDisconnectPolicy(deviceID, request.OnDisconnect, request.DisconnectGraceSec); err != nil {
-		if errors.Is(err, fleet.ErrInvalidPolicy) {
-			httpapi.BadRequest(w, err.Error())
-			return
-		}
-		writeAgentError(w, err)
-		return
-	}
-	device, err := d.fleetSvc.Get(deviceID)
-	if err != nil {
-		writeAgentError(w, err)
-		return
-	}
-	if d.agentService.Connected(deviceID) {
-		_ = d.agentService.PushDisconnectPolicy(r.Context(), deviceID, device.OnDisconnect, device.DisconnectGraceSec)
-	}
-	httpapi.SuccessWithMessage(w, device)
-}
-
 func (d *deviceHandlers) writeDeviceError(w http.ResponseWriter, deviceID string, err error) {
 	if errors.Is(err, agentstream.ErrNoAgent) && d.fleetSvc != nil && deviceID != "" {
 		if device, getErr := d.fleetSvc.Get(deviceID); getErr == nil {
-			httpapi.Error(w, http.StatusBadGateway, offlineErrorMessage(device))
+			httpapi.ErrorWithCode(w, http.StatusBadGateway, errcode.AgentOffline, offlineErrorMessage(device))
 			return
 		}
 	}
@@ -169,22 +140,47 @@ func offlineErrorMessage(device *fleet.Device) string {
 	return "agent is offline: " + reason
 }
 
-func writeAgentError(w http.ResponseWriter, err error) {
+// agentErrorCode names the failure of an agent-facing operation with a code
+// from internal/errcode: one carried by the error itself, else one derived
+// from the agentstream sentinels or the agent's message.
+func agentErrorCode(err error) string {
+	if code := errcode.Of(err); code != "" {
+		return code
+	}
 	var remote *agentstream.RemoteError
 	switch {
 	case errors.Is(err, agentstream.ErrNoAgent):
-		httpapi.Error(w, http.StatusBadGateway, err.Error())
-	case errors.As(err, &remote):
-		httpapi.Error(w, http.StatusBadGateway, err.Error())
+		return errcode.AgentOffline
 	case errors.Is(err, agentstream.ErrRequestTimeout), errors.Is(err, context.DeadlineExceeded):
-		httpapi.Error(w, http.StatusGatewayTimeout, err.Error())
+		return errcode.AgentTimeout
+	case errors.As(err, &remote):
+		if code := errcode.FromMessage(remote.Message); code != "" {
+			return code
+		}
+		return errcode.AgentError
+	}
+	return ""
+}
+
+func writeAgentError(w http.ResponseWriter, err error) {
+	var remote *agentstream.RemoteError
+	code := agentErrorCode(err)
+	switch {
+	case errors.Is(err, agentstream.ErrNoAgent):
+		httpapi.ErrorWithCode(w, http.StatusBadGateway, code, err.Error())
+	case errors.As(err, &remote):
+		httpapi.ErrorWithCode(w, http.StatusBadGateway, code, err.Error())
+	case errors.Is(err, agentstream.ErrRequestTimeout), errors.Is(err, context.DeadlineExceeded):
+		httpapi.ErrorWithCode(w, http.StatusGatewayTimeout, code, err.Error())
 	case errors.Is(err, fleet.ErrDeviceNotFound),
 		errors.Is(err, fleet.ErrDeploymentNotFound),
 		errors.Is(err, jobs.ErrJobNotFound),
 		errors.Is(err, actions.ErrActionNotFound):
 		httpapi.NotFound(w, err.Error())
 	case errors.Is(err, errStopUnreachable), errors.Is(err, errNotDeployed):
-		httpapi.BadRequest(w, err.Error())
+		httpapi.ErrorWithCode(w, http.StatusBadRequest, errcode.NotDeployed, err.Error())
+	case code != "":
+		httpapi.ErrorWithCode(w, http.StatusInternalServerError, code, "agent request failed: "+err.Error())
 	default:
 		httpapi.InternalError(w, "agent request failed", err.Error())
 	}

@@ -23,6 +23,7 @@ func (c *Config) loadCommonEnv() {
 	envString("GLOSKI_DATA_DIR", &c.DataDir)
 	envString("GLOSKI_SHELL", &c.Shell)
 	envString("GLOSKI_LOG_LEVEL", &c.LogLevel)
+	envString("GLOSKI_OBSERVABILITY", &c.ObservabilityLevel)
 	envInt("GLOSKI_SHUTDOWN_TIMEOUT", &c.ShutdownTimeout)
 }
 
@@ -50,6 +51,7 @@ func (c *Config) loadMasterEnv() {
 	envString("GLOSKI_MASTER_AGENT_BINARY", &c.Master.AgentBinary)
 	envString("GLOSKI_MASTER_SSH_KEY_FILE", &c.Master.SSHKeyFile)
 	envInt("GLOSKI_MASTER_DEPLOY_TIMEOUT", &c.Master.DeployTimeout)
+	envInt("GLOSKI_MASTER_AGENT_GRACE", &c.Master.AgentGrace)
 	envBool("GLOSKI_MASTER_LOCAL_AGENT", &c.Master.LocalAgent)
 	envString("GLOSKI_MASTER_LOCAL_AGENT_NAME", &c.Master.LocalAgentName)
 	envInt("GLOSKI_MASTER_AGENT_GRPC_PORT", &c.Master.AgentGRPCPort)

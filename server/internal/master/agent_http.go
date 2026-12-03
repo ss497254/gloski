@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/routine"
 )
@@ -119,7 +120,10 @@ func (t *Tower) agentHTTPHandler() http.Handler {
 	mux.HandleFunc("POST /agent/transfer/{id}", t.deviceAPI.handleAgentTransfer)
 	mux.HandleFunc("GET /agent/transfer/{id}", t.deviceAPI.handleAgentTransfer)
 
-	return mux
+	// The agent port carries file transfers. Log who called it and how long it
+	// took, never the bytes. Callers on the master's own sockets are recorded
+	// with their device IP and the trace from the gRPC command.
+	return httpapi.Logging(mux)
 }
 
 // localAgentBinary returns the agent the master runs for its own machine: the

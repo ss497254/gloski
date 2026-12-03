@@ -14,6 +14,9 @@ type Response struct {
 	Success bool        `json:"success"`
 	Data    interface{} `json:"data,omitempty"`
 	Error   string      `json:"error,omitempty"`
+	// Code is a stable error code from internal/errcode, when the failure has
+	// one, so a client can act on it without parsing the message.
+	Code string `json:"code,omitempty"`
 }
 
 // JSON writes a JSON response with the given status code
@@ -38,6 +41,32 @@ func SuccessWithMessage(w http.ResponseWriter, data interface{}) {
 // Error writes an error JSON response
 func Error(w http.ResponseWriter, status int, message string) {
 	JSON(w, status, Response{Success: false, Error: message})
+}
+
+// ErrorWithCode writes an error JSON response that carries a stable error
+// code. The code is also put on the request's "api" log line and span.
+func ErrorWithCode(w http.ResponseWriter, status int, code, message string) {
+	RecordErrorCode(w, code)
+	JSON(w, status, Response{Success: false, Error: message, Code: code})
+}
+
+// RecordErrorCode tells the logging middleware which error code a response
+// carries, for handlers that write their own error body.
+func RecordErrorCode(w http.ResponseWriter, code string) {
+	if code == "" {
+		return
+	}
+	for w != nil {
+		if recorder, ok := w.(interface{ recordErrorCode(string) }); ok {
+			recorder.recordErrorCode(code)
+			return
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = unwrapper.Unwrap()
+	}
 }
 
 // BadRequest writes a 400 error response

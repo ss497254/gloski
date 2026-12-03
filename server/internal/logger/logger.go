@@ -38,6 +38,9 @@ const (
 	KeyRequest = "request"
 	// KeyJob is a job ID.
 	KeyJob = "job"
+	// KeyCode is a stable error code from internal/errcode, such as
+	// "agent_offline". The log store indexes it so /logs can filter by it.
+	KeyCode = "code"
 )
 
 // ParseLevel converts a string log level to slog.Level. Unknown values are

@@ -2,10 +2,79 @@ package logstore
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestOpenUpgradesOldLogStoreBeforeCreatingSpanIndexes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shape before span support: no kind or span_id columns.
+	if _, err := old.Exec(`CREATE TABLE logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		ts INTEGER NOT NULL,
+		level TEXT NOT NULL,
+		source TEXT NOT NULL,
+		device_id TEXT NOT NULL DEFAULT '',
+		trace TEXT NOT NULL DEFAULT '',
+		msg TEXT NOT NULL,
+		attrs TEXT NOT NULL DEFAULT '{}'
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO logs (ts, level, source, msg) VALUES (1, 'info', 'master', 'old line')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() on an old logs.db failed: %v", err)
+	}
+	defer store.Close()
+	entries, err := store.Query(context.Background(), Filter{})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("old history lost after upgrade: %d, %v", len(entries), err)
+	}
+	if entries[0].Message != "old line" || entries[0].Kind != "log" {
+		t.Fatalf("old line after upgrade = %+v", entries[0])
+	}
+}
+
+func TestSpanRowsAreQueryable(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "logs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	store.Add(SourceMaster, "", []byte(`{"time":"`+stamp+`","level":"DEBUG","msg":"span","span_kind":"span","op":"GET /api/devices","span_id":"s1","parent_span_id":"","trace":"tr-1","ms":4}`))
+	store.Add(SourceMaster, "", []byte(`{"time":"`+stamp+`","level":"INFO","msg":"api","kind":"run_job","trace":"tr-1"}`))
+	store.Flush()
+
+	spans, err := store.Query(context.Background(), Filter{Kind: "span", Trace: "tr-1"})
+	if err != nil || len(spans) != 1 {
+		t.Fatalf("spans = %d, %v; want 1", len(spans), err)
+	}
+	if spans[0].SpanID != "s1" || spans[0].Kind != "span" {
+		t.Fatalf("span row = %+v", spans[0])
+	}
+	lines, err := store.Query(context.Background(), Filter{Kind: "log"})
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("log lines = %d, %v; want 1", len(lines), err)
+	}
+	if string(lines[0].Attrs) == "" || !strings.Contains(string(lines[0].Attrs), `"kind":"run_job"`) {
+		t.Fatalf("command kind was lost from attrs: %s", lines[0].Attrs)
+	}
+}
 
 func TestAddQueryAndPrune(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "logs.db"))
@@ -70,5 +139,29 @@ func TestAddQueryAndPrune(t *testing.T) {
 	}
 	if left, _ := store.Query(ctx, Filter{}); len(left) != 0 {
 		t.Fatalf("%d lines survived pruning", len(left))
+	}
+}
+
+func TestQueryFiltersByCode(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "logs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	store.Add(SourceMaster, "", []byte(`{"time":"`+stamp+`","level":"WARN","msg":"api","code":"agent_offline","status":502}`))
+	store.Add(SourceMaster, "", []byte(`{"time":"`+stamp+`","level":"WARN","msg":"lifecycle: agent did not connect","code":"ssh_unreachable"}`))
+	store.Add(SourceMaster, "", []byte(`{"time":"`+stamp+`","level":"INFO","msg":"plain line"}`))
+	store.Flush()
+
+	entries, err := store.Query(context.Background(), Filter{Code: "agent_offline"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Code != "agent_offline" || entries[0].Message != "api" {
+		t.Fatalf("code filter = %+v", entries)
+	}
+	if strings.Contains(string(entries[0].Attrs), `"code"`) {
+		t.Fatalf("code should be a column, not left in attrs: %s", entries[0].Attrs)
 	}
 }

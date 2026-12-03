@@ -2,7 +2,6 @@ package master
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ss497254/gloski/internal/config"
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/internal/tailnet"
@@ -24,9 +24,12 @@ const (
 	agentUnhealthyLimit = 20 * time.Second
 	agentMaxBackoff     = 30 * time.Second
 	agentShutdownWait   = 3 * time.Second
-	agentKillWait       = 2 * time.Second
-	agentFinalWait      = 5 * time.Second
-	agentAddressRetry   = 15 * time.Second
+	// localAgentStopWait gives the local agent time to stop its jobs (its own
+	// budget is 9 s) before it is killed and leaves them orphaned.
+	localAgentStopWait = 10 * time.Second
+	agentKillWait      = 2 * time.Second
+	agentFinalWait     = localAgentStopWait + agentKillWait + time.Second
+	agentAddressRetry  = 15 * time.Second
 )
 
 // The interface lookups are variables so tests can exercise the advertise rule
@@ -39,7 +42,22 @@ var (
 
 func (t *Tower) startAgentTransport(cfg *config.Config) {
 	t.agentSocketPath = filepath.Join(cfg.DataDir, "agent.sock")
-	if err := os.MkdirAll(filepath.Dir(t.agentSocketPath), 0700); err == nil {
+	if err := os.MkdirAll(filepath.Dir(t.agentSocketPath), 0700); err != nil {
+		logger.Error("Failed to create data dir for agent socket %s: %v", t.agentSocketPath, err)
+		t.agentSocketPath = ""
+		return
+	}
+	// Never remove a socket another (live) master is serving: that leaves its
+	// agents dialing a dead path with "connection refused". Only clear a stale
+	// file that nothing is listening on.
+	if _, err := os.Stat(t.agentSocketPath); err == nil {
+		conn, derr := net.DialTimeout("unix", t.agentSocketPath, 2*time.Second)
+		if derr == nil {
+			_ = conn.Close()
+			logger.Error("Agent socket %s is already in use by another master; leaving it alone", t.agentSocketPath)
+			t.agentSocketPath = ""
+			return
+		}
 		_ = os.Remove(t.agentSocketPath)
 	}
 
@@ -53,6 +71,7 @@ func (t *Tower) startAgentTransport(cfg *config.Config) {
 		t.serveAgentHTTP(httpSide)
 	} else {
 		logger.Error("Failed to listen on agent socket %s: %v", t.agentSocketPath, err)
+		t.agentSocketPath = ""
 	}
 
 	port := cfg.Master.AgentGRPCPort
@@ -228,12 +247,12 @@ func (t *Tower) serveGRPC(listener net.Listener, label string) {
 // interface exists. A wrong address in a remote agent's config leaves that
 // device unable to connect with no plain reason, so we refuse to guess.
 func (t *Tower) agentGRPCURL() (string, error) {
-	if override := strings.TrimSpace(t.cfg.Master.AgentGRPCURL); override != "" {
+	if override := t.currentAgentGRPCURL(); override != "" {
 		return strings.TrimRight(override, "/"), nil
 	}
 	host := t.tailnetAdvertiseHost()
 	if !usableRemoteHost(host) {
-		return "", errors.New("no master address for remote agents: start Tailscale or set agent_grpc_url")
+		return "", errcode.New(errcode.DeployNoMasterURL, "no master address for remote agents: start Tailscale or set agent_grpc_url")
 	}
 	port := t.cfg.Master.AgentGRPCPort
 	if port <= 0 {

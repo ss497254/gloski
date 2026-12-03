@@ -35,6 +35,7 @@ func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
 	// A master killed without a clean shutdown can leave its agent running.
 	// It dials the same socket and the two evict each other every few seconds.
 	killLeftoverAgent(pidPath, binary)
+	stopLegacyServices(filepath.Join(cfg.DataDir, "local-agent", "services"))
 	agent := &localAgent{
 		binary:    binary,
 		masterURL: "unix://" + t.agentSocketPath,
@@ -237,7 +238,7 @@ func (l *localAgent) terminate(command *exec.Cmd, exited <-chan error) {
 	_ = command.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-exited:
-	case <-time.After(agentShutdownWait):
+	case <-time.After(localAgentStopWait):
 		_ = command.Process.Kill()
 		select {
 		case <-exited:

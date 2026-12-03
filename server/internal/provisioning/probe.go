@@ -18,7 +18,7 @@ type AgentState struct {
 // Probe connects over SSH and inspects the agent install directory. It does
 // not change anything on the device, so it is safe to run at any time.
 func (i *Installer) Probe(ctx context.Context, target Target) (AgentState, error) {
-	if err := target.Validate(); err != nil {
+	if err := target.ValidateSSH(); err != nil {
 		return AgentState{}, err
 	}
 	output, err := i.runCommand(ctx, target, "sh -s", strings.NewReader(probeScript(target.RemoteBase)))
@@ -56,5 +56,57 @@ if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
 else
   echo "GLOSKI_PROBE running=no"
 fi
+`
+}
+
+// AccessState is what the master can do on a device over SSH: how it logged
+// in, as which user, and whether that user can write the install directory.
+type AccessState struct {
+	// Auth is the method the device accepted: AuthNone, "ssh-agent key" or
+	// "key <path>".
+	Auth string
+	User string
+	Root bool
+	// Dir is the install directory, or its nearest existing parent when it
+	// does not exist yet; DirWritable says whether a file could be created in it.
+	Dir         string
+	DirWritable bool
+}
+
+// Access logs in over SSH and checks the user and the install directory. The
+// only write is a probe file that is removed at once; nothing else changes.
+func (i *Installer) Access(ctx context.Context, target Target) (AccessState, error) {
+	if err := target.ValidateSSH(); err != nil {
+		return AccessState{}, err
+	}
+	client, auth, err := i.connectAuth(ctx, target)
+	if err != nil {
+		return AccessState{}, err
+	}
+	defer client.Close()
+	output, err := i.runCommandOn(client, "sh -s", strings.NewReader(accessScript(target.RemoteBase)))
+	if err != nil {
+		return AccessState{Auth: auth}, err
+	}
+	return AccessState{
+		Auth:        auth,
+		User:        field(output, "GLOSKI_ACCESS", "user"),
+		Root:        field(output, "GLOSKI_ACCESS", "uid") == "0",
+		Dir:         field(output, "GLOSKI_ACCESS", "dir"),
+		DirWritable: field(output, "GLOSKI_ACCESS", "writable") == "yes",
+	}, nil
+}
+
+// accessScript walks up to the nearest existing directory, because a first
+// install creates the install directory itself.
+func accessScript(dir string) string {
+	return `set -u
+DIR=` + quote(dir) + `
+echo "GLOSKI_ACCESS uid=$(id -u) user=$(id -un 2>/dev/null || echo unknown)"
+d="$DIR"
+while [ ! -d "$d" ] && [ "$d" != "/" ]; do d=$(dirname "$d"); done
+probe="$d/.gloski-access-$$"
+if ( : > "$probe" ) 2>/dev/null; then rm -f "$probe"; w=yes; else w=no; fi
+echo "GLOSKI_ACCESS dir=$d writable=$w"
 `
 }

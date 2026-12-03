@@ -2,22 +2,15 @@ package master
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/ss497254/gloski/internal/checks"
 	"github.com/ss497254/gloski/internal/config"
-	"github.com/ss497254/gloski/internal/database"
 )
 
 func TestProbeRunnerStoresOneResultPerInterval(t *testing.T) {
-	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	store := checks.NewStore(db)
+	store := checks.NewStore()
 	definition := checks.Definition{Kind: checks.ProbeTCP, Target: "127.0.0.1:1", Interval: time.Hour}
 
 	calls := 0

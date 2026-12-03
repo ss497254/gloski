@@ -2,21 +2,13 @@ package checks
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/ss497254/gloski/internal/database"
 )
 
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	db, err := database.Open(filepath.Join(t.TempDir(), "master.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return NewStore(db)
+	return NewStore()
 }
 
 func sample(checkID, deviceID string, ranAt time.Time, status Status) Result {
@@ -125,11 +117,6 @@ func TestStoreCleanupForDeletedDeviceAndStaleCheck(t *testing.T) {
 		if err := store.Save(ctx, result); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := store.db.Exec(`
-		INSERT INTO devices (id, name, url, token, created_at, updated_at)
-		VALUES ('live', 'live', '', 'live-token', ?, ?)`, now, now); err != nil {
-		t.Fatal(err)
 	}
 
 	removed, err := store.DeleteDevice(ctx, "gone")

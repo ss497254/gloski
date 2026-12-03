@@ -10,8 +10,10 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
@@ -20,7 +22,7 @@ import (
 // multi-gigabyte transfer never delays terminals or commands.
 func (w *Runtime) handleTransfer(ctx context.Context, id string, transfer *agentv1.FileTransfer) {
 	result := &agentv1.FileResult{}
-	if err := w.runTransfer(transfer); err != nil {
+	if err := w.runTransfer(ctx, transfer); err != nil {
 		result = fileError(err)
 		logCommandFailure(ctx, "file_transfer", id, transfer.GetPath()+": "+err.Error())
 	}
@@ -31,19 +33,55 @@ func (w *Runtime) handleTransfer(ctx context.Context, id string, transfer *agent
 }
 
 // runTransfer makes the one HTTP request the master asked for. The agent is
-// always the client: it either sends the file or fetches it.
-func (w *Runtime) runTransfer(transfer *agentv1.FileTransfer) error {
+// always the client: it either sends the file or fetches it. The master's
+// agent socket can be briefly unavailable (a restart, a stale file being
+// replaced), so a connection refusal is retried a few times instead of
+// failing the whole transfer.
+func (w *Runtime) runTransfer(ctx context.Context, transfer *agentv1.FileTransfer) error {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+		}
+		err := w.runTransferOnce(ctx, transfer)
+		if err == nil {
+			return nil
+		}
+		// Retry only a dial-time connection refusal. By then nothing reached
+		// the master, so the one-time transfer id cannot have been consumed.
+		if !isConnectionRefused(err) {
+			return err
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
+func isConnectionRefused(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return errors.Is(opErr.Err, syscall.ECONNREFUSED)
+	}
+	return false
+}
+
+// runTransferOnce performs a single attempt.
+func (w *Runtime) runTransferOnce(ctx context.Context, transfer *agentv1.FileTransfer) error {
 	client, base, err := w.transferClient()
 	if err != nil {
 		return err
 	}
 	endpoint := strings.TrimRight(base, "/") + "/agent/transfer/" + url.PathEscape(transfer.GetTransferId())
+	traceID := logger.Trace(ctx)
 
 	switch transfer.GetDirection() {
 	case agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_DOWNLOAD:
-		return w.sendFile(client, endpoint, transfer)
+		return w.sendFile(client, endpoint, transfer, traceID)
 	case agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_UPLOAD:
-		return w.receiveFile(client, endpoint, transfer)
+		return w.receiveFile(client, endpoint, transfer, traceID)
 	default:
 		return errors.New("unsupported file transfer direction")
 	}
@@ -77,7 +115,7 @@ func (w *Runtime) transferClient() (*http.Client, string, error) {
 
 // sendFile supplies a download: the master reads the body and writes it to
 // the browser.
-func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer) error {
+func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer, traceID string) error {
 	absPath, info, err := w.files.GetFileInfo(transfer.GetPath())
 	if err != nil {
 		return err
@@ -110,6 +148,9 @@ func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agent
 		return err
 	}
 	request.Header.Set("Content-Type", "application/octet-stream")
+	if traceID != "" {
+		request.Header.Set("X-Request-ID", traceID)
+	}
 
 	response, err := client.Do(request)
 	if err != nil {
@@ -125,10 +166,13 @@ func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agent
 
 // receiveFile fetches an upload and writes it atomically, so a broken
 // transfer leaves the previous file in place.
-func (w *Runtime) receiveFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer) error {
+func (w *Runtime) receiveFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer, traceID string) error {
 	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
+	}
+	if traceID != "" {
+		request.Header.Set("X-Request-ID", traceID)
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -137,6 +181,12 @@ func (w *Runtime) receiveFile(client *http.Client, endpoint string, transfer *ag
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return transferRejected(response)
+	}
+	if transfer.GetMeta() != nil {
+		// One file of a copy between devices: part file, kept mode and time.
+		mode, modTime := fileMeta(transfer.GetMeta())
+		_, err = w.files.ReceiveCopy(transfer.GetPath(), response.Body, mode, modTime)
+		return err
 	}
 	_, err = w.files.WriteStream(transfer.GetPath(), response.Body)
 	return err

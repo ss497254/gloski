@@ -2,6 +2,8 @@ package master
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -22,6 +24,16 @@ func Run(cfg *config.Config, version string) error {
 		return err
 	}
 	defer lock.release()
+
+	// Make sure the HTTP port is free before we touch the agent socket or open
+	// the database for real. A master that cannot bind its port must not remove
+	// a live socket left by another (or a previous) instance: doing so leaves
+	// agents dialing a dead path with "connection refused".
+	probe, err := net.Listen("tcp", cfg.Addr())
+	if err != nil {
+		return fmt.Errorf("cannot bind %s: %w", cfg.Addr(), err)
+	}
+	_ = probe.Close()
 
 	srv, err := New(cfg, version)
 	if err != nil {

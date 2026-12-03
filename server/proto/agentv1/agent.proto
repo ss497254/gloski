@@ -26,6 +26,9 @@ message AgentMessage {
     HostToolResult host_tool_result = 11;
     TerminalListResult terminal_list_result = 12;
     LogBatch log_batch = 13;
+    ServeTransferReply serve_transfer_reply = 14;
+    PullTransferResult pull_transfer_result = 15;
+    TransferProgress transfer_progress = 16;
   }
 }
 
@@ -56,15 +59,22 @@ message MasterMessage {
     HostToolRequest host_tool = 17;
     TerminalDetach terminal_detach = 18;
     TerminalListRequest terminal_list = 19;
+    ServeTransfer serve_transfer = 21;
+    PullTransfer pull_transfer = 22;
   }
   // trace_id ties this command to the browser request that caused it. The
   // agent puts it on every log line it writes while handling the command.
   string trace_id = 20;
+  // 21 and up continue the payload oneof above (20 is taken by trace_id).
 }
 
+// PolicyUpdate carries master settings the agent applies live.
 message PolicyUpdate {
-  string on_disconnect = 1;
-  int32 disconnect_grace_sec = 2;
+  // 1 and 2 were the per-device disconnect policy, removed in protocol 2.
+  reserved 1, 2;
+  reserved "on_disconnect", "disconnect_grace_sec";
+  // master_grace_sec: see RegisterResponse.master_grace_sec.
+  int32 master_grace_sec = 3;
 }
 
 message StatsStreamControl {
@@ -85,6 +95,11 @@ message FileTransfer {
   // offset and length select a range; length 0 means to the end of the file.
   int64 offset = 4;
   int64 length = 5;
+  // meta, on an UPLOAD, makes it a copy target: the agent writes
+  // <path>.gloski-part, sets these mode bits and modification time, and renames
+  // it into place. The destination follows the protected-path rules of COPY.
+  // Without meta an upload replaces the file and keeps its old mode.
+  FileMeta meta = 6;
 }
 
 enum FileTransferDirection {
@@ -152,10 +167,13 @@ message RegisterResponse {
   string master_version = 4;
   // jobs answers RegisterRequest.jobs, one entry per reported job.
   repeated JobResume jobs = 5;
-  // on_disconnect and disconnect_grace_sec tell the agent what to do with
-  // managed services if the stream drops for longer than the grace window.
-  string on_disconnect = 6;
-  int32 disconnect_grace_sec = 7;
+  // 6 and 7 were the per-device disconnect policy, removed in protocol 2.
+  reserved 6, 7;
+  reserved "on_disconnect", "disconnect_grace_sec";
+  // master_grace_sec is how long the agent may go without the master. Past
+  // it the agent stops everything it started and exits; the master
+  // reinstalls it. 0 keeps the agent's current value.
+  int32 master_grace_sec = 8;
 }
 
 // JobState is the agent's view of one job when it (re)connects.
@@ -167,8 +185,9 @@ message JobState {
   int32 exit_code = 4;
   string error = 5;
   int32 pid = 6;
-  bool detached = 7;
-  bool exited_while_offline = 8;
+  // 7 and 8 described detached services, removed in protocol 2.
+  reserved 7, 8;
+  reserved "detached", "exited_while_offline";
 }
 
 // JobResume tells the agent where to pick a job back up.
@@ -212,17 +231,18 @@ message CheckResult {
 message RunJob {
   string command = 1;
   string cwd = 2;
-  bool detach = 3;
+  // 3, 5 and 6 were detach and the disconnect policy, removed in protocol 2.
+  reserved 3, 5, 6;
+  reserved "detach", "on_disconnect", "disconnect_grace_sec";
   string stop_command = 4;
-  string on_disconnect = 5;
-  int32 disconnect_grace_sec = 6;
   int32 timeout_sec = 7;
   map<string, string> env = 8;
 }
 
 message JobStarted {
   int32 pid = 1;
-  bool detached = 2;
+  reserved 2;
+  reserved "detached";
 }
 
 message CancelRequest {
@@ -259,6 +279,19 @@ enum FileOp {
   // 8 and 9 were the READ_AT and WRITE_AT piece operations; file contents now
   // use FileTransfer over HTTP.
   reserved 8, 9;
+  // COPY copies path to new_path on the same device: a file or a whole tree,
+  // keeping mode bits and modification times; symlinks are copied as links.
+  // The copy is written to <new_path>.gloski-part and renamed into place.
+  FILE_OP_COPY = 10;
+  // MOVE moves path to new_path on the same device: a rename, or a copy and
+  // delete when the two are on different filesystems.
+  FILE_OP_MOVE = 11;
+  // SYMLINK creates a symlink at path pointing to new_path, replacing a file or
+  // link already there. Used by a copy between devices.
+  FILE_OP_SYMLINK = 12;
+  // SET_META sets the mode bits and modification time in meta on path. Used by
+  // a copy between devices for folders, after their contents are written.
+  FILE_OP_SET_META = 13;
 }
 
 message FileRequest {
@@ -271,6 +304,13 @@ message FileRequest {
   // force_text returns the file even when it looks binary, so the editor can
   // open text files with an unknown extension.
   bool force_text = 8;
+  // conflict says what COPY and MOVE do when new_path exists: "" fails,
+  // "overwrite" replaces a file or merges into a folder, "skip" leaves it,
+  // "rename" picks a free "name (1).ext".
+  string conflict = 9;
+  // meta is the mode and time for SET_META. On MKDIR it marks a copy target:
+  // the folder is checked against the protected paths like a COPY destination.
+  FileMeta meta = 10;
 }
 
 message FileResult {
@@ -282,6 +322,11 @@ message FileResult {
   int64 size = 5;
   int64 mod_time_unix = 6;
   bool is_dir = 7;
+  // skipped is set by COPY and MOVE when the item was left alone (conflict
+  // "skip", or a move onto itself). target is the path actually written,
+  // which differs from new_path after a "rename"; size is the bytes copied.
+  bool skipped = 8;
+  string target = 9;
 }
 
 message TerminalOpen {
@@ -329,4 +374,64 @@ message Shutdown {
   bool restart = 1;
   // uninstall removes the agent and its files from the device.
   bool uninstall = 2;
+}
+
+// FileMeta is what a copy keeps of a file besides its contents.
+message FileMeta {
+  // mode is a Go os.FileMode: permission bits plus setuid, setgid and sticky.
+  uint32 mode = 1;
+  int64 mod_time_unix_nano = 2;
+}
+
+// ServeTransfer asks the source device of a copy between devices to serve one
+// file to a peer directly. The agent opens a listener on an ephemeral port on
+// all its addresses for this one transfer only: it closes after the file is
+// sent, after idle_timeout_sec without progress (60 s when 0), or on stop.
+// The peer presents transfer_id on GET /peer/transfer/{transfer_id}.
+message ServeTransfer {
+  string transfer_id = 1;
+  string path = 2;
+  int32 idle_timeout_sec = 3;
+  // stop closes the listener for transfer_id (a cancelled copy). No reply.
+  bool stop = 4;
+}
+
+// ServeTransferReply says where the peer can fetch the file.
+message ServeTransferReply {
+  string error = 1;
+  int32 port = 2;
+  // addresses are the device's non-loopback IPs, best first: Tailscale,
+  // then LAN, then the rest.
+  repeated string addresses = 3;
+  int64 size = 4;
+}
+
+// PullTransfer asks the target device of a copy between devices to fetch one
+// file from a peer serving it (ServeTransfer). The agent tries each address
+// with a short dial timeout, writes <path>.gloski-part, sets meta and renames
+// it into place. It sends TransferProgress with the same request id while the
+// file arrives and one PullTransferResult at the end.
+message PullTransfer {
+  string transfer_id = 1;
+  // addresses are host:port pairs, tried in order.
+  repeated string addresses = 2;
+  string path = 3;
+  FileMeta meta = 4;
+  int32 dial_timeout_ms = 5;
+}
+
+message PullTransferResult {
+  string error = 1;
+  int64 bytes = 2;
+  // not_started is set when nothing was written: no address answered (address
+  // is empty) or the pull broke before its first byte. The master then copies
+  // the file through itself instead.
+  bool not_started = 3;
+  // address is the host:port that served the file.
+  string address = 4;
+}
+
+// TransferProgress reports the bytes a PullTransfer has written so far.
+message TransferProgress {
+  int64 bytes = 1;
 }

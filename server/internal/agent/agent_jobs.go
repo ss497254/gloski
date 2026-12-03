@@ -64,34 +64,14 @@ type job struct {
 	pendingStderr bool
 	pendingTimer  *time.Timer
 
-	pid                int
-	startTime          uint64
-	detached           bool
-	exitedWhileOffline bool
-	cwd                string
-	stopCommand        string
-	onDisconnect       string
-	disconnectGraceSec int
-	timeoutSec         int64 // detached timeout, persisted so an adopted job keeps it
-	deadlineUnix       int64 // absolute deadline, so an agent restart does not extend it
-	graceStopped       bool  // this job was already stopped by a disconnect grace
-	logPath            string
-	metaPath           string
-	serviceRoot        string
-	sentOffset         int64
-	tailStop           chan struct{}
-	tailStopOnce       sync.Once
+	pid         int
+	cwd         string
+	stopCommand string
 
 	finished   bool
 	exitCode   int32
 	errMsg     string
 	resultSent bool
-}
-
-func (j *job) stopTailing() {
-	if j.tailStop != nil {
-		j.tailStopOnce.Do(func() { close(j.tailStop) })
-	}
 }
 
 func buildJobEnv(extra map[string]string) []string {
@@ -120,18 +100,6 @@ func buildJobEnv(extra map[string]string) []string {
 // startJob runs a command. The job is registered before this returns so a
 // Cancel that follows immediately on the stream always finds it.
 func (w *Runtime) startJob(ctx context.Context, id string, request *agentv1.RunJob) {
-	if request.GetDetach() {
-		w.startDetachedJob(id, request)
-		w.mu.Lock()
-		j := w.jobs[id]
-		w.mu.Unlock()
-		if j != nil {
-			j.mu.Lock()
-			j.trace = logger.Trace(ctx)
-			j.mu.Unlock()
-		}
-		return
-	}
 	trace := logger.Trace(ctx)
 	var cancel context.CancelFunc
 	if timeoutSec := request.GetTimeoutSec(); timeoutSec > 0 {
@@ -140,14 +108,12 @@ func (w *Runtime) startJob(ctx context.Context, id string, request *agentv1.RunJ
 		ctx, cancel = context.WithCancel(context.Background())
 	}
 	j := &job{
-		id:                 id,
-		trace:              trace,
-		cancel:             cancel,
-		done:               make(chan struct{}),
-		cwd:                strings.TrimSpace(request.GetCwd()),
-		stopCommand:        strings.TrimSpace(request.GetStopCommand()),
-		onDisconnect:       strings.TrimSpace(request.GetOnDisconnect()),
-		disconnectGraceSec: int(request.GetDisconnectGraceSec()),
+		id:          id,
+		trace:       trace,
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		cwd:         strings.TrimSpace(request.GetCwd()),
+		stopCommand: strings.TrimSpace(request.GetStopCommand()),
 	}
 
 	w.mu.Lock()
@@ -201,7 +167,7 @@ func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 	_ = w.send(&agentv1.AgentMessage{
 		RequestId: j.id,
 		Payload: &agentv1.AgentMessage_JobStarted{
-			JobStarted: &agentv1.JobStarted{Pid: int32(pid), Detached: false},
+			JobStarted: &agentv1.JobStarted{Pid: int32(pid)},
 		},
 	})
 
@@ -352,14 +318,12 @@ func (w *Runtime) jobStates() []*agentv1.JobState {
 	for _, j := range w.jobs {
 		j.mu.Lock()
 		states = append(states, &agentv1.JobState{
-			Id:                 j.id,
-			LastSeq:            j.lastSeq,
-			Finished:           j.finished,
-			ExitCode:           j.exitCode,
-			Error:              j.errMsg,
-			Pid:                int32(j.pid),
-			Detached:           j.detached,
-			ExitedWhileOffline: j.exitedWhileOffline,
+			Id:       j.id,
+			LastSeq:  j.lastSeq,
+			Finished: j.finished,
+			ExitCode: j.exitCode,
+			Error:    j.errMsg,
+			Pid:      int32(j.pid),
 		})
 		j.mu.Unlock()
 	}
@@ -384,15 +348,7 @@ func (w *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
 		acked, ok := keep[id]
 		if !ok {
 			logger.Info("Master no longer tracks job %s; dropping it", id)
-			if j.detached {
-				j.stopTailing()
-				go func(jobCopy *job, jobID string) {
-					w.cancelDetachedJob(jobCopy)
-					w.removeServiceDir(jobID)
-				}(j, id)
-			} else {
-				j.cancel()
-			}
+			j.cancel()
 			delete(w.jobs, id)
 			continue
 		}
@@ -425,13 +381,9 @@ func (w *Runtime) cancelJob(id string) {
 	if j == nil {
 		return
 	}
-	if j.detached {
-		go w.cancelDetachedJob(j)
-		return
-	}
 	if j.stopCommand != "" {
 		go func() {
-			w.runStopCommand(j.stopCommand, j.cwd)
+			w.runStopCommand(j.stopCommand, j.cwd, stopCommandTimeout)
 			j.cancel()
 		}()
 		return
@@ -449,87 +401,9 @@ func (w *Runtime) forgetJob(id string) {
 	}
 	j.mu.Lock()
 	finished := j.finished
-	detached := j.detached
 	j.mu.Unlock()
 	if finished {
 		delete(w.jobs, id)
-		if detached {
-			w.removeServiceDir(id)
-		}
-	}
-}
-
-// stopJobs cancels non-detached jobs and waits briefly for them to exit.
-// Detached services keep running across agent restarts and upgrades.
-func (w *Runtime) stopJobs() {
-	w.mu.Lock()
-	jobs := make([]*job, 0, len(w.jobs))
-	for _, j := range w.jobs {
-		if !j.detached {
-			jobs = append(jobs, j)
-		}
-	}
-	w.mu.Unlock()
-
-	for _, j := range jobs {
-		j.cancel()
-	}
-	deadline := time.After(jobStopGrace + time.Second)
-	for _, j := range jobs {
-		select {
-		case <-j.done:
-		case <-deadline:
-			return
-		}
-	}
-}
-
-// stopAllJobs stops both non-detached and detached jobs (used on uninstall).
-func (w *Runtime) stopAllJobs() {
-	w.mu.Lock()
-	var normal []*job
-	var detached []*job
-	for _, j := range w.jobs {
-		if j.detached {
-			detached = append(detached, j)
-		} else {
-			normal = append(normal, j)
-		}
-	}
-	w.mu.Unlock()
-
-	var wg sync.WaitGroup
-	for _, j := range normal {
-		j.cancel()
-		wg.Add(1)
-		go func(jb *job) {
-			defer wg.Done()
-			<-jb.done
-		}(j)
-	}
-	for _, j := range detached {
-		j.mu.Lock()
-		finished := j.finished
-		j.mu.Unlock()
-		j.stopTailing()
-		if finished {
-			continue
-		}
-		wg.Add(1)
-		go func(jb *job) {
-			defer wg.Done()
-			w.cancelDetachedJob(jb)
-		}(j)
-	}
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(stopCommandTimeout + jobStopGrace + time.Second):
 	}
 }
 

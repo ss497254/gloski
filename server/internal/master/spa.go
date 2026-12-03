@@ -2,11 +2,13 @@ package master
 
 import (
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
 
 	"github.com/ss497254/gloski/internal/httpapi"
+	"github.com/ss497254/gloski/internal/logger"
 	"path/filepath"
 	"strings"
 )
@@ -37,6 +39,19 @@ func (t *Tower) serveSPA(w http.ResponseWriter, r *http.Request) {
 			}
 			http.ServeFile(w, r, file)
 			return
+		}
+	} else if t.webFS != nil {
+		// The dashboard is embedded in the master binary. Serve hashed assets
+		// straight from it; client routes fall through to index.html below.
+		name := strings.TrimPrefix(clean, "/")
+		if name != "" {
+			if info, err := fs.Stat(t.webFS, name); err == nil && !info.IsDir() {
+				if strings.HasPrefix(clean, "/assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				http.FileServerFS(t.webFS).ServeHTTP(w, r)
+				return
+			}
 		}
 	}
 
@@ -84,6 +99,11 @@ func (t *Tower) writeIndex(w http.ResponseWriter, status int) {
 			index = data
 		}
 	}
+	if len(index) == 0 && t.webFS != nil {
+		if data, err := fs.ReadFile(t.webFS, "index.html"); err == nil && len(data) > 0 {
+			index = data
+		}
+	}
 	if len(index) == 0 {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
@@ -96,34 +116,38 @@ func (t *Tower) writeIndex(w http.ResponseWriter, status int) {
 	w.Write(index)
 }
 
+// resolveWebDir returns the directory to serve the dashboard from, or "" to
+// use the copy embedded in the binary. Only an explicit master.web_dir (or
+// GLOSKI_MASTER_WEB_DIR) reads from disk; a stray web/dist directory beside
+// the binary must not quietly replace the embedded build.
 func resolveWebDir(configured string) string {
-	candidates := []string{configured}
-	if configured == "" || configured == "web/dist" {
-		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates,
-				filepath.Join(filepath.Dir(exe), "web", "dist"),
-				filepath.Join(filepath.Dir(exe), "dist"),
-			)
-		}
-		candidates = append(candidates, "web/dist", "../web/dist", "../../web/dist")
+	configured = strings.TrimSpace(configured)
+	if configured == "" {
+		return ""
 	}
-
-	for _, candidate := range candidates {
-		if candidate == "" {
-			continue
-		}
-		if info, err := os.Stat(filepath.Join(candidate, "index.html")); err == nil && !info.IsDir() {
-			return candidate
-		}
+	if info, err := os.Stat(filepath.Join(configured, "index.html")); err == nil && !info.IsDir() {
+		return configured
 	}
+	logger.Warn("Dashboard directory %s has no index.html; using the embedded dashboard", configured)
 	return ""
 }
 
 func displayPath(dir string) string {
 	if dir == "" {
-		return "(dashboard not bundled; run make build-web)"
+		return "(dashboard not bundled; run make build)"
 	}
 	return dir
+}
+
+// webSource names where the dashboard comes from, for the startup log.
+func (t *Tower) webSource() string {
+	if t.webDir != "" {
+		return t.webDir
+	}
+	if t.webFS != nil {
+		return "embedded"
+	}
+	return ""
 }
 
 const placeholderHTML = `<!doctype html>
@@ -137,6 +161,6 @@ h1{color:#7ee787;font-size:1.2rem}code{color:#79c0ff}
 <body><main>
 <h1>Gloski control tower is running</h1>
 <p>The API is online, but the dashboard bundle was not found.</p>
-<p>Build it with <code>make build-web</code> (or <code>cd web &amp;&amp; bun run build</code>) and restart the master, or point <code>master.web_dir</code> at <code>web/dist</code>.</p>
+<p>Build it with <code>make build</code> (or <code>make build-web</code> before <code>make build-server</code>) and restart the master, or point <code>master.web_dir</code> at <code>web/dist</code>.</p>
 <p>API: <code>/api/tower/info</code> · <code>/api/devices</code></p>
 </main></body></html>`
