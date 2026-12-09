@@ -1,10 +1,10 @@
-import { cn } from '@/shared/lib/utils'
 import type { PinnedFolder } from '@/shared/api'
+import { useMediaQuery } from '@/shared/hooks/use-media-query'
+import { cn } from '@/shared/lib/utils'
 import { Button } from '@/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/ui/dialog'
 import { ScrollArea } from '@/ui/scroll-area'
 import { FolderDown, FolderOpen, FolderRoot, Home, Pin, PinOff, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
 
 interface FilesSidebarProps {
   currentPath: string
@@ -27,16 +27,9 @@ export function FilesSidebar({
   onClose,
   className,
 }: FilesSidebarProps) {
-  const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 767px)').matches)
+  const isMobile = useMediaQuery('(max-width: 767px)')
   const homeDir = '~'
   const downloadDir = '~/Downloads'
-
-  useEffect(() => {
-    const media = window.matchMedia('(max-width: 767px)')
-    const update = () => setIsMobile(media.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
 
   return (
     <>
