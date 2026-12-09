@@ -36,7 +36,7 @@ func (r *Store) Upsert(dev *Device) error {
 				 deploy_id, master, machine_id, created_at, last_seen, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			dev.ID, dev.Name, dev.URL, dev.Token, dev.Hostname, dev.Platform, dev.Version,
-			nullable(dev.DeployID), dev.Master, nullable(dev.MachineID),
+			database.NullIfEmpty(dev.DeployID), dev.Master, database.NullIfEmpty(dev.MachineID),
 			dev.CreatedAt, dev.LastSeen, dev.LastSeen,
 		)
 	case err != nil:

@@ -29,7 +29,7 @@ var (
 	ErrDeviceNotFound = errors.New("device not found")
 )
 
-// Service implements registration, heartbeats, and fleet queries.
+// Registry implements registration, heartbeats, and fleet queries.
 type Registry struct {
 	store       *Store
 	deployments *DeploymentStore
@@ -55,7 +55,7 @@ type liveDevice struct {
 	savedAt  time.Time
 }
 
-// NewService creates the fleet service.
+// NewRegistry creates the fleet registry.
 func NewRegistry(db *database.Database, cfg config.MasterConfig, version, dataDir string) (*Registry, error) {
 	join, err := resolveJoinToken(cfg, dataDir)
 	if err != nil {

@@ -5,6 +5,15 @@ import (
 	"time"
 )
 
+// NullIfEmpty returns nil for an empty string, so SQLite stores NULL instead
+// of an empty value. Optional text columns use it on both read and write paths.
+func NullIfEmpty(value string) interface{} {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
 // NullString converts a string to sql.NullString.
 // Empty strings are stored as NULL.
 func NullString(s string) sql.NullString {

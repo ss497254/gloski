@@ -75,9 +75,9 @@ func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
 			UPDATE deployments SET name = ?, ssh_user = ?, master_url = ?,
 				status = ?, remote_pid = ?, device_id = ?, error = ?, connect_diag = ?, updated_at = ?
 			WHERE id = ?`,
-			deployment.Name, nullable(deployment.User), deployment.MasterURL,
-			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
-			nullable(deployment.Error), deployment.ConnectDiag, deployment.UpdatedAt, deployment.ID,
+			deployment.Name, database.NullIfEmpty(deployment.User), deployment.MasterURL,
+			deployment.Status, database.NullIfEmpty(deployment.RemotePID), database.NullIfEmpty(deployment.DeviceID),
+			database.NullIfEmpty(deployment.Error), deployment.ConnectDiag, deployment.UpdatedAt, deployment.ID,
 		)
 	case errors.Is(err, sql.ErrNoRows):
 		if deployment.CreatedAt.IsZero() {
@@ -90,8 +90,8 @@ func (r *DeploymentStore) ReplaceByHostPort(deployment *Deployment) error {
 			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			deployment.ID, deployment.Name, deployment.Host, deployment.User,
 			deployment.SSHPort, deployment.MasterURL,
-			deployment.Status, nullable(deployment.RemotePID), nullable(deployment.DeviceID),
-			nullable(deployment.Error), deployment.ConnectDiag, deployment.CreatedAt, deployment.UpdatedAt,
+			deployment.Status, database.NullIfEmpty(deployment.RemotePID), database.NullIfEmpty(deployment.DeviceID),
+			database.NullIfEmpty(deployment.Error), deployment.ConnectDiag, deployment.CreatedAt, deployment.UpdatedAt,
 		)
 	default:
 		return err
@@ -174,7 +174,7 @@ func (r *DeploymentStore) List() ([]Deployment, error) {
 func (r *DeploymentStore) SetStatus(id, status, errMsg string) error {
 	result, err := r.db.Exec(`
 		UPDATE deployments SET status = ?, error = ?, updated_at = ? WHERE id = ?`,
-		status, nullable(errMsg), time.Now().UTC(), id,
+		status, database.NullIfEmpty(errMsg), time.Now().UTC(), id,
 	)
 	if err != nil {
 		return err
@@ -200,7 +200,7 @@ func (r *DeploymentStore) SetRunning(id, pid string) error {
 	result, err := r.db.Exec(`
 		UPDATE deployments
 		SET status = ?, remote_pid = ?, error = NULL, connect_diag = NULL, updated_at = ?
-		WHERE id = ?`, DeployRunning, nullable(pid), time.Now().UTC(), id,
+		WHERE id = ?`, DeployRunning, database.NullIfEmpty(pid), time.Now().UTC(), id,
 	)
 	if err != nil {
 		return err
@@ -258,13 +258,6 @@ func scanDeployment(row deploymentScanner) (*Deployment, error) {
 		return nil, err
 	}
 	return &deployment, nil
-}
-
-func nullable(value string) interface{} {
-	if value == "" {
-		return nil
-	}
-	return value
 }
 
 func rowsAffected(result sql.Result, id string) error {
