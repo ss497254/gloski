@@ -17,7 +17,8 @@ import {
   updateScriptFromForm,
   type ScriptFormValues,
 } from '../lib/saved-script'
-import { errorText, needsRunDialog, reportRunResult, scriptRunMode, type RunMode } from '../lib/script-run'
+import { errorMessage } from '@/shared/lib/errors'
+import { needsRunDialog, reportRunResult, scriptRunMode, type RunMode } from '../lib/script-run'
 
 /** A saved task waiting on the run dialog (parameters or confirmation). */
 interface PendingRun {
@@ -197,7 +198,7 @@ export function useJobRunner() {
         toast.success('Script started')
       }
     } catch (err) {
-      toast.error(errorText(err, 'Failed to run script'))
+      toast.error(errorMessage(err, 'Failed to run script'))
     } finally {
       actionInFlight.current = false
       setBusy(false)
@@ -221,7 +222,7 @@ export function useJobRunner() {
         await runOrPromptSavedTask(current, { successMsg: 'Saved device override & started script' })
       }
     } catch (err) {
-      toast.error(errorText(err, 'Failed to save device override'))
+      toast.error(errorMessage(err, 'Failed to save device override'))
     } finally {
       actionInFlight.current = false
       setBusy(false)
@@ -273,7 +274,7 @@ export function useJobRunner() {
         await runOrPromptSavedTask(saved, { successMsg: `Saved & ran ${saved.name}` })
       }
     } catch (err) {
-      toast.error(errorText(err, 'Failed to save script'))
+      toast.error(errorMessage(err, 'Failed to save script'))
     } finally {
       actionInFlight.current = false
       setBusy(false)
@@ -289,7 +290,7 @@ export function useJobRunner() {
       setCwd(loadedScript.cwd || '')
       toast.success('Reset to base script')
     } catch (err) {
-      toast.error(errorText(err, 'Failed to reset override'))
+      toast.error(errorMessage(err, 'Failed to reset override'))
     } finally {
       setBusy(false)
     }
@@ -313,7 +314,7 @@ export function useJobRunner() {
         successMsg: pendingRun.successMsg,
       })
     } catch (err) {
-      toast.error(errorText(err, 'Failed to run script'))
+      toast.error(errorMessage(err, 'Failed to run script'))
       return false
     }
   }

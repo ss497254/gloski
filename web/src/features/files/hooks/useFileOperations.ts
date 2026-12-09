@@ -1,5 +1,6 @@
 import { unwrap, type CopyMode, type CopyResult, type FileEntry, type PinnedFolder } from '@/shared/api'
 import type { DeviceClient } from '@/shared/lib/device'
+import { errorMessage } from '@/shared/lib/errors'
 import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
 import { clipboardAfterPaste, describeItems, pasteBlockReason, pasteMode } from '../lib/clipboard'
@@ -24,10 +25,6 @@ interface UseFileOperationsOptions {
 }
 
 const BULK_DELETE_CONCURRENCY = 4
-
-function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message ? err.message : fallback
-}
 
 /** Groups file mutations, upload state and their dialogs behind one feature hook. */
 export function useFileOperations({

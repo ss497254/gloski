@@ -1,5 +1,6 @@
 import type { CopyConflict, CopyMode, CopyResult, FileOperation } from '@/shared/api'
 import type { DeviceClient } from '@/shared/lib/device'
+import { errorMessage } from '@/shared/lib/errors'
 import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { conflictNames, describeItems, pasteBlockReason, summarizePaste } from '../lib/clipboard'
@@ -26,10 +27,6 @@ interface UsePasteOptions {
   onCopied?: (request: PasteRequest, result: CopyResult) => void
   /** A cross-device operation started on the master (202 FileOperation). */
   onStarted?: (request: PasteRequest, operation: FileOperation) => void
-}
-
-function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message ? err.message : fallback
 }
 
 /**

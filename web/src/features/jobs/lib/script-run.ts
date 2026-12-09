@@ -19,10 +19,6 @@ export function needsRunDialog(script: Script): boolean {
   return script.confirm_before_run || (script.params?.length ?? 0) > 0
 }
 
-export function errorText(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message ? err.message : fallback
-}
-
 /**
  * Tell the user what happened when a saved task was run on one device, and
  * open its job log if it started. Returns whether it started.
