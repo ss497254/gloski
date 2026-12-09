@@ -47,12 +47,12 @@ import { Fragment, type ReactNode } from 'react'
 import { useFilesActions, useFilesDirectory, useFilesUi } from '../context'
 import { useFolderDrop } from '../hooks/useFileDrag'
 import { getPathParts, pathUpTo } from '../lib/file-utils'
+import type { SortBy, SortOrder, ViewMode } from '../lib/types'
 import { useFilesStore } from '../stores/files'
 import { TransfersButton } from './TransfersPanel'
 
-export type ViewMode = 'list' | 'grid'
-export type SortBy = 'name' | 'size' | 'modified'
-export type SortOrder = 'asc' | 'desc'
+// Kept as re-exports: other features import these types through components/index.
+export type { SortBy, SortOrder, ViewMode }
 
 /** A breadcrumb that accepts dragged items: drop moves, Ctrl/Alt+drop copies. */
 function FolderDropTarget({ folder, children }: { folder: string; children: ReactNode }) {

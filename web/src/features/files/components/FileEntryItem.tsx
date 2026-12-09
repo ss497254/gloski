@@ -27,10 +27,12 @@ import { getFileColor, getFileIcon } from '../lib/file-icons'
 import { useFolderDrop, useItemDrag } from '../hooks/useFileDrag'
 import { itemsForEntry } from '../lib/clipboard'
 import { formatDate, formatSize, getParentPath } from '../lib/file-utils'
+import type { ViewMode } from '../lib/types'
 import { useFilesStore } from '../stores/files'
 import { useFilesDirectory } from '../context'
 
-export type ViewMode = 'list' | 'grid'
+// Kept as a re-export: other features import this type through components/index.
+export type { ViewMode }
 
 interface FileEntryItemProps {
   entry: FileEntry

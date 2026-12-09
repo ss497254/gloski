@@ -2,10 +2,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { FilesClipboard } from '../lib/clipboard'
 import { selectRangeFrom, toggleIn } from '../lib/selection'
-
-type ViewMode = 'list' | 'grid'
-type SortBy = 'name' | 'size' | 'modified'
-type SortOrder = 'asc' | 'desc'
+import type { SortBy, SortOrder, ViewMode } from '../lib/types'
 
 /** The main file list, or the second list of the desktop split view. */
 export type PaneId = 'main' | 'split'
