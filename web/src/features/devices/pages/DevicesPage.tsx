@@ -8,6 +8,7 @@ import {
   StatusDot,
   UsageBar,
 } from '@/shared/components'
+import { useMediaQuery } from '@/shared/hooks/use-media-query'
 import { cn, formatBytes, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
 import { useTower } from '@/shared/tower'
 import type { FleetDevice } from '@/shared/tower/types'
@@ -46,25 +47,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { DiagnoseDialog } from '../components/DiagnoseDialog'
 import { useDeviceActions } from '../hooks/useDeviceActions'
+import { useDeviceViewState } from '../hooks/useDeviceViewState'
 import { sortDevices, type DeviceSort } from '../lib/table'
 
-/** Render one layout at a time; both variants mount a DiagnoseDialog per device. */
-function useIsDesktop(): boolean {
-  const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 768px)').matches
-      : true
-  )
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia('(min-width: 768px)')
-    const onChange = () => setIsDesktop(query.matches)
-    onChange()
-    query.addEventListener?.('change', onChange)
-    return () => query.removeEventListener?.('change', onChange)
-  }, [])
-  return isDesktop
-}
+// Render one layout at a time; both variants mount a DiagnoseDialog per device.
+const DESKTOP_QUERY = '(min-width: 768px)'
 
 function DeviceActionBar({
   device,
@@ -165,13 +152,7 @@ function DeviceActionBar({
 function DeviceRow({ device }: { device: FleetDevice }) {
   const { run, busy } = useDeviceActions(device)
   const [diagnoseOpen, setDiagnoseOpen] = useState(false)
-
-  const online = device.status === 'online'
-  const stats = device.stats
-  const problem = !online && device.deployment?.status === 'failed' ? device.deployment.error : undefined
-  const hostKeyChanged = problem?.includes('host key changed') ?? false
-  const stopped = device.deployment?.status === 'stopped'
-  const status = online ? 'online' : stopped ? 'stopped' : 'offline'
+  const { online, stats, problem, hostKeyChanged, stopped, status } = useDeviceViewState(device)
 
   return (
     <>
@@ -268,13 +249,7 @@ function DeviceRow({ device }: { device: FleetDevice }) {
 function DeviceMobileCard({ device }: { device: FleetDevice }) {
   const { run, busy } = useDeviceActions(device)
   const [diagnoseOpen, setDiagnoseOpen] = useState(false)
-
-  const online = device.status === 'online'
-  const stats = device.stats
-  const problem = !online && device.deployment?.status === 'failed' ? device.deployment.error : undefined
-  const hostKeyChanged = problem?.includes('host key changed') ?? false
-  const stopped = device.deployment?.status === 'stopped'
-  const status = online ? 'online' : stopped ? 'stopped' : 'offline'
+  const { online, stats, problem, hostKeyChanged, stopped, status } = useDeviceViewState(device)
 
   return (
     <>
@@ -352,7 +327,7 @@ function DeviceMobileCard({ device }: { device: FleetDevice }) {
 
 export function DevicesPage() {
   const { mode, info, devices, error, refresh, subscribeTopic } = useTower()
-  const isDesktop = useIsDesktop()
+  const isDesktop = useMediaQuery(DESKTOP_QUERY, true)
   const [deployOpen, setDeployOpen] = useState(false)
 
   useEffect(() => {
@@ -365,15 +340,15 @@ export function DevicesPage() {
   const [sort, setSort] = useState<DeviceSort>('name')
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    const query = search.trim().toLowerCase()
     const matching = devices.filter((device) => {
       if (statusFilter === 'online' && device.status !== 'online') return false
       if (statusFilter === 'offline' && device.status === 'online') return false
-      if (!q) return true
+      if (!query) return true
       return (
-        device.name.toLowerCase().includes(q) ||
-        device.hostname?.toLowerCase().includes(q) ||
-        device.platform?.toLowerCase().includes(q)
+        device.name.toLowerCase().includes(query) ||
+        device.hostname?.toLowerCase().includes(query) ||
+        device.platform?.toLowerCase().includes(query)
       )
     })
     return sortDevices(matching, sort)
@@ -461,7 +436,7 @@ export function DevicesPage() {
               />
               <Tabs
                 value={statusFilter}
-                onValueChange={(v) => setStatusFilter(v as 'all' | 'online' | 'offline')}
+                onValueChange={(value) => setStatusFilter(value as 'all' | 'online' | 'offline')}
                 className="max-w-full"
               >
                 <TabsList className="max-w-full overflow-x-auto">
