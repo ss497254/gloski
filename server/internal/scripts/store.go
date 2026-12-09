@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/database"
-	"github.com/ss497254/gloski/internal/logger"
 )
 
 // Store persists scripts and per-device targets in the master SQLite database.
@@ -45,28 +44,30 @@ func normalizeParams(params []ScriptParam, scheduled bool) ([]ScriptParam, error
 	if len(params) == 0 {
 		return []ScriptParam{}, nil
 	}
+	// Param names are also the keys the dashboard sends back on a run, so
+	// reject duplicates here rather than letting one silently shadow another.
 	seen := make(map[string]bool, len(params))
-	out := make([]ScriptParam, 0, len(params))
-	for _, p := range params {
-		name := strings.TrimSpace(p.Name)
+	normalized := make([]ScriptParam, 0, len(params))
+	for _, param := range params {
+		name := strings.TrimSpace(param.Name)
 		if !paramNamePattern.MatchString(name) {
-			return nil, fmt.Errorf("%w: invalid parameter name %q (use uppercase letters, digits, underscores)", ErrInvalidScript, p.Name)
+			return nil, fmt.Errorf("%w: invalid parameter name %q (use uppercase letters, digits, underscores)", ErrInvalidScript, param.Name)
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("%w: duplicate parameter name %q", ErrInvalidScript, name)
 		}
 		seen[name] = true
-		if scheduled && p.Required && strings.TrimSpace(p.Default) == "" {
+		if scheduled && param.Required && strings.TrimSpace(param.Default) == "" {
 			return nil, fmt.Errorf("%w: scheduled script parameter %q must have a default value", ErrInvalidScript, name)
 		}
-		out = append(out, ScriptParam{
+		normalized = append(normalized, ScriptParam{
 			Name:     name,
-			Label:    strings.TrimSpace(p.Label),
-			Default:  p.Default,
-			Required: p.Required,
+			Label:    strings.TrimSpace(param.Label),
+			Default:  param.Default,
+			Required: param.Required,
 		})
 	}
-	return out, nil
+	return normalized, nil
 }
 
 func normalizeInput(in SaveInput) (SaveInput, error) {
@@ -317,29 +318,6 @@ func scanScript(row rowScanner) (*Script, error) {
 	return &sc, nil
 }
 
-const targetColumns = `script_id, device_id, desired_state, status, current_job_id,
-	command_override, cwd_override, consecutive_failures, next_restart_at, last_run_at, last_status, last_error`
-
-func scanTarget(row rowScanner) (*Target, error) {
-	var t Target
-	var nextRestart, lastRun sql.NullTime
-	if err := row.Scan(
-		&t.ScriptID, &t.DeviceID, &t.DesiredState, &t.Status, &t.CurrentJobID,
-		&t.CommandOverride, &t.CWDOverride, &t.ConsecutiveFailures, &nextRestart, &lastRun, &t.LastStatus, &t.LastError,
-	); err != nil {
-		return nil, err
-	}
-	if nextRestart.Valid {
-		v := nextRestart.Time
-		t.NextRestartAt = &v
-	}
-	if lastRun.Valid {
-		v := lastRun.Time
-		t.LastRunAt = &v
-	}
-	return &t, nil
-}
-
 // Get loads one script with its targets.
 func (s *Store) Get(id string) (*Script, error) {
 	row := s.db.QueryRow(`SELECT `+scriptColumns+` FROM scripts WHERE id = ?`, id)
@@ -418,184 +396,6 @@ func (s *Store) ListForDevice(deviceID string) ([]Script, error) {
 		}
 	}
 	return out, nil
-}
-
-func (s *Store) targetsForScript(scriptID string) ([]Target, error) {
-	rows, err := s.db.Query(`SELECT `+targetColumns+` FROM script_targets WHERE script_id = ? ORDER BY device_id ASC`, scriptID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	targets := []Target{}
-	for rows.Next() {
-		t, err := scanTarget(rows)
-		if err != nil {
-			return nil, err
-		}
-		targets = append(targets, *t)
-	}
-	return targets, rows.Err()
-}
-
-// GetTarget returns a single script/device target.
-func (s *Store) GetTarget(scriptID, deviceID string) (*Target, error) {
-	row := s.db.QueryRow(`SELECT `+targetColumns+` FROM script_targets WHERE script_id = ? AND device_id = ?`, scriptID, deviceID)
-	t, err := scanTarget(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrTargetNotFound
-		}
-		return nil, err
-	}
-	return t, nil
-}
-
-// UpdateTargetOverrides stores per-device command/cwd overrides on a script target.
-func (s *Store) UpdateTargetOverrides(scriptID, deviceID, commandOverride, cwdOverride string) error {
-	res, err := s.db.Exec(`
-		UPDATE script_targets SET command_override = ?, cwd_override = ?
-		WHERE script_id = ? AND device_id = ?`,
-		strings.TrimSpace(commandOverride), strings.TrimSpace(cwdOverride), scriptID, deviceID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrTargetNotFound
-	}
-	return nil
-}
-
-// SetTargetDesiredState updates desired_state (and optionally resets failure/backoff state on start).
-func (s *Store) SetTargetDesiredState(scriptID, deviceID, desiredState string, resetFailures bool) error {
-	if resetFailures {
-		res, err := s.db.Exec(`
-			UPDATE script_targets
-			SET desired_state = ?, consecutive_failures = 0, next_restart_at = NULL, last_error = ''
-			WHERE script_id = ? AND device_id = ?`,
-			desiredState, scriptID, deviceID)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrTargetNotFound
-		}
-		return nil
-	}
-	res, err := s.db.Exec(`
-		UPDATE script_targets SET desired_state = ? WHERE script_id = ? AND device_id = ?`,
-		desiredState, scriptID, deviceID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrTargetNotFound
-	}
-	return nil
-}
-
-// UpdateTargetRuntime updates runtime columns for a target.
-func (s *Store) UpdateTargetRuntime(scriptID, deviceID string, patch TargetPatch) error {
-	sets := []string{}
-	args := []interface{}{}
-	if patch.Status != "" {
-		sets = append(sets, "status = ?")
-		args = append(args, patch.Status)
-	}
-	if patch.CurrentJobID != nil {
-		sets = append(sets, "current_job_id = ?")
-		args = append(args, *patch.CurrentJobID)
-	}
-	if patch.ConsecutiveFailures != nil {
-		sets = append(sets, "consecutive_failures = ?")
-		args = append(args, *patch.ConsecutiveFailures)
-	}
-	if patch.NextRestartAt != nil {
-		sets = append(sets, "next_restart_at = ?")
-		if *patch.NextRestartAt == nil {
-			args = append(args, nil)
-		} else {
-			args = append(args, (*patch.NextRestartAt).UTC())
-		}
-	}
-	if patch.LastRunAt != nil {
-		sets = append(sets, "last_run_at = ?")
-		args = append(args, patch.LastRunAt.UTC())
-	}
-	if patch.LastStatus != nil {
-		sets = append(sets, "last_status = ?")
-		args = append(args, *patch.LastStatus)
-	}
-	if patch.LastError != nil {
-		sets = append(sets, "last_error = ?")
-		args = append(args, *patch.LastError)
-	}
-	if len(sets) == 0 {
-		return nil
-	}
-	args = append(args, scriptID, deviceID)
-	res, err := s.db.Exec(`UPDATE script_targets SET `+strings.Join(sets, ", ")+` WHERE script_id = ? AND device_id = ?`, args...)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrTargetNotFound
-	}
-	return nil
-}
-
-// ListServiceTargets returns every target belonging to a service script,
-// including disabled services that still have an active or desired run so the
-// reconciler can stop them cleanly.
-func (s *Store) ListServiceTargets() ([]ServiceTarget, error) {
-	all, err := s.List()
-	if err != nil {
-		return nil, err
-	}
-	var out []ServiceTarget
-	for _, sc := range all {
-		if sc.Kind != KindService {
-			continue
-		}
-		for _, t := range sc.Targets {
-			if !sc.Enabled && t.DesiredState == DesiredStopped &&
-				t.Status != TargetRunning && t.Status != TargetRestarting && t.Status != TargetBackoff {
-				continue
-			}
-			out = append(out, ServiceTarget{Script: sc, Target: t})
-		}
-	}
-	return out, nil
-}
-
-// ListDueScheduled returns enabled task scripts whose schedule is due at now.
-func (s *Store) ListDueScheduled(now time.Time) ([]Script, error) {
-	all, err := s.List()
-	if err != nil {
-		return nil, err
-	}
-	var out []Script
-	for _, sc := range all {
-		if sc.Kind != KindTask || !sc.Enabled || strings.TrimSpace(sc.Schedule) == "" {
-			continue
-		}
-		due, err := Due(sc.Schedule, sc.LastScheduledAt, now)
-		if err != nil {
-			logger.Warn("Scheduled script %s skipped: invalid schedule %q: %v", sc.ID, sc.Schedule, err)
-			continue
-		}
-		if !due {
-			continue
-		}
-		out = append(out, sc)
-	}
-	return out, nil
-}
-
-// MarkScheduled records when a scheduled script was last triggered.
-func (s *Store) MarkScheduled(scriptID string, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE scripts SET last_scheduled_at = ? WHERE id = ?`, at.UTC(), scriptID)
-	return err
 }
 
 // AnyExclusive reports whether any script in scriptIDs is marked exclusive.
