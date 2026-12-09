@@ -106,11 +106,12 @@ in `docs/wip/goals.md`.
   return 403; add the origin under Settings, Allowed origins (or `*` to turn the
   check off). `GLOSKI_ALLOWED_ORIGINS` still works but pins the setting.
 
-## Current state (2026-12-01)
+## Current state (2026-12-09)
 
 `main` has local commits not yet pushed to `origin/main`.
 
-The master is now one self-contained binary (2026-12-02, not yet committed).
+The master is now one self-contained binary (2026-12-02, committed in
+`10ba8e6`).
 `server/internal/webui` embeds the built dashboard; `make build` builds the
 frontend first, copies it to `server/internal/webui/dist` (gitignored except
 `.gitkeep`) and then compiles `bin/gloski`, so a copied binary serves the
@@ -126,11 +127,14 @@ shows the listen address, data directory, config file, local-agent state and
 embedded-dashboard source read-only. `make start` builds and runs the binary on
 port 1234 with `./data`, using `data/master.pid`; `make stop` stops that PID.
 
-The docs map is written: glossary, HTTP API reference, data model,
-where-to-change-what, and a `CONTRIBUTING.md` that matches the main-only
-workflow. The files service is split by operation, agent file handling lives in
-`agent_files.go`, and delete and rename share one protected-path tree check:
-both refuse a protected root and anything below it, except under `/tmp`.
+The docs map is written: design pages for behaviour, flow and architecture
+(architecture, backend, frontend, tower, glossary, HTTP API, data model,
+responsive design, SDK), with source paths, symbols and tunables kept in
+`implementation-notes.md`, plus where-to-change-what and a `CONTRIBUTING.md`
+that matches the main-only workflow. The files service is split by operation,
+agent file handling lives in `agent_files.go`, and delete and rename share one
+protected-path tree check: both refuse a protected root and anything below it,
+except under `/tmp`.
 
 File contents no longer travel on the gRPC stream. A download or upload sends a
 `FileTransfer` with a one-time id, and the agent makes one HTTP request to
@@ -140,7 +144,7 @@ lifecycle. Listing, stat, rename, delete and the editor's small text reads stay
 on gRPC.
 
 Job output is one file per job under `<data_dir>/job-logs/` (not in the
-database, not backed up; built 2026-12-03, not yet committed), capped at 10 MB
+database, not backed up; built 2026-12-03), capped at 10 MB
 each, and a daily maintenance pass runs job/check/metric
 pruning plus nightly SQLite + join-token backups (`<data_dir>/backups/`). A
 backup can be restored offline with `gloski -restore <snapshot>`; a lock on
@@ -152,10 +156,10 @@ backoff and crash-loop protection) are in (`server/internal/scripts/`, `/scripts
 along with live job-log WebSocket deltas (`job.log`), tail-first HTTP log
 pagination, and plain offline reasons (`offline_since`, `offline_reason`).
 
-Hot paths were trimmed on 2026-11-29 (not yet committed). Heartbeats only touch
+Hot paths were trimmed on 2026-11-29. Heartbeats only touch
 memory on the master: `fleet.Registry` keeps live stats in memory only and
 writes `last_seen` on disconnect and when the master stops. Since 2026-12-03
-(not yet committed) metric samples and check results are in memory too, and
+metric samples and check results are in memory too, and
 migration 3 dropped their tables. The agent reads host stats once per heartbeat (no background
 collector) and gathers job output into chunks of up to 32 KB or 100 ms. The
 process list reads one `/proc` file per process and fills owner and command
@@ -166,9 +170,10 @@ from `7f86d0a` and `ab0abad` are in. A stale agent is refused as incompatible
 and the master installs its own build over it. The schema has a baseline
 migration (v1), v2 for `deployments.connect_diag`, v3 that drops the
 fast-changing tables (2026-12-03) and v4 that drops the disconnect policy and
-detached columns, and `ProtocolVersion` is 2.
+detached columns.
 
-Agents die without the master (2026-12-03, not yet committed or live-tested).
+Agents die without the master (2026-12-03, committed in `10ba8e6` and
+live-tested).
 An agent that cannot reach the master for longer than the grace period (tower
 setting `agent_grace`, default 300 s, 60 s minimum, env
 `GLOSKI_MASTER_AGENT_GRACE`) stops every job, service and terminal it started
@@ -182,7 +187,7 @@ reconciler whatever its restart policy. The install script stops services left
 running by protocol 1 agents once, in its replace phase.
 
 Web-first settings, health checks and error codes (2026-12-03, slim-master
-batch 4, not yet committed or live-tested). The config file keeps only startup
+batch 4, committed in `10ba8e6` and live-tested). The config file keeps only startup
 fields (`data_dir`, `host`, `port`, `master.agent_grpc_port`, `master.web_dir`,
 `master.local_agent`, `api_key`, `jwt_public_key_file`); `gloski setup` writes
 only those. Every live setting, now including `heartbeat_interval`,
@@ -222,8 +227,8 @@ committed:
   view) and 7 (direct device-to-device with fallback, `direct_transfers`
   setting) are built and live-tested (API and browser; the fallback is covered
   by unit tests only, because this container cannot isolate a network); the
-  whole plan is built, nothing is committed yet)
-- `code-quality-plan.md` (Batches 1–5 are done; batch 6 is next)
+  whole plan is built and committed in `10ba8e6` and `05d1757`)
+- `code-quality-plan.md` (Batches 1–5 are done; batch 6, the lint gate, is parked because `golangci-lint` is not installed here; batch 7, a behavior-preserving readability pass, is built and verified: six large Go files split, duplicated settings/formatters/helpers merged, SettingsPage split into a hook and cards, docs and tests green, 26/26 UI checks pass)
 - `roadmap.md` (step 1 remaining items, then steps 2–4)
 - `reliability-plan.md` (master-owned agent lifecycle and test SSH server notes)
 - `bug-backlog-plan.md` (value-rated defects; batches 1–4 committed in `8a4ff79`, batch 5 parked)
@@ -302,7 +307,7 @@ is only the steps.
 Anything a skill runs is a script in `scripts/` or a `make` target, so it works
 from any harness and by hand. When a procedure changes, change the skill.
 
-Logging and tracing (built 2026-11-29, not yet committed; plan in
+Logging and tracing (built 2026-11-29; plan in
 `docs/wip/logging-plan.md`). The owner chose logs stored inside Gloski, no
 external service, and "actions and failures" at the default level.
 

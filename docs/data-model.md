@@ -1,8 +1,9 @@
 # Data model
 
 All durable fleet state is in the master's SQLite database. Agents keep no
-durable fleet state: credentials, running jobs, terminals and buffered output
-live only in memory, and every process an agent starts ends with it.
+fleet database: a remote device holds only the small install config the master
+wrote (master URL, join token, name), while running jobs, terminals and
+buffered output live only in memory. Every process an agent starts ends with it.
 
 ## Where the data lives
 
@@ -22,11 +23,10 @@ The database opens with WAL, `busy_timeout=5000`, foreign keys on,
 
 ## Migrations
 
-`schema_migrations(version, applied_at)` records the applied versions;
-`LatestVersion()` is the highest the master knows. Migration 1 is a baseline
+`schema_migrations(version, applied_at)` records the applied versions, and the
+master treats the highest one as current. Migration 1 is a baseline
 that creates every table and index in its current form. Later schema changes
-append version 2, 3, … to `server/internal/database/migrations.go`; never edit
-the baseline.
+append the next numbered migration; never edit the baseline.
 
 ## Tables in use
 
@@ -82,19 +82,17 @@ Statuses: `pending` (record created), `running` (install succeeded),
 These change every few seconds and are cheap to rebuild, so the master keeps
 them in memory only. They start empty after a master restart.
 
-- **Check results** (`internal/checks/store.go`): the newest 20 runs per
-  `(check_id, device_id)` pair, each with `status` (`ok`, `warning`,
-  `critical`, `skipped`, `unknown`), one summary line, ordered details,
-  `ran_at`, duration and the check's interval. Staleness is
-  `now - ran_at > 2 × interval`. A check that does not apply records
-  `skipped`; one that never ran has no entry. Native probes
+- **Check results**: the newest 20 runs per `(check_id, device_id)` pair, each
+  with `status` (`ok`, `warning`, `critical`, `skipped`, `unknown`), one
+  summary line, ordered details, `ran_at`, duration and the check's interval.
+  Staleness is `now - ran_at > 2 × interval`. A check that does not apply
+  records `skipped`; one that never ran has no entry. Native probes
   (`GLOSKI_PROBES`) store one aggregated result per (device, check, interval).
-- **Metric samples** (`internal/metrics/store.go`): at most one value per
-  (device, metric) every ten seconds, for the last hour. Metric names are
-  `cpu`, `memory`, `swap`, `load1`, `network_rx`, `network_tx` and
-  `disk:<mount_point>`; values are % for CPU, memory, swap and disks, load1,
-  and bytes/sec for network rates.
-- **Live device stats** (`internal/fleet`): the latest heartbeat per device.
+- **Metric samples**: at most one value per (device, metric) every ten
+  seconds, for the last hour. Metric names are `cpu`, `memory`, `swap`,
+  `load1`, `network_rx`, `network_tx` and `disk:<mount_point>`; values are %
+  for CPU, memory, swap and disks, load1, and bytes/sec for network rates.
+- **Live device stats**: the latest heartbeat per device.
 
 Removing a device drops its entries from all three. Migration 3 dropped the
 `check_results`, `metric_samples` and `agent_job_logs` tables and
@@ -179,7 +177,8 @@ earlier versions is no longer read or written.
 
 Key/value overrides (`log_level`, `observability_level`, `device_timeout`,
 `deploy_timeout`, `agent_grpc_url`, `agent_grace`, `heartbeat_interval`,
-`ssh_key_file`, and `allowed_origins` and `probes` as JSON) saved via
+`ssh_key_file`, `direct_transfers`, and `allowed_origins` and `probes` as
+JSON) saved via
 `PATCH /api/tower/settings` and re-applied when the master starts. A key
 pinned by the config file or environment is neither loaded nor written.
 

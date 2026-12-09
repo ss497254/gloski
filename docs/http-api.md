@@ -2,8 +2,8 @@
 
 The browser talks only to the master. Device calls
 (`/api/devices/{id}/api/*`) are translated into gRPC commands on that device's
-agent stream. Web routes are in [frontend.md](frontend.md); agent transport is
-described in [backend.md](backend.md).
+agent stream. Web routes are in [frontend.md](frontend.md); the agent-side
+transport port is described at the end of this page.
 
 Base URL: the dashboard origin, for example `http://127.0.0.1:8080`.
 
@@ -40,7 +40,7 @@ rewrites `Host`.
 
 The SPA fallback knows the browser's routes. A known route returns `200` with
 `index.html`; an unknown extensionless path returns `404` **with the SPA body**
-so the browser can render its own not-found page. Missing assets and unknown
+so the app loads and redirects to the dashboard. Missing assets and unknown
 `/api/*` paths return `404` without the SPA.
 
 ## Request logs and tracing
@@ -79,7 +79,7 @@ Route is **auth**.
 
 A `LogEntry` has `id`, `time`, `level`, `source`, optional `device_id`,
 `trace` and `code`, `msg`, `kind` (`log` or `span`), `span_id`, and `attrs` (the remaining
-attributes as a JSON object, for example `kind`, `request`, `job`, `exit_code`,
+attributes as a JSON object, for example `request`, `job`, `exit_code`,
 `error`). Master and agent lines
 are in the same list. Agent lines arrive in batches every 2 seconds, so they
 can trail the master's by a moment. Lines are kept for 7 days, up to 500,000.
@@ -105,8 +105,8 @@ Errors are always the **error** shape.
 A failure with a known cause carries a stable snake_case `code`: in the error
 body next to `error`, as the `code` attribute on the `api` log line and its
 span, and on lifecycle log lines. The Logs page filters by it
-(`/logs?code=<code>`). The list and a comment per code are in
-`server/internal/errcode/errcode.go`.
+(`/logs?code=<code>`). Each code is defined with a comment in the master's
+error-code package; the path is in [implementation-notes.md](implementation-notes.md).
 
 | Code | Meaning |
 |---|---|
@@ -438,8 +438,8 @@ shared across viewers; a non-empty `title` on reattach updates it.
 - Every browser attached to the same session sees shared output and any viewer
   may type. Closing one browser's socket removes only that viewer; the shared
   PTY keeps running. The socket closes for that viewer when the shell exits.
-- `GET /api/devices/{id}/api/terminals` lists live sessions with `title`, start
-  and detach times. `POST /api/devices/{id}/api/terminals/{sessionId}/close`
+- `GET /api/devices/{id}/api/terminals` lists live sessions with `id`, `title`,
+  `cwd` and `started_at`. `POST /api/devices/{id}/api/terminals/{sessionId}/close`
   ends one explicitly.
 - The socket fails with `502` before the upgrade when the agent is offline.
 
@@ -452,7 +452,7 @@ JSON subscription frames (`{"action":"subscribe"|"unsubscribe","topics":["fleet:
 and sends text JSON events:
 
 1. `{"type":"snapshot","devices":[Device]}` immediately on connect.
-2. `{"type":"devices","devices":[Device]}` only when fleet membership, status, deployment, or policy changes (never on routine heartbeats).
+2. `{"type":"devices","devices":[Device]}` only when fleet membership, status or deployment changes (never on routine heartbeats).
 3. `{"type":"notification", ...}` globally.
 4. `{"type":"script.updated"|"script.deleted", ...}` only to `scripts` subscribers.
 5. `{"type":"device.stats","device_id":"...","stats":Stats}` only to `stats:<deviceId>` or `fleet:stats` subscribers (immediately on subscribe, and every 2 seconds from connected agents while subscribed; reverts to default 10-second idle heartbeats when unsubscribed).

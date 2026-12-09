@@ -53,7 +53,7 @@ gloski/
 └── CONTRIBUTING.md  # This file
 ```
 
-See [docs/frontend.md](docs/frontend.md) and [docs/backend.md](docs/backend.md) for detailed architecture. For the vocabulary, the HTTP contract and the common change paths, start with the [glossary](docs/glossary.md), [HTTP API](docs/http-api.md), [data model](docs/data-model.md) and [where to change what](docs/where-to-change-what.md).
+See [docs/frontend.md](docs/frontend.md) and [docs/backend.md](docs/backend.md) for detailed architecture. For the vocabulary, the HTTP contract and the common change paths, start with the [glossary](docs/glossary.md), [HTTP API](docs/http-api.md), [data model](docs/data-model.md) and [where to change what](docs/where-to-change-what.md). Exact source locations, symbols and tunables live in [implementation-notes.md](docs/implementation-notes.md).
 
 ## Code Style
 
@@ -221,6 +221,8 @@ Code changes are not done until the matching docs are true:
 - New term or a renamed concept: update [docs/glossary.md](docs/glossary.md).
 - Moving where a kind of change belongs: update
   [docs/where-to-change-what.md](docs/where-to-change-what.md).
+- Changing a source location, symbol or tunable named in the docs: update
+  [docs/implementation-notes.md](docs/implementation-notes.md).
 
 ## Need Help?
 

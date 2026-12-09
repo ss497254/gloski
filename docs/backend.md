@@ -16,7 +16,7 @@ and source locations, symbols and tunables in
 | HTTP/WebSocket server | Browser API, SPA serving, and the agent transfer endpoint |
 | gRPC stream | One long-lived connection per device, carrying all commands and results |
 | SSH installer | In-process deployment, start, stop and removal of remote agents |
-| SQLite database | Master-owned durable state, versioned by migrations (baseline v1) |
+| SQLite database | Master-owned durable state, versioned by migrations |
 | PTY | Terminal sessions on devices |
 | Structured logging | Log lines from master and agents, correlated by trace ID |
 
@@ -31,7 +31,7 @@ and source locations, symbols and tunables in
 | Master | Tailnet discovery | Reads tailnet peers directly from the local daemon |
 | Master | Jobs, checks, metrics, actions | Persists jobs, scripts and the action/undo log; keeps check results and metric samples in memory |
 | Master | Reconciler & scheduler | Keeps managed services at their desired state and runs schedules; offline devices are skipped with a reason |
-| Master | Maintenance | Prunes finished jobs and old check/metric data, creates nightly database and join-token backups |
+| Master | Maintenance | Prunes finished jobs, trims check and metric history, creates nightly database and join-token backups |
 | Master | Restore | Offline `gloski -restore` verifies a snapshot and swaps in the database and join token; a data-dir lock prevents restore while serving |
 | Agent | Runtime | Runs jobs, handles small file ops and transfers, owns PTY sessions, runs probes and host tools, collects stats, forwards log lines |
 
@@ -42,14 +42,16 @@ and source locations, symbols and tunables in
 2. The master starts its local agent as a supervised child process.
 3. Remote agents are installed over SSH with binaries embedded in the master.
 4. An agent opens the stream, registers its identity and build, and receives a
-   device token and its initial policies.
+   device token, heartbeat interval, master grace period and any jobs to
+   resume.
 5. The master binds the stream to the device and starts accepting commands.
 6. The agent sends heartbeats with its latest stats. The master keeps the
-   newest values in memory for live views, persists bounded samples, triggers
-   due probes when a view is active, and fans stats out to subscribers.
-7. On a dropped stream the agent reconnects with backoff, reports the jobs and
-   sessions it still holds, and replays missing output. An unhealthy local
-   session is replaced by the master.
+   newest values and bounded samples in memory for live views and history,
+   triggers due probes when a view is active, and fans stats out to
+   subscribers.
+7. On a dropped stream the agent reconnects with backoff, reports the jobs it
+   still holds, and replays missing output. An unhealthy local session is
+   replaced by the master.
 
 ## Request flows
 
@@ -58,11 +60,11 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
 ```
 
 - **Stats** — heartbeat → in-memory latest value and live fan-out, with bounded
-  samples written for history charts. Live stats are pushed only while a view
-  is subscribed; idle heartbeats continue.
+  samples kept in memory for history charts. Live stats are pushed only while a
+  view is subscribed; idle heartbeats continue.
 - **Native probes** — configured on the master, requested on the heartbeat path,
   run by the agent with TCP/HTTP/DNS/TLS checks, aggregated in a bounded window
-  and written as check results. Probes pause when no dashboard view is active.
+  and kept as check results. Probes pause when no dashboard view is active.
 - **Jobs** — a browser request creates a master-owned job, the agent executes
   it, and output is gathered into sequenced chunks. The master appends
   output to one file per job, caps it, and pushes live deltas alongside tail-first HTTP
@@ -79,30 +81,24 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
   one-time transfer ID and one HTTP request on the agent port. Bytes never
   share the terminal or job lanes, and an upload replaces its target only when
   the whole body arrives.
-  Copy and move on one device are `FILE_OP_COPY` / `FILE_OP_MOVE` requests with
-  a `conflict` mode, handled by `internal/files/copy.go` on the agent: a move
-  is a rename, falling back to copy-then-delete across filesystems (`EXDEV`),
-  and a copy is built under `<target>.gloski-part` and renamed into place. The
-  master sends one request per item with a 2-hour timeout
-  (`master/device_files.go`, `POST .../files/copy`).
-  A copy or move between devices is a background operation
-  (`master/file_ops.go` keeps them in memory and publishes `file_op.updated`;
-  `master/file_ops_run.go` does the work). The master walks the source with
-  `FILE_OP_LIST` (entries carry `mode` and `link_target`), creates folders on
-  the target with `FILE_OP_MKDIR` plus `meta` (a copy target, checked against
-  the protected paths), recreates links with `FILE_OP_SYMLINK`, sets folder
-  modes and times with `FILE_OP_SET_META` after their contents, and sends each
-  file one of two ways. Direct: `ServeTransfer` to the source opens a one-shot
-  listener (`internal/peertransfer`) and replies with port and addresses;
-  `PullTransfer` to the target fetches it, sends `TransferProgress` and one
-  `PullTransferResult` (`not_started` when no address answered). Master:
-  a download `FileTransfer` from the source joined in one pipe to an upload
-  `FileTransfer` with `meta` to the target, which writes the part file
-  (`files.ReceiveCopy`) and keeps mode and time. `not_started` switches the
-  rest of the operation to the master path.
+  Copy and move on one device are agent requests with a conflict mode: a move
+  is a rename, falling back to copy-then-delete across filesystems, and a copy
+  is built under a part name and renamed into place. The master sends one
+  request per item with a long timeout.
+  A copy or move between devices is a background operation on the master,
+  published on the fleet WebSocket. The master walks the source, creates
+  folders and links on the target, sets folder modes and times after their
+  contents, and sends each file one of two ways. Direct: the source serves a
+  one-shot listener and the target pulls the file from the reported addresses.
+  Master: a download from the source is joined in one pipe to an upload to the
+  target, which writes the part file and keeps mode and time. A direct failure
+  switches the rest of the operation to the master path. Source locations and
+  the request names are in
+  [implementation-notes.md](implementation-notes.md).
 - **Terminal** — keystrokes and resize frames go to the agent; PTY output comes
-  back into bounded per-session buffers. Sessions belong to the device and can
-  be attached by multiple browsers, with recent output replayed on attach.
+  back into bounded per-session buffers. Sessions belong to the agent process
+  and can be attached by multiple browsers, with recent output replayed on
+  attach.
 
 ## Logging and tracing
 
@@ -125,22 +121,24 @@ are capped and redacted; file contents and uploads are never logged.
 
 ## State
 
-All durable state lives in the master's SQLite database (WAL mode, foreign keys
-on, immediate transactions):
+Durable state lives in the master's SQLite database (WAL mode, foreign keys on,
+immediate transactions); fast-changing check and metric data lives beside it in
+memory:
 
 | Concern | Contents |
 |---|---|
-| Devices and deployments | Identity, status, cached stats, SSH install records |
-| Jobs and logs | Master-owned runs, byte-indexed streamed output |
+| Devices and deployments | Identity, status, SSH install records |
+| Jobs and logs | Master-owned runs and their metadata; output kept in files |
 | Scripts and targets | Saved tasks, schedules, services, per-device desired state |
-| Checks and metrics | In-memory check results and 1-hour metric samples |
+| Checks and metrics | In-memory check results and a bounded window of metric samples |
 | Actions and settings | Undoable device actions and live settings overrides |
 | Migrations | Applied schema versions |
 
-Agents hold no durable fleet state; credentials, running jobs, terminal sessions
-and buffered output live only in memory. Every process an agent starts ends
-with it: past the master grace period without the master, the agent stops its
-jobs, services and terminals and exits.
+Agents hold no fleet database; a remote device holds only the small install
+config the master wrote (master URL, join token, name), while running jobs,
+terminal sessions and buffered output live only in memory. Every process an
+agent starts ends with it: past the master grace period without the master, the
+agent stops its jobs, services and terminals and exits.
 
 ## Configuration
 
@@ -151,15 +149,8 @@ See [Control Tower](tower.md) for the complete reference and
 
 ## Build and test
 
-```bash
-cd server
-go test ./...
-go vet ./...
-```
-
-Build with `make build` from the repository root to produce one binary with
-the dashboard and agent builds for several architectures inside it.
-`make build-server` skips the frontend and embeds whatever
-`server/internal/webui/dist/` holds from the last `make build-web`. Generated
-protobuf code is checked in, so a protobuf compiler is only needed after
-editing the protocol definition.
+`make build` produces one binary with the dashboard and agent builds for
+several architectures inside it. Generated protobuf code is checked in, so a
+protobuf compiler is only needed after editing the protocol definition. Test
+commands and the build variants are in
+[implementation-notes.md](implementation-notes.md).

@@ -10,24 +10,26 @@ changes.
 | Area | Where |
 |---|---|
 | Master HTTP API, dashboard summary, self-test, lifecycle loop | `server/internal/master/` |
-| Master-side gRPC agent stream & command dispatch | `server/internal/master/agentstream/` |
+| Master-side gRPC agent stream & command dispatch | `server/internal/master/agentstream/` (`server.go` stream, `commands.go` jobs, `policy.go` grace/stats pushes, `device_commands.go` device work, `requests.go` send/wait plumbing) |
 | Device-side agent runtime (jobs, files, transfers, terminal, probes) | `server/internal/agent/` |
 | gRPC protocol definitions and generated code | `server/proto/agentv1/` |
 | SQLite migrations (baseline v1) | `server/internal/database/` |
 | Devices, deployments, and fleet events | `server/internal/fleet/` |
 | SSH installation and scripts | `server/internal/provisioning/`, `server/internal/agentdist/` |
-| Jobs, checks/probes, metrics, actions | `server/internal/jobs/`, `server/internal/checks/`, `server/internal/metrics/`, `server/internal/actions/`, `server/internal/scripts/` |
-| Filesystem policy & operations | `server/internal/files/` |
+| Jobs, checks/probes, metrics, actions | `server/internal/jobs/` (`store.go` state, `logs.go` output, `queries.go` lists), `server/internal/checks/`, `server/internal/metrics/`, `server/internal/actions/`, `server/internal/scripts/` (`store.go` definitions, `targets.go` per-device state) |
+| Filesystem policy & operations; direct device-to-device transfers | `server/internal/files/`, `server/internal/peertransfer/` |
 | System stats collection | `server/internal/system/` |
 | Config defaults and env overrides; which live settings a file or env var pins | `server/internal/config/` (`pins.go`) |
-| Live settings (Settings page) | `server/internal/master/tower_settings.go`, `web/src/features/dashboard/pages/SettingsPage.tsx` |
+| Live settings (Settings page) | `server/internal/master/tower_settings.go`, `tower_settings_validate.go`, `web/src/features/dashboard/hooks/useSettingsForm.ts`, `web/src/features/dashboard/components/settings/`, `web/src/features/dashboard/pages/SettingsPage.tsx` |
 | Error codes (API body, logs, health lines) | `server/internal/errcode/errcode.go` |
-| Health checks: self-test, Network & SSH, SSH access per device | `server/internal/master/selftest.go`, `health.go`, `health_access.go`, `server/internal/provisioning/probe.go` (`Access`) |
+| Health checks: self-test, Network & SSH, SSH access per device | `server/internal/master/selftest.go`, `selftest_checks.go`, `health.go`, `health_access.go`, `server/internal/provisioning/probe.go` (`Access`) |
 | Logging setup, log storage and the logs endpoint | `server/internal/logger/`, `server/internal/logstore/`, `server/internal/master/logs.go` |
-| Instrumentation level, spans and caller capture | `server/internal/observability/`, `server/internal/logger/span.go`, `server/internal/httpapi/logging.go`, `server/internal/master/tower_settings.go` |
+| Instrumentation level, spans and caller capture | `server/internal/observability/`, `server/internal/logger/span.go`, `server/internal/httpapi/logging.go`, `server/internal/master/tower_settings.go`, `tower_settings_validate.go` |
 | Backup and offline restore | `server/internal/master/backup.go`, `restore.go`, `maintenance.go`, `cmd/gloski/main.go` |
 | Frontend router, navigation, pages, and feature modules | `web/src/App.tsx`, `web/src/app/`, `web/src/features/` |
 | Frontend API clients | `web/src/shared/api/`, `web/src/shared/tower/` |
+| Shared UI primitives | `web/src/ui/` (add with `scripts/add-shadcn.sh`) |
+| Embedded dashboard assets | `server/internal/webui/` |
 
 ## Common workflows
 

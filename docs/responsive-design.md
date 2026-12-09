@@ -23,14 +23,19 @@ side there.
 
 ## Layout patterns
 
+- **Spacing and type:** start compact on phones and step up padding, gaps and
+  heading size at the primary breakpoint.
 - **Navigation:** below `md`, the sidebar becomes a slide-over drawer opened
   from a compact header; it closes on route change or Escape.
 - **Page structure:** titles and actions wrap on narrow screens and sit inline
   on desktop. Text truncates or clamps rather than pushing a page sideways.
 - **Two-panel views:** on phones, switch between list and detail with a back
   button instead of squeezing both panels together.
-- **Device workspace:** tabs stay in a single horizontally scrolling row;
-  labels are never truncated or wrapped onto a second row.
+- **Action labels:** secondary labels on toolbar buttons may hide on phones,
+  leaving an icon with an accessible label; the full text returns on desktop.
+- **Device workspace:** tabs stay in a single horizontally scrolling row, and
+  the active tab scrolls into view; labels are never truncated or wrapped onto
+  a second row.
 - **Cards:** stack action buttons under text on phones, then switch to a row
   when space allows.
 - **Tables:** scroll inside a bounded container with sticky headers rather than

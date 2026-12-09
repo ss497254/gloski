@@ -1,28 +1,19 @@
 # Frontend Architecture
 
-The dashboard is a React 19 single-page app served by the master from
-`web/dist`. The browser only talks to the master; device calls are proxied to
-agents over gRPC.
-
-## Tech stack
-
-| Technology | Purpose |
-|---|---|
-| React 19 + TypeScript | UI |
-| Vite | Dev server and production build |
-| TailwindCSS v4 | Styling via semantic theme tokens |
-| shadcn/ui + Radix | UI primitives (buttons, cards, tables, badges, alerts, dialogs, menus, tooltips) |
-| Zustand + Valtio | Persisted UI settings and reactive fleet device state |
-| lucide-react | Icons |
-| xterm.js | Terminal emulator |
-| Chart.js | Device metric history charts |
+The dashboard is a React single-page app built with TypeScript and Vite;
+the concrete library list is in
+[implementation-notes.md](implementation-notes.md). The master serves its
+embedded build, or a directory on disk when `master.web_dir` is set explicitly.
+The browser only talks to the master; device calls are proxied to agents over
+gRPC.
 
 ## UI primitives and conventions
 
-Shared UI primitives live in `web/src/ui/`. Always add new primitives with
-`scripts/add-shadcn.sh <name>` from the repository root — never call the
-shadcn CLI directly, because it overwrites customized badge status variants and
-breaks import conventions. Build-time and review tests enforce these rules.
+Shared UI primitives form the dashboard's component vocabulary; the source map
+in [where-to-change-what.md](where-to-change-what.md) says where they live and
+how to add one. Never call the shadcn CLI directly — it overwrites customized
+badge status variants and breaks import conventions. Build-time and review
+tests enforce these rules.
 
 Prefer shared primitives and shared status indicators over hand-rolled markup
 so device and check states look consistent across the sidebar, tables,
@@ -37,8 +28,8 @@ dashboard cards, and device pages.
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
 | `/health` | Fleet health verdict and per-device check matrix first, then the master self-test (each failing line with a "what to do"; a failure caused by a failed parent is shown muted under it), then the on-demand SSH access check per deployed device with its "checked at", with copyable reports |
 | `/logs` | Master and agent log lines: search, filters in the URL (including error `code`), live refresh, older lines on scroll, "show whole trace" and "same error code" |
-| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (including per-mount disk & load) on a real time axis with 5m/30m/1h ranges, disks & filesystems, host & network interfaces |
-| `/devices/:deviceId/files` | File browser and editor: multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
+| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (CPU, memory, per-mount disk, load, network in and out) on a real time axis with 5m/30m/1h ranges, disks & filesystems, host & network interfaces |
+| `/devices/:deviceId/files` | File browser, preview and editor: inline image/audio/video/PDF preview, multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
 | `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |
@@ -79,31 +70,37 @@ dashboard cards, and device pages.
   `Escape` on the list; `Ctrl/Cmd`-click toggles and `Shift`-click selects a
   range. On desktop, drag items onto a folder row or a breadcrumb to move them;
   hold `Ctrl`/`Alt` to copy (the target shows "Move here" / "Copy here"). The
-  clipboard (`stores/files.ts`, `lib/clipboard.ts`) remembers the source device.
-  One paste path (`hooks/usePaste.ts`) serves the clipboard and drops: a
-  `409 file_exists` opens the conflict dialog; a same-device paste shows a
-  progress toast and per-item failures.
+  clipboard remembers the source device; a copy stays on the clipboard after a
+  paste, while a cut is used up once the move completes and failed items stay
+  to retry. One paste path serves the clipboard
+  and drops: a `409 file_exists` opens the conflict dialog; a same-device paste
+  shows a progress toast and per-item failures.
 - **Files across devices:** Paste on another device than the clipboard's
   (on a phone: copy, switch device with the device switcher, Paste) sends
   `source_device` and the master answers 202 with a background file
   operation. The status bar says when the clipboard is from another device;
-  a cut is cleared once the move starts. Operations live in
-  `stores/fileOps.ts` (helpers in `lib/file-ops.ts`), filled by
-  `GET /api/file-ops` and `file_op.updated` events on the `file_ops` topic
-  (`hooks/useFileOps.ts`); a finished operation that changed the open folder
-  (destination, or the source folder after a move) reloads it. The toolbar's
-  transfers button (spinner and count while any run) opens the transfers
-  panel (`components/TransfersPanel.tsx`): items, source -> target device,
-  byte progress, files done, current file, a "direct" or "via master" badge
-  with the reason for the master path, per-item errors and skips, Cancel.
+  a cut is cleared once the move starts. Operations live in the dashboard's
+  in-memory file-operation store, filled by `GET /api/file-ops` and
+  `file_op.updated` events on the `file_ops` topic; a finished operation that
+  changed the open folder (destination, or the source folder after a move)
+  reloads it. The toolbar's transfers button (spinner and count while any run)
+  opens the transfers panel: items, source -> target device, byte progress,
+  files done, current file, a "direct" or "via master" badge with the reason
+  for the master path, per-item errors and skips, Cancel.
 - **Files split view (desktop only):** the toolbar's split button shows a
-  second, lighter list (`components/SplitPane.tsx`) with its own device
-  picker and folder: browse, Ctrl-click to select, drag. Dragging between the
-  two lists copies (Shift moves); onto a folder row or the list's empty area.
-  Same device uses the same-device copy; two devices start a file operation.
-  Drags record their source pane and device (`dragSource` in
-  `stores/files.ts`, `useDropTarget` in `hooks/useFileDrag.ts`). The second
-  list has no preview, editor, rename or delete; its toggle is remembered.
+  second, lighter list with its own device picker and folder: browse,
+  Ctrl-click to select, drag. Dragging between the two lists copies (Shift
+  moves), onto a folder row or the list's empty area. Same device uses the
+  same-device copy; two devices start a file operation. Drags record their
+  source pane and device. The second list has no preview, editor, rename or
+  delete; its toggle is remembered.
+- **File preview:** choosing a file opens it beside the list on desktop and in
+  place of the list on a phone, with a tab per open file. Images, audio, video
+  and PDFs render inline; text and code open in the editor; an unknown or
+  binary-looking file shows its size with Download and Open as text. A
+  non-media file above the large-file threshold warns first, offering Download
+  instead or Open anyway. On desktop the preview is resizable by dragging its edge or with the
+  arrow, Home and End keys, and can go full screen; Escape leaves full screen.
 - **Files terminal:** "Open in Terminal" on a folder opens a bottom drawer on
   the Files page with a shell in that folder. It keeps no tab, URL or stored
   session; closing the drawer ends the PTY, unlike the persistent Terminal tab.
@@ -128,22 +125,14 @@ pre-paint script applies the saved theme before first render to avoid flash.
 
 ## Verification
 
-```bash
-cd web
-bun run type-check
-bun run format:check
-bun run lint
-bun test
-bun run build
-```
-
-An additional UI check walks every page at desktop and phone size in a headless
-browser. It fails when a page throws, calls a route the master does not have,
-sticks out past the right edge of the screen, or wraps the device tab bar. See
-[implementation-notes.md](implementation-notes.md) for how to run it.
+Type-check, tests, build and the automated UI check run with the commands in
+[implementation-notes.md](implementation-notes.md). The UI check walks every
+page at desktop and phone size in a headless browser and fails when a page
+throws, calls a route the master does not have, sticks out past the right edge
+of the screen, or wraps the device tab bar.
 
 The production build is served directly by the master. The SPA fallback knows
 the browser's route list: known routes return `200`, unknown extensionless paths
-return `404` while still rendering the app's not-found view, and missing assets
-or `/api/*` paths return `404`. Keep the master's route list aligned with the
-router when adding a page.
+return `404` with the SPA body (the app then redirects to the dashboard), and
+missing assets or `/api/*` paths return `404`. Keep the master's route list
+aligned with the router when adding a page.

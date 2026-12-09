@@ -38,10 +38,9 @@ See [Control Tower](docs/tower.md) for setup and configuration.
 - **Device overview** — live stats, 5m/30m/1h metric history charts, disks, and network interfaces
 - **Device tools** — files, terminal, ad-hoc jobs, saved scripts, schedules, and managed services on any device
 - **Lifecycle** — deploy, stop, and restart agents from the dashboard
-- **Stateless agents** — no agent-side database or credential files; the master
-  holds all state
-- **Fast transport** — one gRPC stream per agent (Unix socket locally, h2c over
-  Tailnet remotely)
+- **Stateless agents** — no agent-side database; the master holds all state
+- **Fast transport** — one gRPC stream per agent (Unix socket locally, h2c on
+  the agent port remotely, over Tailscale, LAN or bridge)
 
 The browser talks only to the master over HTTP/WS. Master and agents use one
 bidirectional gRPC stream; the agent port also carries the plain HTTP requests
@@ -75,9 +74,11 @@ All settings are documented in [docs/tower.md](docs/tower.md).
 - [HTTP API](docs/http-api.md)
 - [Data Model](docs/data-model.md)
 - [Where to Change What](docs/where-to-change-what.md)
+- [Implementation Notes](docs/implementation-notes.md)
 - [Control Tower](docs/tower.md)
 - [Frontend](docs/frontend.md)
 - [Backend](docs/backend.md)
+- [Responsive Design](docs/responsive-design.md)
 - [SDK](docs/sdk.md)
 
 ## Acknowledgements
