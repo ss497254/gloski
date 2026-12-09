@@ -303,30 +303,6 @@ func (d *deployHandlers) deviceTarget(deviceID string) (provisioning.Target, err
 	}, nil
 }
 
-func (t *Tower) deviceTarget(deviceID string) (provisioning.Target, error) {
-	return t.deployAPI.deviceTarget(deviceID)
-}
-
-func (t *Tower) installDevice(ctx context.Context, device *fleet.Device, trustHost bool) (provisioning.Result, error) {
-	return t.deployAPI.installDevice(ctx, device, trustHost)
-}
-
-func (t *Tower) stopDevice(ctx context.Context, device *fleet.Device) (bool, error) {
-	return t.deployAPI.stopDevice(ctx, device)
-}
-
-func (t *Tower) recordAction(deviceID string, action actions.Action, err error) {
-	t.deployAPI.recordAction(deviceID, action, err)
-}
-
-func (t *Tower) diagnoseSSH(ctx context.Context, deployment *fleet.Deployment, result *diagnosis) {
-	t.deployAPI.diagnoseSSH(ctx, deployment, result)
-}
-
-func (t *Tower) diagnoseDevice(ctx context.Context, device *fleet.Device) diagnosis {
-	return t.deployAPI.diagnoseDevice(ctx, device)
-}
-
 // deployErrorCode names a failed install or stop: the code the SSH layer or
 // lifecycle attached, else a plain deploy failure.
 func deployErrorCode(err error) string {

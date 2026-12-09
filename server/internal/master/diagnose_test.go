@@ -110,7 +110,7 @@ func TestDiagnoseSSHUsesDefaultPort(t *testing.T) {
 		Status:    fleet.DeployRunning,
 	}
 	result := &diagnosis{Steps: []diagnosisStep{}}
-	tower.diagnoseSSH(t.Context(), deployment, result)
+	tower.deployAPI.diagnoseSSH(t.Context(), deployment, result)
 
 	found := false
 	for _, step := range result.Steps {

@@ -358,7 +358,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 		dist:          dist,
 		tailnetClient: t.tailnetClient,
 		hasLocalAgent: func() bool { return t.localAgentProcess != nil },
-		deviceTarget:  t.deviceTarget,
+		deviceTarget:  t.deployAPI.deviceTarget,
 		towerInfo:     t.towerInfoPayload,
 		updateConfig:  t.applyTowerSettings,
 		runMaint:      t.runMaintenanceNow,
