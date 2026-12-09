@@ -125,6 +125,8 @@ export function TowerProvider({ children }: { children: ReactNode }) {
           // Once the dashboard is up, the WebSocket reports its own state; do not
           // drop back to the loading screen on a single failed probe.
           if (modeRef.current !== 'tower') setMode('loading')
+          // Back off 2, 4, 8, 16 then 30 s: a master behind a proxy can be
+          // briefly unreachable during a restart, so do not hammer it.
           const delay = Math.min(2000 * 2 ** Math.min(failures - 1, 4), 30000)
           timer = setTimeout(() => void boot(), delay)
           return
@@ -207,7 +209,8 @@ export function TowerProvider({ children }: { children: ReactNode }) {
               listener(event)
             }
 
-            // Fan out to topic subscribers.
+            // Fan out to topic subscribers. One event can serve several
+            // topics: a stats event feeds both its device and the fleet view.
             const topics: string[] = []
             if (event.type === 'device.stats' && event.device_id) {
               topics.push(`stats:${event.device_id}`, 'fleet:stats')

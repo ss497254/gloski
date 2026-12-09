@@ -107,14 +107,17 @@ func (l *lifecycle) tick(now time.Time) {
 				idle = count == 0
 			}
 		}
+		// decide takes connected, outdated, idle in that order. It marks the
+		// state busy whenever it returns a reason, so only one install can be
+		// in flight for a device at a time.
 		reason := state.decide(now, connected, outdated, idle)
-		act := reason != ""
+		shouldInstall := reason != ""
 		l.mu.Unlock()
 
-		if connected && !act && deployment.Status != fleet.DeployRunning {
+		if connected && !shouldInstall && deployment.Status != fleet.DeployRunning {
 			_ = t.fleetSvc.SetDeploymentRunning(deployment.ID, deployment.RemotePID)
 		}
-		if act {
+		if shouldInstall {
 			attrs := []any{"deployment", deployment.ID, "name", deployment.Name, "host", deployment.Host, "reason", reason}
 			if deployment.DeviceID != "" {
 				attrs = append(attrs, logger.KeyDevice, deployment.DeviceID)

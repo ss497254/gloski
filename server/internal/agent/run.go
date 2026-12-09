@@ -342,6 +342,9 @@ func (w *Runtime) send(message *agentv1.AgentMessage) error {
 	return w.stream.Send(message)
 }
 
+// sendHeartbeat keeps the stream alive even when stats are momentarily
+// unavailable: the next tick sends a fresh sample, so a failed read is not a
+// reason to disconnect.
 func (w *Runtime) sendHeartbeat() error {
 	stats, err := w.stats.GetStats()
 	if err != nil {
@@ -358,6 +361,9 @@ func (w *Runtime) sendHeartbeat() error {
 	})
 }
 
+// setStatsStreamInterval replaces the pending interval instead of blocking
+// the command loop. The channel holds one value: if a previous update has not
+// been read yet, drop it so the newest cadence wins.
 func (w *Runtime) setStatsStreamInterval(sec int) {
 	w.mu.Lock()
 	ch := w.statsRateCh

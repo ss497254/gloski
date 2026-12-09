@@ -414,6 +414,8 @@ export function TerminalPage() {
                   tabIndex={activeTab === tab.id ? 0 : -1}
                   onClick={() => setActiveTab(tab.id)}
                   onKeyDown={(event) => {
+                    // Arrow keys wrap around the tab strip; move focus with
+                    // the selection so a keyboard user stays on a tab.
                     const currentIndex = tabs.findIndex((item) => item.id === tab.id)
                     let nextIndex = currentIndex
                     if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length

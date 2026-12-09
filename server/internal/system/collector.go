@@ -280,6 +280,8 @@ func (c *Collector) getMemoryAndSwapStats() (MemoryStats, SwapStats) {
 	memStats.Available = memInfo["MemAvailable"]
 	memStats.Buffers = memInfo["Buffers"]
 	memStats.Cached = memInfo["Cached"]
+	// MemAvailable counts reclaimable buffers and cache as free, so it — not
+	// MemFree — is the right basis for "used". /proc reports it <= MemTotal.
 	memStats.Used = memStats.Total - memStats.Available
 
 	if memStats.Total > 0 {
