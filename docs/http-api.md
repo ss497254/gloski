@@ -75,7 +75,7 @@ Route is **auth**.
 
 | Method | Path | Query | Response |
 |---|---|---|---|
-| `GET` | `/api/logs` | `device` (device ID), `source` (`master` \| `agent`), `level` (lowest level to return: `debug`, `info`, `warn`, `error`), `trace`, `kind` (`log` or `span`), `span_id`, `code` (error code, exact match), `q` (text in the message or attributes), `before` (return lines older than this `id`), `limit` (default 200, max 1000) | wrapped `{"logs":[LogEntry]}`, newest first |
+| `GET` | `/api/logs` | `device` (device ID), `source` (`master` \| `agent`), `level` (lowest level to return: `debug`, `info`, `warn`, `error`), `trace`, `kind` (`log` or `span`), `span_id`, `code` (error code, exact match), `q` (text in the message or attributes), `before` (return lines older than this `id`), `after` (return lines newer than this `id`, oldest first, for live refresh), `limit` (default 200, max 1000) | wrapped `{"logs":[LogEntry]}`, newest first (oldest first with `after`) |
 
 A `LogEntry` has `id`, `time`, `level`, `source`, optional `device_id`,
 `trace` and `code`, `msg`, `kind` (`log` or `span`), `span_id`, and `attrs` (the remaining
@@ -147,6 +147,9 @@ Health checks use further codes for the problem each one reports:
 `tailnet_peer_offline`, `agent_not_root`, `database_unhealthy`,
 `join_token_missing`, `low_disk_space`, `backup_stale`, `master_agent_down`,
 `agent_builds_missing`, `maintenance_failed`, `log_store_unavailable`.
+Dashboard issues and device conditions use `high_cpu`, `high_memory`,
+`task_failed`, `task_abandoned`, `agent_stopped`, `agent_install_pending`
+and `check_results_unavailable` as their `reason`.
 
 ## Public endpoints
 
@@ -174,7 +177,9 @@ All routes are **auth**.
 
 | Method | Path | Response |
 |---|---|---|
-| `GET` | `/api/system/self-test` | wrapped `SelfTestResult`: `status` (`ok`, `warning`, `critical`), ordered `lines` (`key`, `section`, `title`, `status`, `summary`, optional `detail`, `advice`, `code`, `severity`, `depends_on`, `hidden_by`), `generated_at` |
+| `GET` | `/api/system/self-test` | wrapped `SelfTestResult`: `status` (`ok`, `warning`, `critical`), ordered `lines` (`key`, `section`, `title`, `status`, `summary`, optional `detail`, `advice`, `code`, `severity`, `depends_on`, `hidden_by`, `action`), `generated_at`. A failing line's `action` is `{label, kind, device_id?, target?}` — the fix the dashboard renders as a button (`kind` is `navigate`, `device_start`, `device_restart`, `device_trust`, `device_diagnose`, `setting_edit`, `maintenance_run`, `copy_command`, `open_logs` or `probe_run`) |
+| `GET` | `/api/health/probes` | wrapped `probes`: one per configured definition (`id`, `kind`, `target`, `interval`, `timeout`, optional `accepted`, `skip_verify`) each with `devices` (latest result per device: `device_id`, `device_name`, `online`, optional `status`, `summary`, `ran_at`, `duration_ms`, `stale`) |
+| `POST` | `/api/health/probes/run` | **auth**, body `{check_id, device_ids?}`: runs one configured probe now on those devices (all devices when omitted) through the agent check path and stores the result; returns `results` (`device_id`, optional `status`, `summary`, `error`). `400` for an unknown `check_id` |
 | `GET` | `/api/health/access` | wrapped `AccessReport`: the last SSH access check, never runs SSH. `master` (the master's Tailscale lines the device checks depend on), `devices` (`device_id`, `device`, `status`, `checks` as self-test lines, optional `checked_at`), optional `checked_at` |
 | `POST` | `/api/health/access` | runs the SSH access check on every deployed device now (4 at a time, 25 s each; a run within 5 s returns the cached result) and returns the `AccessReport` |
 
@@ -209,7 +214,7 @@ All routes are **auth**.
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| `GET` | `/api/dashboard` | — | wrapped `devices`, `online`, `offline`, `verdict` (counts), `issues`, `check_matrix`, `recent_jobs`, `generated_at` |
+| `GET` | `/api/dashboard` | — | wrapped `devices`, `online`, `offline`, `verdict` (counts), `issues` (`id`, `severity`, `title`, `detail`, optional `advice`, `reason`, `action` as on self-test lines, `device_id`, `evidence`, `since`), `check_matrix` (blocks carry optional `reason` and `action`), `recent_jobs`, `generated_at` |
 | `GET` | `/api/fleet/ws` | — | WebSocket, see below |
 | `GET` | `/api/devices` | — | wrapped `{"devices":[Device]}` |
 | `POST` | `/api/devices/deploy` | `name`, `host`, `user`, `ssh_port` | wrapped `Deployment`; `400` when the master has no builds or validation fails |
@@ -218,7 +223,9 @@ All routes are **auth**.
 | `POST` | `/api/devices/{id}/start` | — | wrapped `{"pid":"...","status":"running"}`; installs over SSH now |
 | `POST` | `/api/devices/{id}/stop` | — | wrapped `{"stopped":<bool>,"status":"stopped"}`; `400` when offline and not deployed over SSH |
 | `POST` | `/api/devices/{id}/trust-host` | — | forgets the stored SSH host key, then starts; same response as start |
-| `POST` | `/api/devices/{id}/diagnose` | — | wrapped `Diagnosis`: `device_id`, `device`, `status`, `headline`, `advice`, `steps`, `generated_at`; `404` when the device does not exist |
+| `POST` | `/api/devices/{id}/diagnose` | — | wrapped `Diagnosis`: `device_id`, `device`, `status`, `headline`, `advice`, `steps` (each optionally with an `action`), `generated_at`; `404` when the device does not exist |
+| `GET` | `/api/devices/{id}/conditions` | — | wrapped `device_id`, `conditions`: named observations (`type` `Ready`, `AgentManaged`, `AgentBuildCurrent`, `SSHReachable` or `StatsFresh`; `status` `true`/`false`/`unknown`, `reason`, `message`, optional `last_transition`, `last_probe`, `action`) computed from cached facts; never probes the device. `404` when the device does not exist |
+| `GET` | `/api/devices/{id}/events` | — | wrapped `device_id`, `events` (newest first, at most 50): aggregated timeline (`type` `Normal`/`Warning`, `reason`, `message`, `source`, `first_at`, `last_at`, `count`, optional `action`) from device actions, problem jobs, failed deployments, the offline transition and failing checks |
 | `GET` | `/api/devices/{id}/actions` | — | wrapped `{"actions":[DeviceAction]}`, newest first, at most 20 |
 | `POST` | `/api/devices/{id}/actions/{actionId}/undo` | — | wrapped `{"undone":true}`; `400` when the action is not reversible or was already undone |
 | `GET` | `/api/devices/{id}/history` | `metric` (empty = all), `range` (default `1h`, capped at `1h`), `limit` | wrapped `{"samples":[MetricSample],"metric":"...","range":"1h0m0s"}`; `400` for a bad range or limit, `404` for an unknown device |
@@ -243,6 +250,19 @@ All routes are **auth**.
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/stop` | — | wrapped `Target` |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/restart` | — | wrapped `Target`; works offline likewise (with an active job the target waits in `restarting` until reconnect, then the old job is cancelled and relaunched) |
 
+A `Script` has `id`, `name`, `kind`, `command`, optional `cwd`, `stop_command`
+and `schedule`, `enabled`, `restart_policy`, `timeout_sec`,
+`confirm_before_run`, `exclusive`, `params`, the service healthcheck fields
+`healthcheck_command` (omitted when empty), `healthcheck_interval_sec` and
+`healthcheck_failures`, optional `last_scheduled_at`, `created_at`,
+`updated_at` and `targets`. A `Target` has `script_id`, `device_id`,
+`desired_state`, `status`, optional `current_job_id` and `last_job_id`
+(kept after the current job clears, so the last run's log stays linked),
+optional `command_override` and `cwd_override`, `consecutive_failures`,
+optional `next_restart_at` and `last_run_at`, optional `last_status` and
+`last_error`, optional `last_health_at`, `health_failures` and optional
+`health_error`.
+
 `verdict` counts matrix blocks as `ok`, `warning`, `critical` and `unknown`.
 These are counts, not a score; stale and never-run blocks are `unknown`.
 
@@ -250,7 +270,8 @@ These are counts, not a score; stale and never-run blocks are `unknown`.
 critical rows first). Each row has `device_id`, `device_name`, `device_status`
 and `cells`, one per group; a cell holds `checks`, one block per known check ID.
 A block has `check_id`, `status`, `summary`, `stale`, `ran_at` and optional
-`details`. Every device also gets built-in blocks for Connectivity, Health,
+`details`, `reason` and `action` (a failing native-probe block offers
+`probe_run` — Run now — for that device). Every device also gets built-in blocks for Connectivity, Health,
 Agent and Jobs, computed from the dashboard's own facts so the matrix is useful
 even with no saved checks. A device with no stored result gets an `unknown`
 block, and stale results keep their status with `stale: true`; neither is
@@ -305,9 +326,11 @@ the agent before any command runs; `start`, `stop` and `restart` use a
 | Method | Path | Body | Response |
 |---|---|---|---|
 | `GET` | `/api/devices/{id}/api/user-services` | — | wrapped `[SystemdUnit]` (`unit`, `load`, `active`, `sub`, `description`), failed and inactive first |
-| `POST` | `/api/devices/{id}/api/user-services/{unit}/{op}` | — | wrapped `{"unit":...,"op":...}`; `op` is `start`, `stop` or `restart` |
+| `POST` | `/api/devices/{id}/api/user-services/{name}/{op}` | — | wrapped `{"unit":...,"op":...}`; `op` is `start`, `stop` or `restart` |
+| `GET` | `/api/devices/{id}/api/user-services/{name}/logs` | — | wrapped `{"name":...,"op":"logs","lines":[...]}`: last 500 journal lines (`journalctl --user -u <unit> -o short-iso`), capped at 64 KB; older agents answer `unsupported operation: logs` |
 | `GET` | `/api/devices/{id}/api/containers` | — | wrapped `[ContainerInfo]` from `podman ps -a --format json`, stopped first |
 | `POST` | `/api/devices/{id}/api/containers/{name}/{op}` | — | wrapped `{"name":...,"op":...,"runtime":...}`; `op` is `start`, `stop` or `restart` |
+| `GET` | `/api/devices/{id}/api/containers/{name}/logs` | — | wrapped `{"name":...,"op":"logs","lines":[...]}`: last 500 lines (`podman logs --tail 500`), capped at 64 KB |
 
 An invalid operation returns `400`. A CLI failure returns `502` with the
 device's own error text (for example a Podman permission error).
@@ -456,7 +479,7 @@ and sends text JSON events:
 2. `{"type":"devices","devices":[Device]}` only when fleet membership, status or deployment changes (never on routine heartbeats).
 3. `{"type":"notification", ...}` globally.
 4. `{"type":"script.updated"|"script.deleted", ...}` only to `scripts` subscribers.
-5. `{"type":"device.stats","device_id":"...","stats":Stats}` only to `stats:<deviceId>` or `fleet:stats` subscribers (immediately on subscribe, and every 2 seconds from connected agents while subscribed; reverts to default 10-second idle heartbeats when unsubscribed).
+5. `{"type":"device.stats","device_id":"...","stats":Stats}` only to `stats:<deviceId>` or `fleet:stats` subscribers (immediately on subscribe, then every 2 seconds for per-device subscribers and every 5 seconds for fleet-wide ones while subscribed; reverts to default 10-second idle heartbeats when unsubscribed).
 6. `{"type":"job.updated"|"job.deleted", ...}` only to `jobs:<deviceId>` subscribers.
 7. `{"type":"job.log","job_id":"...","delta":{"start_offset":...,"end_offset":...,"data":...}}` only to `job_logs:<jobId>` subscribers.
 8. `{"type":"file_op.updated","operation":FileOperation}` only to `file_ops` subscribers: one per known operation on subscribe, then at most two a second per running operation, and at once on every state change.

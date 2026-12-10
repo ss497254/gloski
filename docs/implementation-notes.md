@@ -36,6 +36,9 @@ same commit.
 | Stats collection | `server/internal/system/` |
 | Config defaults and env overrides | `server/internal/config/` |
 | Error codes | `server/internal/errcode/` |
+| Health actions, device conditions/events, fleet probes, service healthchecks | `server/internal/master/health_action.go` (closed action kinds), `device_conditions.go` (conditions + events), `probes.go` (scheduled + run-now), `healthcheck.go` (service health runner), `health.go`, `selftest.go`, `selftest_checks.go`, `health_access.go`, `dashboard.go` (issues), `check_matrix.go` (blocks) |
+| HTTP compression and embedded builds | `server/internal/httpapi/gzip.go`, `server/internal/master/spa.go`, `server/internal/agentdist/` (gzipped embedded agent builds) |
+| Master wiring and process defaults | `server/internal/master/wiring.go`, `server/cmd/gloski/main.go` |
 | Logging setup, log storage, log endpoint | `server/internal/logger/`, `logstore/`, `server/internal/master/logs.go` |
 | Router, navigation and pages | `web/src/App.tsx`, `web/src/app/`, `web/src/features/` |
 | Browser clients | `web/src/shared/api/`, `web/src/shared/tower/` |
@@ -66,8 +69,9 @@ same commit.
   `POST .../files/copy`.
 - A browser copy or move between devices is `POST .../files/copy` with
   `source_device`. `master/file_ops.go` keeps operations in memory and
-  publishes `file_op.updated`; `master/file_ops_run.go` plans and copies each
-  item; `master/file_ops_transfer.go` sends the bytes.
+  publishes `file_op.updated`; `master/file_ops_scan.go` plans each item and
+  `master/file_ops_copy.go` copies it; `master/file_ops_transfer.go` sends
+  the bytes.
 - The walk uses `FILE_OP_LIST` (entries carry `mode` and `link_target`),
   `FILE_OP_MKDIR` with `meta` (a copy target, checked against the protected
   paths), `FILE_OP_SYMLINK`, and `FILE_OP_SET_META` after folder contents.
@@ -111,6 +115,12 @@ same commit.
 | Peer transfer dial / listener idle | `peertransfer/peertransfer.go` | 2 s per address / 60 s |
 | Service crash-loop threshold | `master/reconciler.go` | 5 failures under 60 s |
 | SSH access check | `master/health_access.go` | 4 at a time, 25 s each, 5 s cache |
+| Service healthcheck | `scripts/types.go`, `master/healthcheck.go` | shell probe, 9 s timeout (below the 10 s check deadline); defaults 60 s interval / 3 failures, 10 s minimum interval |
+| Host-tool logs | `agent/agent_hosttools.go` | last 500 lines, capped at 64 KB |
+| Process list cache | `system/service.go` | 750 ms |
+| Fleet stats cadence | `master/wiring.go`, `master/agentstream/policy.go` | 2 s per-device subscribers, 5 s fleet-wide (seconds pushed to agents) |
+| HTTP gzip | `httpapi/gzip.go`, `master/spa.go`, `Makefile` | bodies ≥ 1 KB; embedded assets over 64 KB and agent builds stored gzipped (decompressed or served stored by `spa.go`/`agentdist`) |
+| Master GC target | `cmd/gloski/main.go` | `GOGC` 50 when `GOGC` is unset |
 
 ## Agent-side tunables
 
@@ -122,7 +132,7 @@ same commit.
 | Stop command on cancel / on agent exit | `agent/agent_lifetime.go` | 10 s / 3 s |
 | Master grace period (agent exits without the master) | `master/tower_settings_validate.go`, `agent/agent_lifetime.go` | 5 min default, 1 min to 24 h |
 | Installed agent log rotation | `agentdist/install-agent.sh` | 1 MB |
-| Process list | `agent/agent_files.go` | one `/proc` read per returned row; owner and command filled only for rows shown |
+| Process list | `system/service.go` | one `/proc/<pid>/stat` read per process; owner and command filled only for rows returned (cached 750 ms) |
 
 ## Logging
 
@@ -154,8 +164,11 @@ same commit.
   no timeout.
 - Device clients are scoped to `/api/devices/{id}/api`.
 - Master helpers cover info, dashboard, fleet socket, peers, deploy/lifecycle,
-  diagnose, actions/undo, history, self-test, scripts/targets, host tools and
-  the log viewer.
+  diagnose, actions/undo, device conditions/events, history, top processes,
+  probes (list/run-now) and SSH access, self-test, scripts/targets, host tools
+  and their logs, and the log viewer (`listLogs` with the `after` delta cursor
+  for live refresh). Health actions execute through these helpers from the
+  shared `HealthActionButton` (`web/src/shared/components/`).
 
 ## Frontend internals
 
@@ -168,8 +181,12 @@ same commit.
 - Charts use Chart.js with a linear time axis anchored at the newest sample;
   `web/src/features/devices/lib/history.ts` and `web/src/shared/lib/chart.ts`
   prepare points and bounds; ranges are 5m/30m/1h.
-- The overview component is `Overview.tsx`; there is no separate top-processes
-  widget. The process count is part of the load chart subtitle.
+- The overview component is `Overview.tsx`, with `ConditionsCard.tsx`,
+  `ProcessesCard.tsx` (Kill re-verifies pid+name+user, then runs `kill <pid>`
+  as a job) and `EventsCard.tsx` beside it. Usage charts are tabbed
+  (CPU/Memory/Disk/Load/Network, one at a time); warn thresholds appear in
+  the CPU and memory subtitles. The Health page's probes section is
+  `ProbesCard.tsx` in `features/dashboard/components/`.
 - The device Jobs form is split across `JobForm.tsx`, `JobFormOptions.tsx`,
   `JobFormActions.tsx`, `useJobRunner.ts`, `lib/saved-script.ts` and
   `lib/script-run.ts`.
@@ -178,14 +195,15 @@ same commit.
 - Files state is split by concern: the clipboard in `stores/files.ts` with
   helpers in `lib/clipboard.ts`, one paste path in `hooks/usePaste.ts`,
   cross-device operations in `stores/fileOps.ts` and `lib/file-ops.ts` (synced
-  by `hooks/useFileOps.ts`, shown in `components/TransfersPanel.tsx`), and the
-  split view as a second full pane: `components/FilesPane.tsx` inside
-  `FilesPaneProvider` (`context/FilesContext.tsx`) with `useDropTarget` in
-  `hooks/useFileDrag.ts`. Selection, sort, view mode and filter are per pane
+  by `hooks/useFileOpSync.ts`, shown in `components/TransfersPanel.tsx`), and
+  the split view as a second full pane: `components/FilesPane.tsx` (static
+  pieces in `FilesPaneParts.tsx`) inside `FilesPaneProvider`
+  (`context/FilesContext.tsx`) with drag-and-drop in `hooks/drag-and-drop.ts`.
+  Selection, sort, view mode and filter are per pane
   (sort/view in localStorage per pane); the last folder per pane and device
   is kept in memory in `lib/last-folder.ts` so tab and device switches
   restore it. Miller columns (`components/FilesColumns.tsx`, ancestors from
-  `columnPaths` in `lib/file-utils.ts`) are a third view mode per pane;
+  `columnPaths` in `lib/paths.ts`) are a third view mode per pane;
   column listings reload on the shared `refreshTick` (stores/files.ts),
   which the pane refresh bumps. Batch 2 adds the agent listing's owner/group
   lookup (`server/internal/files/list.go`), the per-pane `showHidden` pref,

@@ -30,7 +30,7 @@ and source locations, symbols and tunables in
 | Master | Lifecycle | Local child-process supervision and remote reinstall loop with backoff |
 | Master | Tailnet discovery | Reads tailnet peers directly from the local daemon |
 | Master | Jobs, checks, metrics, actions | Persists jobs, scripts and the action/undo log; keeps check results and metric samples in memory |
-| Master | Reconciler & scheduler | Keeps managed services at their desired state and runs schedules; offline devices are skipped with a reason |
+| Master | Reconciler, scheduler & service health | Keeps managed services at their desired state (Start/Restart record it while offline, so reconnect acts on it), runs schedules, and runs each service's optional healthcheck script; offline devices are skipped with a reason |
 | Master | Maintenance | Prunes finished jobs, trims check and metric history, creates nightly database and join-token backups |
 | Master | Restore | Offline `gloski -restore` verifies a snapshot and swaps in the database and join token; a data-dir lock prevents restore while serving |
 | Agent | Runtime | Runs jobs, handles small file ops and transfers, owns PTY sessions, runs probes and host tools, collects stats, forwards log lines |
@@ -64,7 +64,9 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
   view is subscribed; idle heartbeats continue.
 - **Native probes** — configured on the master, requested on the heartbeat path,
   run by the agent with TCP/HTTP/DNS/TLS checks, aggregated in a bounded window
-  and kept as check results. Probes pause when no dashboard view is active.
+  and kept as check results. Scheduled runs pause when no dashboard view is
+  active; an explicit run-now (Health page, or a failing matrix block) executes
+  immediately on the chosen devices and stores the fresh result.
 - **Jobs** — a browser request creates a master-owned job, the agent executes
   it, and output is gathered into sequenced chunks. The master appends
   output to one file per job, caps it, and pushes live deltas alongside tail-first HTTP
@@ -73,11 +75,27 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
 - **Scripts and services** — saved tasks, schedules and services share the job
   pipeline. Services are children of the agent and end with it; the
   reconciler applies backoff and crash-loop protection and starts a service
-  again when its job was abandoned because the agent exited.
+  again when its job was abandoned because the agent exited. A service may
+  carry a separate healthcheck script: the master runs it on the device
+  (through the existing check channel, so no job is created per check) at its
+  interval while the service runs, counts consecutive failures, and restarts
+  the service through the reconciler once the threshold is reached — unless
+  the restart policy is `never`. A result belonging to a job that was stopped
+  or restarted mid-check is discarded, and manual start/restart clears the
+  health counters. Start and Restart work while the device is offline by
+  recording the desired state; the reconciler acts on reconnect.
 - **Host tools** — the agent lists or controls the agent user's systemd
   units (`systemctl --user`; system units are not managed) and Podman
-  containers using the device's own CLI. Names are validated on the agent and
+  containers using the device's own CLI, and reads a bounded tail of a unit's
+  journal or a container's logs. Names are validated on the agent and
   no shell interpolation is involved.
+- **Health views** — dashboard issues, check-matrix blocks, self-test and
+  access lines, the first failing diagnosis step and device conditions all carry a reason
+  code, a since-when where one is known, and at most one action the dashboard
+  executes with existing calls. Conditions and the device events timeline are
+  computed on read from cached facts (deployments, actions, jobs, checks,
+  last-seen); reading them never probes the device, and no new table stores
+  them.
 - **Files** — small operations stay on the stream; downloads and uploads use a
   one-time transfer ID and one HTTP request on the agent port. Bytes never
   share the terminal or job lanes, and an upload replaces its target only when

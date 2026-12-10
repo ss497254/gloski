@@ -31,8 +31,8 @@ pages. Exact source paths and implementation choices are in
 
 | Area | Capabilities |
 |---|---|
-| Master & fleet | Info, dashboard summary, fleet WebSocket, tailnet peers, deploy and lifecycle, diagnose, action history and undo, metric history, self-test, live settings and maintenance, scripts and targets, host tools |
-| System | Current stats, live stats WebSocket, running processes |
+| Master & fleet | Info, dashboard summary, fleet WebSocket, tailnet peers, deploy and lifecycle, diagnose, action history and undo, device conditions and events, metric history, top processes, configured probes (list and run-now) and SSH access, self-test, live settings and maintenance, scripts and targets, host tools including their logs |
+| System | Current stats (live updates and history ride the fleet WebSocket and tower helpers, not the device client) |
 | Files | Listing, bounded text read, write, mkdir, rename, copy/move on one device (`files.copy`), delete, streaming upload, Range-capable download |
 | Jobs | List, start, inspect, fetch byte-addressed logs, stop, delete |
 | Terminal | Shared WebSocket PTY sessions with auto-reconnect, resize, attach and explicit close |

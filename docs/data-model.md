@@ -99,7 +99,10 @@ Removing a device drops its entries from all three. Migration 3 dropped the
 `devices.stats_json`, then ran `VACUUM` so the file shrinks. Migration 4 dropped
 `devices.on_disconnect`, `devices.disconnect_grace_sec`,
 `scripts.kill_on_agent_exit`, `scripts.on_disconnect` and `agent_jobs.detached`
-when agents stopped outliving the master.
+when agents stopped outliving the master. Migration 5 added the service
+healthcheck columns below, migration 6 added query indexes for the jobs,
+deployments and scripts listings the background loops read, and migration 7
+added `script_targets.last_job_id`.
 
 ### `device_actions`
 
@@ -165,7 +168,9 @@ and their per-device target state:
   `backoff` | `crash_loop` | `skipped`), `current_job_id`,
   `command_override`, `cwd_override`,
   `consecutive_failures`, `next_restart_at`, `last_run_at`, `last_status`,
-  `last_error`, `last_health_at`, `health_failures`, `health_error`.
+  `last_error`, `last_health_at`, `health_failures`, `health_error`,
+  `last_job_id` (migration 7: the most recent run's job, kept after
+  `current_job_id` is cleared so the last run's log stays linked).
 
 ### Job output files
 

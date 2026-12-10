@@ -18,7 +18,8 @@ copy.
 | **script** | A saved shell command on the master that runs on target devices as an on-demand task, scheduled job, or managed service. |
 | **script parameter** | A named runtime input on a script, validated on the master and passed to the shell as `GLOSKI_PARAM_<NAME>` without shell interpolation. |
 | **exclusive task** | A task script marked `exclusive` that cannot start while another non-service task runs on the same device, and blocks other tasks until it finishes. |
-| **managed service** | A long-running script whose desired state (`running` or `stopped`) and restart policy are reconciled by the master. |
+| **managed service** | A long-running script whose desired state (`running` or `stopped`) and restart policy are reconciled by the master. Starting or restarting one while its device is offline records the desired state and acts on reconnect. |
+| **service healthcheck** | An optional separate script on a managed service, run on the device while the service runs: exit 0 means healthy, and after the configured number of consecutive failures the master restarts the service unless its restart policy is `never`. |
 | **master grace period** | How long an agent may go without reaching the master (Settings, default 5 minutes). Past it the agent stops every job, service and terminal it started and exits; the master reinstalls it and the reconciler restarts its services. |
 | **crash loop** | Service state entered after several consecutive rapid failures, pausing automatic restarts until manually started. |
 | **session** | One live bidirectional gRPC stream for a device. |
@@ -27,6 +28,9 @@ copy.
 | **diagnosis** | An ordered chain of connection checks from the master outwards, with the first broken link as the headline. |
 | **self-test** | A read-only checklist of the master's own health, shown on the Health page. |
 | **health check code** | The stable snake_case code a self-test or access line reports when it fails, such as `tailscale_down`. A line's `depends_on` names its parent's code; when the parent fails too, the child is hidden behind it (`hidden_by`) and does not count. |
+| **health action** | The one working fix a failing health row offers as a button, beside its reason and since-when — for example Start agent, Diagnose, Trust new key, open a setting, run maintenance, copy a command, open logs, or re-run a probe. A row that cannot be fixed from the dashboard says so (copy the command or open logs) instead of pretending. |
+| **condition** | A named observation about a device shown on its overview (for example Ready, AgentManaged, AgentBuildCurrent, SSHReachable, StatsFresh): a status (`true`, `false` or `unknown`), a reason code, a plain message, when it last changed and when it was last probed. Computed from cached facts only; reading it never probes the device. |
+| **device event** | One aggregated entry on a device's events timeline (Normal or Warning): what happened, why, its source (device actions, jobs, deployments, fleet, checks), first and last seen, and how often. Derived at read time; there is no event table. |
 | **access check** | The on-demand SSH check of every deployed device on the Health page: reachable, login and auth method, root or not, install directory writable. The last result is kept with its time. |
 | **error code** | A stable snake_case `code` naming a known failure cause, in the API error body, on the `api` log line and span, and filterable on the Logs page. Listed in the [HTTP API reference](http-api.md#error-codes). |
 | **live setting** | A master setting edited on the Settings page, stored by the master and applied at once. |

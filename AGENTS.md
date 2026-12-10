@@ -228,6 +228,79 @@ interval; repeated failures restart the service unless its policy is
 `never`), and both scripts are edited in a proper code editor in the script
 dialog; see `docs/wip/script-health-plan.md`.
 
+Kubernetes-style health (2026-12-10, `docs/wip/kubernetes-style-health-plan.md`):
+every health row now carries a reason code, a since-when and a working
+action button (`healthAction` in `server/internal/master/health_action.go`,
+rendered by the shared `HealthActionButton`) instead of advice prose pointing
+at another page — dashboard issues, check-matrix blocks, master self-test
+lines, the first failing diagnosis step and SSH-access lines all set one. Device Overview gained
+Kubernetes-describe cards: Conditions (`GET /api/devices/{id}/conditions`,
+cached facts only), Top processes (existing processes endpoint; Kill
+re-verifies pid+name+user then runs `kill <pid>` as a job) and an Events
+timeline (`GET /api/devices/{id}/events`, aggregated from actions/jobs/
+deployments/checks). Services and Containers rows expand to detail, offer
+state-appropriate buttons, and have Logs (agent host-tool `logs` op:
+`journalctl --user -n 500` / `podman logs --tail 500`, capped; no proto
+change); script targets keep `last_job_id` (migration 7) so last-run logs stay
+linked. Fleet probes are first-class: `GET /api/health/probes` +
+`POST /api/health/probes/run`, a Probes section on Health with Run now, a
+structured probes editor in Settings (JSON textarea kept only as fallback for
+unparseable values), and probe_run actions on failing matrix blocks. Device
+lists/cards show a wanted-vs-actual agent line; charts show their warn
+thresholds. Verified live (kill via browser, offline Diagnose from Health,
+probe run-now from the matrix; `ui-check` 26/26).
+
+Readability pass batch 8 (2026-12-10, `docs/wip/code-quality-plan.md`): behaviour-preserving
+except two display consistencies (file sizes via the one `formatBytes`, so
+"1.0 KB" is now "1 KB" and >1 TB files show TB; file dates via one
+`formatRelativeTime`). Dead code removed on both stacks (frontend SDK surface:
+middleware chain, verb wrappers, dead resources including the stats WebSocket;
+Go: `checks.ParseOutput`, jobs wrappers, unused helpers/fields). Duplication
+collapsed (auth precedence, status/badge maps, `database.RowScanner`/
+`Placeholders`, `agentdist.Quote`/`FileSHA256`, script-target handler tails,
+fleet `withChange`, dashboard issue builder, lifecycle/agentstream helpers).
+Large files split along existing seams (`Tower.New` → `wiring.go`, collector
+by subsystem, config by concern, agentstream connect/reconcile, fleet
+deployments/token, lifecycle install, file-ops scan/copy). Naming aligned:
+`fleetSvc`→`registry`, `sc`→`script`, jobs receiver `t`→`s`, agent receiver
+`w`→`rt`, `terms`→`terminals`, files `lib/paths.ts`, `hooks/drag-and-drop.ts`,
+`hooks/useFileOpSync.ts`, `shared/lib/device-client.ts`. Verified: full Go and
+web suites, lint, `make build`, live scratch master (jobs/files/scripts/
+offline reason), `ui-check` 26/26. Deferred: terminal Page/Drawer hook dedup
+and the shared SSH-access chain (see the plan).
+
+Performance pass batch 9 (2026-12-10, same plan file): gzip for assets/JSON in
+`httpapi.Gzip` (vendor chunk 765KB → 246KB on the wire live); entry preloads cut
+from ~6.7MB/8 chunks to one 748KB vendor chunk (feature manual chunks removed,
+drawer/editor/dialog lazy, MetricsChart out of the barrel, Vite preload helper
+pinned to `vendor`); fleet stats cadence split (2s per-device viewers, 5s
+fleet-wide); trace-body describing budgeted; JobsContext split into
+data/selection/actions + memoized rows/cards; Overview series memoized;
+terminal fit rAF-coalesced; logs live refresh uses a new `after` delta cursor
+(server + client) with a 5,000-entry cap; background loops read targeted SQL
+(service/due scripts, batched reconciler job fetch, failed deployments) instead
+of full listings; migration 6 query indexes (+ logstore source/level indexes);
+job-log append locks striped by job; quick_check successes cached 5 min;
+agent terminal replay is a ring buffer (no per-read memmove), job flush sends
+outside `j.mu` behind a single-flusher guard at 128KB chunks, transfers share
+one keep-alive client with idle deadlines and pooled 256KB copy buffers, peer
+pulls remember the working address, process list cached 750ms, collector
+micro-cache (hostname, meminfo switch, disk TTL 30s, operstate TTL 60s),
+watchMaster blocks on a signal while connected. Verified: full Go/web suites,
+review-checks, `make build`, live flood job + logs cursor + byte-identical
+200KB up/down + gzip measurements, `ui-check` 26/26 (no `-race`: no C compiler
+here). Deferred: files-list virtualization, TowerContext split, history delta
+polling (see the plan).
+
+Binary size and RAM pass batch 10 (2026-12-10, same plan file): master binary
+86.7MB → 39.7MB via `-s -w` stripping, agent builds stored gzipped in the embed
+(`agentdist` decompresses on install, caches only SHA-256 hashes — it previously
+retained all three architectures decompressed in RAM after the first tower-info
+call), and frontend assets over 64KB stored gzipped in the embed (17MB → 4.4MB,
+served stored-or-decompressed by `spa.go`). Master GC target set to 50% unless
+`GOGC` is set. Verified live: embedded asset serving byte-identical both ways,
+SSH deploy from the gzipped build comes online, full suites + ui-check 26/26.
+
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
 committed:
 - `slim-master-plan.md` (approved 2026-12-03: slim database, agents that exit
@@ -243,6 +316,11 @@ committed:
   setting) are built and live-tested (API and browser; the fallback is covered
   by unit tests only, because this container cannot isolate a network); the
   whole plan is built and committed in `10ba8e6` and `05d1757`)
+- `kubernetes-style-health-plan.md` (built 2026-12-10: health actions first,
+  processes with a Kill button, service/container logs as tail snapshot +
+  refresh; borrows Kubernetes' conditions / describe+events /
+  desired-vs-actual model so every health row carries reason + since + a
+  working action button; all five batches built and live-tested)
 - `code-quality-plan.md` (Batches 1–5 are done; batch 6, the lint gate, is parked because `golangci-lint` is not installed here; batch 7, a behavior-preserving readability pass, is built and verified: six large Go files split, duplicated settings/formatters/helpers merged, SettingsPage split into a hook and cards, docs and tests green, 26/26 UI checks pass)
 - `roadmap.md` (step 1 remaining items, then steps 2–4)
 - `reliability-plan.md` (master-owned agent lifecycle and test SSH server notes)

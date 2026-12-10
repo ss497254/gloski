@@ -10,7 +10,7 @@ changes.
 | Area | Where |
 |---|---|
 | Master HTTP API, dashboard summary, self-test, lifecycle loop | `server/internal/master/` |
-| Master-side gRPC agent stream & command dispatch | `server/internal/master/agentstream/` (`server.go` stream, `commands.go` jobs, `policy.go` grace/stats pushes, `device_commands.go` device work, `requests.go` send/wait plumbing) |
+| Master-side gRPC agent stream & command dispatch | `server/internal/master/agentstream/` (`server.go` service setup, `connect.go` registration/stream/dispatch, `reconcile.go` reconnect job settling, `commands.go` jobs, `policy.go` grace/stats pushes, `device_commands.go` device work, `requests.go` send/wait plumbing, `session.go` per-connection state) |
 | Device-side agent runtime (jobs, files, transfers, terminal, probes) | `server/internal/agent/` |
 | gRPC protocol definitions and generated code | `server/proto/agentv1/` |
 | SQLite migrations (baseline v1) | `server/internal/database/` |
@@ -23,6 +23,8 @@ changes.
 | Live settings (Settings page) | `server/internal/master/tower_settings.go`, `tower_settings_validate.go`, `web/src/features/dashboard/hooks/useSettingsForm.ts`, `web/src/features/dashboard/components/settings/`, `web/src/features/dashboard/pages/SettingsPage.tsx` |
 | Error codes (API body, logs, health lines) | `server/internal/errcode/errcode.go` |
 | Health checks: self-test, Network & SSH, SSH access per device | `server/internal/master/selftest.go`, `selftest_checks.go`, `health.go`, `health_access.go`, `server/internal/provisioning/probe.go` (`Access`) |
+| Health actions, conditions, events, fleet probes, service healthchecks | `server/internal/master/health_action.go`, `device_conditions.go`, `probes.go`, `healthcheck.go`, `dashboard.go`, `check_matrix.go`; `web/src/shared/components/HealthActionButton.tsx`, `web/src/features/dashboard/components/ProbesCard.tsx` |
+| HTTP compression, embedded builds, master wiring | `server/internal/httpapi/gzip.go`, `server/internal/master/spa.go`, `server/internal/agentdist/`, `server/internal/master/wiring.go`, `server/cmd/gloski/main.go` |
 | Logging setup, log storage and the logs endpoint | `server/internal/logger/`, `server/internal/logstore/`, `server/internal/master/logs.go` |
 | Instrumentation level, spans and caller capture | `server/internal/observability/`, `server/internal/logger/span.go`, `server/internal/httpapi/logging.go`, `server/internal/master/tower_settings.go`, `tower_settings_validate.go` |
 | Backup and offline restore | `server/internal/master/backup.go`, `restore.go`, `maintenance.go`, `cmd/gloski/main.go` |

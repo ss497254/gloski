@@ -23,19 +23,19 @@ dashboard cards, and device pages.
 
 | Path | Purpose |
 |---|---|
-| `/` | Dashboard: action launchpad (devices with direct Terminal/Files/Jobs links, conditional attention alerts, recent jobs) |
-| `/devices` | Device list, search/filter, lifecycle controls, and agent deployment |
-| `/scripts` | Fleet scripts, scheduled tasks, and managed services |
-| `/health` | Fleet health verdict and per-device check matrix first, then the master self-test (each failing line with a "what to do"; a failure caused by a failed parent is shown muted under it), then the on-demand SSH access check per deployed device with its "checked at", with copyable reports |
+| `/` | Dashboard: action launchpad (devices with direct Terminal/Files/Jobs links, conditional attention alerts whose rows carry the fix button — Start agent, Diagnose, Trust new key — executed in place, recent jobs) |
+| `/devices` | Device list, search/filter, lifecycle controls, wanted-vs-actual agent line per device, and agent deployment |
+| `/scripts` | Fleet scripts, scheduled tasks, and managed services (per-service "not as desired" summary; last-run logs linked from each target) |
+| `/health` | Fleet health verdict and per-device check matrix first (every failing row carries reason, since-when and a working action button), then configured probes with per-device results and Run now, then the master self-test (each failing line with a "what to do" and its button; a failure caused by a failed parent is shown muted under it), then the on-demand SSH access check per deployed device with its "checked at", with copyable reports |
 | `/logs` | Master and agent log lines: search, filters in the URL (including error `code`), live refresh, older lines on scroll, "show whole trace" and "same error code" |
-| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (CPU, memory, per-mount disk, load, network in and out) on a real time axis with 5m/30m/1h ranges, disks & filesystems, host & network interfaces |
+| `/devices/:deviceId` | Device overview inside shared Device Workspace bar: conditions (named observations with reason/since and fix buttons), live CPU/memory/swap/disk/network stats, one usage chart at a time in CPU/Memory/Disk/Load/Network tabs (network shows in and out together) sharing the 5m/30m/1h range selector, top processes with a Kill button (runs `kill <pid>` as a job after re-verifying the process), disks & filesystems, host & network interfaces, and the aggregated events timeline |
 | `/devices/:deviceId/files` | File browser (list, grid or Miller-column views), preview and editor: inline image/audio/video/PDF preview, multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
-| `/devices/:deviceId/services` | The agent user's systemd units (`systemctl --user` only; system units are not managed), failed and inactive first, with start/stop/restart |
-| `/devices/:deviceId/containers` | Podman containers, stopped first, with start/stop/restart |
+| `/devices/:deviceId/services` | The agent user's systemd units (`systemctl --user` only; system units are not managed), failed and inactive first, expandable detail, state-appropriate start/stop/restart, and journal logs (tail snapshot + refresh) |
+| `/devices/:deviceId/containers` | Podman containers, stopped first, expandable detail, state-appropriate start/stop/restart, and container logs (tail snapshot + refresh) |
 | `/devices/:deviceId/settings` | Agent lifecycle controls, device info, recent activity, and removal |
-| `/settings` | Preferences (theme), live Master Behaviour settings (including the "Direct device-to-device transfers" switch; pinned ones read-only with their source; only changed keys are sent), maintenance/backups, and Control Tower runtime info |
+| `/settings` | Preferences (theme), live Master Behaviour settings (including the "Direct device-to-device transfers" switch, the structured probes editor, and per-field anchors `setting-<key>` that health actions deep-link to; pinned ones read-only with their source; only changed keys are sent), maintenance/backups, and Control Tower runtime info |
 
 ## Data flow and features
 
@@ -44,26 +44,56 @@ dashboard cards, and device pages.
 - **Dashboard & health:** `/` puts devices front and center with 1-click links
   to Terminal, Files, and Jobs, plus clickable recent jobs and a conditional
   "Needs attention" strip that only appears when issues or master warnings exist.
-  Full diagnostics live on `/health`, combining the master self-test, fleet
-  health verdict, and the check matrix (devices × check groups, sorting red rows
-  first while keeping skipped, stale, and never-run states neutral grey).
+  Health rows everywhere (dashboard issues, the fleet check matrix, the master
+  self-test, the first failing diagnosis step, SSH access lines and device conditions) carry a
+  reason, a since-when and one working fix button — Start/Restart agent,
+  Diagnose, Trust new key, open the pinned setting, run maintenance, copy the
+  command, open the logs or re-run a probe — executed in place through the
+  existing calls, never prose that points at another page. Full diagnostics
+  live on `/health`, combining that verdict and check matrix (devices × check
+  groups, sorting red rows first while keeping skipped, stale, and never-run
+  states neutral grey) with the master self-test, the configured probes, and
+  the on-demand SSH access check.
+- **Probes:** `/health` lists every configured native probe with each
+  device's latest result (status, summary, when, how long, stale) and a
+  Run now per probe and per failing matrix block; scheduled runs still pause
+  while no dashboard view is active, but an explicit run always executes.
 - **Devices list:** supports search, status filtering (`All`, `Online`,
   `Offline`), sorting, inline SSH/host-key actions, direct Terminal/Files/Jobs
-  shortcuts, and connection chain diagnosis.
+  shortcuts, a wanted-vs-actual agent line (wanted: running/stopped from the
+  deployment; actual: connected or the plain offline reason), and connection
+  chain diagnosis.
 - **Device workspace & overview:** `/devices/:deviceId/*` shares one top bar
   with a device switcher dropdown (preserving the current tab across switches),
   live status/platform/uptime, one row of tabs
   (`Overview | Terminal | Files | Jobs | Services | Containers | Settings`) that
   scrolls sideways on narrow screens, and inline recovery controls when offline.
   Overview streams live stats via `stats:<deviceId>` on `/api/fleet/ws` (live
-  stats need no HTTP polling; history is polled slowly) alongside
-  `5m | 30m | 1h` metric history charts (CPU, Memory, per-mount Disk Usage, Load
-  Average, Network In/Out), a Disks & Filesystems breakdown, and Host & Network
-  Interfaces; Settings manages agent lifecycle actions,
+  stats need no HTTP polling; history is polled slowly). It opens with a
+  Conditions card (named observations with status, reason, message and
+  since-when, computed from cached facts, each offering its fix button), then
+  one usage chart at a time — CPU, Memory, per-mount Disk, Load and Network
+  (in and out together) as tabs sharing the `5m | 30m | 1h` range selector,
+  with each chart's warn threshold shown in its subtitle — followed by top
+  processes with a Kill button (the process is re-verified by pid, name and
+  user immediately before `kill <pid>` runs as an ordinary job), a Disks &
+  Filesystems breakdown, Host & Network Interfaces, and an Events timeline
+  aggregating device actions, problem jobs, failed deployments, the offline
+  transition and failing checks; Settings manages agent lifecycle actions,
   recent changes, and removal.
 - **Command runner:** one form on the Jobs tab runs a new command, saves it as a
   task, service or schedule, and edits a saved script — either globally or as
   an override for just this device.
+- **Scripts & services:** `/scripts` and the Jobs tab's assigned-services list
+  show, per target, the retry countdown while backing off, the consecutive
+  failure count, when it started, and the service health state (healthy,
+  failing with its reason, unknown, or restarted) when a healthcheck script
+  is configured. An Attention filter and banner collect crash-looping and
+  backing-off targets, and each service card summarises targets that are not
+  as desired. Start and Restart record the desired state while a device is
+  offline and take effect on reconnect, exactly like Stop. The script dialog
+  edits the command and any healthcheck script in a proper code editor
+  (Monaco on desktop, CodeMirror on mobile).
 - **Files copy and move:** Copy, Cut and Paste in the item menu (right-click,
   long-press on touch), the selection bar and the toolbar (Paste shows while the
   clipboard holds items); `Ctrl/Cmd+C`, `X`, `V`, `A`, `Delete`, `F2` and

@@ -109,8 +109,12 @@ log deltas. Logs can also be read tail-first over HTTP.
 **Scripts and services** — saved tasks, schedules and long-running services use
 the same job pipeline. Services are ordinary children of the agent and are
 reconciled by the master with restart backoff and crash-loop protection; a
-service whose agent exited is started again when the agent returns. Host tools (systemd units and containers) are a separate
-read/control path through the device's own CLI with names validated before use.
+service whose agent exited is started again when the agent returns, and
+Start/Restart recorded while a device is offline take effect on reconnect. A
+service may also carry a healthcheck script the master runs on the device at
+an interval; repeated failures restart it unless its policy is `never`. Host tools (the agent user's systemd units and containers) are a separate
+read/control path through the device's own CLI with names validated before use,
+including a bounded tail of a unit's or container's logs.
 
 **Files and terminal** — browser HTTP/WS requests become gRPC commands on the
 stream; only file contents use the HTTP transfer lane. Copies between devices
@@ -122,8 +126,13 @@ between browsers, with recent output replayed on attach.
 from every agent. A trace ID links a browser action to all lines it caused.
 
 **Checks** — optional native probes are requested on the heartbeat path and
-their bounded results feed the fleet check matrix. Unknown and stale results
-are never shown as failures.
+their bounded results feed the fleet check matrix; a probe can also be run on
+demand from the Health page. Unknown and stale results are never shown as
+failures. Every failing health surface (dashboard issues, matrix blocks,
+self-test lines, the first failing diagnosis step, device conditions) carries a reason, a
+since-when where known, and one working fix button executed through the
+existing API calls. The device overview's conditions and events timeline are
+computed from cached facts at read time — they never probe the device.
 
 ## Dashboard routes
 
@@ -132,9 +141,9 @@ are never shown as failures.
 | `/` | Dashboard: devices launchpad, conditional attention alerts, recent tasks |
 | `/devices` | Device list and agent deployment |
 | `/scripts` | Fleet scripts, scheduled tasks, and managed services |
-| `/health` | Fleet health verdict, check matrix, master self-test |
+| `/health` | Fleet health verdict, check matrix, configured probes with run-now, master self-test, SSH access check |
 | `/logs` | Master and agent log lines with filters and trace following |
-| `/devices/:deviceId` | Device overview: live stats, metric history charts, disks, host and network interfaces |
+| `/devices/:deviceId` | Device overview: conditions, live stats and tabbed metric history charts, top processes, disks, host and network interfaces, events timeline |
 | `/devices/:deviceId/files` · `/terminal` · `/jobs` · `/services` · `/containers` · `/settings` | Device tools |
 | `/settings` | Appearance, master behaviour, maintenance/backups, runtime info |
 

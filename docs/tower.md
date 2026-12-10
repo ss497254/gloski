@@ -250,6 +250,17 @@ action's trace ID. The same lines are still written as text:
 can be deleted while the master is stopped. `GLOSKI_LOG_LEVEL` (and the live
 setting) applies to the master; an agent uses the level in its own config.
 
+The **Health** page and the other health surfaces (dashboard strip, fleet
+check matrix, device conditions, the diagnosis dialog) follow one rule: every
+failing row shows why (a stable reason code), since when, and a button that
+actually performs the fix it names — start or restart the agent, diagnose,
+trust the new SSH host key, jump to the pinned setting, run maintenance,
+copy the exact command to run, open the matching logs, or re-run the probe.
+Device conditions and the overview events timeline are computed from what the
+master already knows; opening them never probes the device. On **Devices**,
+each managed device's line shows wanted state (deployment running or stopped)
+against actual state (connected, or the plain offline reason).
+
 ## Backups and restore
 
 Maintenance snapshots `master.db` and `master-join-token` into
