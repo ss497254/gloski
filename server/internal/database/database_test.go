@@ -39,15 +39,15 @@ func TestBaselineMigrationCreatesCurrentSchema(t *testing.T) {
 	}
 	defer db.Close()
 
-	if LatestVersion() != 5 {
-		t.Fatalf("LatestVersion() = %d, want 5", LatestVersion())
+	if LatestVersion() != 7 {
+		t.Fatalf("LatestVersion() = %d, want 7", LatestVersion())
 	}
 	var applied, count int
 	if err := db.DB().QueryRow(`SELECT COALESCE(MAX(version), 0), (SELECT COUNT(*) FROM schema_migrations) FROM schema_migrations`).Scan(&applied, &count); err != nil {
 		t.Fatal(err)
 	}
-	if applied != 5 || count != 5 {
-		t.Fatalf("schema_migrations = version %d with %d rows, want version 5 with 5 rows", applied, count)
+	if applied != 7 || count != 7 {
+		t.Fatalf("schema_migrations = version %d with %d rows, want version 7 with 7 rows", applied, count)
 	}
 
 	rows, err := db.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
@@ -145,6 +145,7 @@ func TestSlimMigrationDropsTablesAndShrinksFile(t *testing.T) {
 		`ALTER TABLE script_targets DROP COLUMN last_health_at`,
 		`ALTER TABLE script_targets DROP COLUMN health_failures`,
 		`ALTER TABLE script_targets DROP COLUMN health_error`,
+		`ALTER TABLE script_targets DROP COLUMN last_job_id`,
 		`DELETE FROM schema_migrations WHERE version >= 3`,
 	} {
 		if _, err := db.DB().Exec(statement); err != nil {
@@ -227,7 +228,8 @@ func TestDropDisconnectPolicyMigrationKeepsRows(t *testing.T) {
 		`ALTER TABLE script_targets DROP COLUMN last_health_at`,
 		`ALTER TABLE script_targets DROP COLUMN health_failures`,
 		`ALTER TABLE script_targets DROP COLUMN health_error`,
-		`DELETE FROM schema_migrations WHERE version IN (4, 5)`,
+		`ALTER TABLE script_targets DROP COLUMN last_job_id`,
+		`DELETE FROM schema_migrations WHERE version IN (4, 5, 6, 7)`,
 	} {
 		if _, err := db.DB().Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -267,5 +269,13 @@ func TestDropDisconnectPolicyMigrationKeepsRows(t *testing.T) {
 		if found != 1 {
 			t.Errorf("%s: %s columns = %d, want 1 after migration 5", table, column, found)
 		}
+	}
+	// Migration 7 (target last job) runs on the way up too.
+	var found int
+	if err := db.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info('script_targets') WHERE name = 'last_job_id'`).Scan(&found); err != nil {
+		t.Fatal(err)
+	}
+	if found != 1 {
+		t.Errorf("script_targets last_job_id columns = %d, want 1 after migration 7", found)
 	}
 }

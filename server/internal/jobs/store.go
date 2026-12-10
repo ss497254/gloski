@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"sync"
 	"time"
@@ -68,12 +69,29 @@ type Store struct {
 	db     *sql.DB
 	logDir string
 
-	// appendMu serialises output appends: each one reads the job's offset,
-	// writes the file and then updates the row.
-	appendMu sync.Mutex
+	// appendLocks serialises output appends per job (striped by job ID):
+	// each append reads the job's offset, writes the file and then updates
+	// the row, so same-job appends must not interleave, but different jobs
+	// must not block each other behind one global lock.
+	appendLocks [32]sync.Mutex
 
 	mu      sync.Mutex
 	pending map[string][]byte // trailing incomplete UTF-8 held for the next delta
+}
+
+// appendLockFor returns the striped lock serialising appends for one job.
+func (s *Store) appendLockFor(id string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	return &s.appendLocks[h.Sum32()%uint32(len(s.appendLocks))]
+}
+
+// forgetPending drops a job's held UTF-8 tail. Called when a job ends or is
+// removed, so the pending map cannot leak one entry per abandoned job.
+func (s *Store) forgetPending(id string) {
+	s.mu.Lock()
+	delete(s.pending, id)
+	s.mu.Unlock()
 }
 
 // NewStore creates the master-side job store after database migrations run.
@@ -85,13 +103,8 @@ func NewStore(db *database.Database, logDir string) (*Store, error) {
 	return &Store{db: db.DB(), logDir: logDir, pending: make(map[string][]byte)}, nil
 }
 
-// Create stores a new pending ad-hoc job.
-func (t *Store) Create(deviceID, command, cwd string) (*Job, error) {
-	return t.CreateRun(deviceID, command, cwd, "", "adhoc")
-}
-
 // CreateRun stores a new pending job linked to an optional script and execution mode.
-func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string) (*Job, error) {
+func (s *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string) (*Job, error) {
 	if runKind == "" {
 		runKind = "adhoc"
 	}
@@ -105,7 +118,7 @@ func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string) (*Jo
 		Status:    JobPending,
 		CreatedAt: time.Now().UTC(),
 	}
-	_, err := t.db.Exec(`
+	_, err := s.db.Exec(`
 		INSERT INTO agent_jobs (id, device_id, script_id, run_kind, command, cwd, status, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.ID, deviceID, scriptID, runKind, command, cwd, JobPending, job.CreatedAt)
@@ -116,17 +129,17 @@ func (t *Store) CreateRun(deviceID, command, cwd, scriptID, runKind string) (*Jo
 }
 
 // SetPID records the remote OS PID for a running job.
-func (t *Store) SetPID(id string, pid int) error {
-	_, err := t.db.Exec(`UPDATE agent_jobs SET pid = ? WHERE id = ?`, pid, id)
+func (s *Store) SetPID(id string, pid int) error {
+	_, err := s.db.Exec(`UPDATE agent_jobs SET pid = ? WHERE id = ?`, pid, id)
 	return err
 }
 
 // ActiveBlockingCount returns how many pending or running jobs on a device
 // would be lost by replacing its agent. Services do not count: the reconciler
 // starts them again once the new agent connects. Ad-hoc jobs and tasks do.
-func (t *Store) ActiveBlockingCount(deviceID string) (int, error) {
+func (s *Store) ActiveBlockingCount(deviceID string) (int, error) {
 	var count int
-	err := t.db.QueryRow(`
+	err := s.db.QueryRow(`
 		SELECT COUNT(*) FROM agent_jobs
 		WHERE device_id = ? AND status IN (?, ?) AND run_kind != 'service'`,
 		deviceID, JobPending, JobRunning).Scan(&count)
@@ -135,8 +148,8 @@ func (t *Store) ActiveBlockingCount(deviceID string) (int, error) {
 
 // ActiveTaskStatus returns how many non-service jobs are pending or running on
 // a device, along with their distinct non-empty script IDs.
-func (t *Store) ActiveTaskStatus(deviceID string) (int, []string, error) {
-	rows, err := t.db.Query(`
+func (s *Store) ActiveTaskStatus(deviceID string) (int, []string, error) {
+	rows, err := s.db.Query(`
 		SELECT script_id FROM agent_jobs
 		WHERE device_id = ? AND status IN (?, ?) AND run_kind != 'service'`,
 		deviceID, JobPending, JobRunning)
@@ -163,8 +176,8 @@ func (t *Store) ActiveTaskStatus(deviceID string) (int, []string, error) {
 }
 
 // MarkRunning transitions a job to running.
-func (t *Store) MarkRunning(id string) error {
-	_, err := t.db.Exec(`UPDATE agent_jobs SET status = ?, started_at = ? WHERE id = ?`, JobRunning, time.Now().UTC(), id)
+func (s *Store) MarkRunning(id string) error {
+	_, err := s.db.Exec(`UPDATE agent_jobs SET status = ?, started_at = ? WHERE id = ?`, JobRunning, time.Now().UTC(), id)
 	return err
 }
 
@@ -172,9 +185,9 @@ func (t *Store) MarkRunning(id string) error {
 // newest chunk stored, and whether the master is still waiting on the job.
 // Only a missing row means the master is not waiting; any other error is
 // returned so callers cannot mistake it for permission to forget a live job.
-func (t *Store) Resume(deviceID, id string) (ackedSeq uint64, active bool, err error) {
+func (s *Store) Resume(deviceID, id string) (ackedSeq uint64, active bool, err error) {
 	var status string
-	err = t.db.QueryRow(`SELECT last_seq, status FROM agent_jobs WHERE id = ? AND device_id = ?`, id, deviceID).Scan(&ackedSeq, &status)
+	err = s.db.QueryRow(`SELECT last_seq, status FROM agent_jobs WHERE id = ? AND device_id = ?`, id, deviceID).Scan(&ackedSeq, &status)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, false, nil
@@ -184,18 +197,10 @@ func (t *Store) Resume(deviceID, id string) (ackedSeq uint64, active bool, err e
 	return ackedSeq, status == JobPending || status == JobRunning, nil
 }
 
-// AbandonMissing marks a device's unfinished jobs as abandoned unless the
-// agent still holds them. It is the reckoning after a reconnect: a job the
-// agent no longer knows about died with a previous agent process.
-func (t *Store) AbandonMissing(deviceID string, held map[string]bool, reason string) error {
-	_, err := t.AbandonMissingIDs(deviceID, held, reason)
-	return err
-}
-
 // AbandonMissingIDs marks a device's missing unfinished jobs as abandoned and
 // returns their IDs so callers can broadcast updates.
-func (t *Store) AbandonMissingIDs(deviceID string, held map[string]bool, reason string) ([]string, error) {
-	rows, err := t.db.Query(`SELECT id FROM agent_jobs WHERE device_id = ? AND status IN (?, ?)`, deviceID, JobPending, JobRunning)
+func (s *Store) AbandonMissingIDs(deviceID string, held map[string]bool, reason string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM agent_jobs WHERE device_id = ? AND status IN (?, ?)`, deviceID, JobPending, JobRunning)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +221,7 @@ func (t *Store) AbandonMissingIDs(deviceID string, held map[string]bool, reason 
 	}
 	var abandoned []string
 	for _, id := range missing {
-		if err := t.Abandon(id, reason); err != nil {
+		if err := s.Abandon(id, reason); err != nil {
 			return abandoned, err
 		}
 		abandoned = append(abandoned, id)
@@ -225,18 +230,21 @@ func (t *Store) AbandonMissingIDs(deviceID string, held map[string]bool, reason 
 }
 
 // Abandon gives up on one unfinished job.
-func (t *Store) Abandon(id, reason string) error {
-	_, err := t.db.Exec(`
+func (s *Store) Abandon(id, reason string) error {
+	_, err := s.db.Exec(`
 		UPDATE agent_jobs SET status = ?, error = ?, finished_at = ?
 		WHERE id = ? AND status IN (?, ?)`,
 		JobAbandoned, reason, time.Now().UTC(), id, JobPending, JobRunning)
+	if err == nil {
+		s.forgetPending(id)
+	}
 	return err
 }
 
 // Finish records a job's terminal result. stopped marks a job the user
 // cancelled. A job that already reached a terminal state is left alone, so a
 // late result cannot overwrite it.
-func (t *Store) Finish(id string, exitCode int, errMsg string, stopped bool) error {
+func (s *Store) Finish(id string, exitCode int, errMsg string, stopped bool) error {
 	status := JobFinished
 	switch {
 	case stopped:
@@ -245,20 +253,21 @@ func (t *Store) Finish(id string, exitCode int, errMsg string, stopped bool) err
 	case errMsg != "" || exitCode != 0:
 		status = JobFailed
 	}
-	_, err := t.db.Exec(`
+	_, err := s.db.Exec(`
 		UPDATE agent_jobs SET status = ?, exit_code = ?, error = ?, finished_at = ?
 		WHERE id = ? AND status IN (?, ?)`,
 		status, exitCode, database.NullIfEmpty(errMsg), time.Now().UTC(), id, JobPending, JobRunning)
+	if err == nil {
+		s.forgetPending(id)
+	}
 	return err
 }
 
 // Delete removes a job and its logs.
-func (t *Store) Delete(id string) error {
-	if _, err := t.db.Exec(`DELETE FROM agent_jobs WHERE id = ?`, id); err != nil {
+func (s *Store) Delete(id string) error {
+	if _, err := s.db.Exec(`DELETE FROM agent_jobs WHERE id = ?`, id); err != nil {
 		return err
 	}
-	t.mu.Lock()
-	delete(t.pending, id)
-	t.mu.Unlock()
-	return t.removeLogs([]string{id})
+	s.forgetPending(id)
+	return s.removeLogs([]string{id})
 }

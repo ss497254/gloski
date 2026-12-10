@@ -22,10 +22,6 @@ func field(output, marker, key string) string {
 	return ""
 }
 
-func quote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-}
-
 func currentUser() string {
 	if user := strings.TrimSpace(os.Getenv("USER")); user != "" {
 		return user

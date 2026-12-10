@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
+	"github.com/ss497254/gloski/internal/system"
 )
 
 func TestDeploymentIssueUsesConnectEvidence(t *testing.T) {
@@ -38,14 +40,51 @@ func TestDeploymentIssueUsesConnectEvidence(t *testing.T) {
 	}
 }
 
+func TestIssuesCarryReasonAndAction(t *testing.T) {
+	now := time.Now().UTC()
+	dep := fleet.Deployment{ID: "d1", Name: "ct", DeviceID: "dev-1", Error: "install failed"}
+	issue := deploymentIssue(dep)
+	if issue.Reason != errcode.DeployFailed || issue.Action == nil || issue.Action.Kind != actionDeviceDiagnose || issue.Action.DeviceID != "dev-1" {
+		t.Fatalf("deployment issue = %+v action=%+v", issue, issue.Action)
+	}
+	dep.Error = "SSH host key changed"
+	if got := deploymentIssue(dep); got.Action == nil || got.Action.Kind != actionDeviceTrust {
+		t.Fatalf("host-key issue action = %+v, want trust", got.Action)
+	}
+
+	stopped := &fleet.Device{
+		ID: "dev-1", Name: "ct", Status: fleet.StatusOffline, CreatedAt: now, LastSeen: now,
+		OfflineSince: &now, OfflineReason: "agent stopped",
+		Deploy: &fleet.Deployment{Status: fleet.DeployStopped},
+		Stats:  &system.Stats{CPU: system.CPUStats{UsagePercent: 99}},
+	}
+	issues := deviceIssues(stopped)
+	byReason := map[string]dashboardIssue{}
+	for _, got := range issues {
+		if got.Action == nil || !healthActionKinds[got.Action.Kind] {
+			t.Fatalf("issue %q has no known action: %+v", got.ID, got)
+		}
+		if got.Since.IsZero() {
+			t.Fatalf("issue %q has no since", got.ID)
+		}
+		byReason[got.Reason] = got
+	}
+	if got := byReason[errcode.AgentStopped]; got.Action.Kind != actionDeviceStart {
+		t.Fatalf("stopped issue action = %+v, want start", got.Action)
+	}
+	if got := byReason[errcode.HighCPU]; got.Action.Target != "/devices/dev-1#processes" {
+		t.Fatalf("cpu issue action = %+v, want processes link", got.Action)
+	}
+}
+
 func TestSortIssues(t *testing.T) {
 	now := time.Now()
 	issues := []dashboardIssue{
-		{ID: "warning-new", Severity: "warning", since: now},
-		{ID: "error-new", Severity: "error", since: now},
-		{ID: "warning-old", Severity: "warning", since: now.Add(-time.Hour)},
-		{ID: "error-old", Severity: "error", since: now.Add(-time.Hour)},
-		{ID: "info", Severity: "info", since: now.Add(-2 * time.Hour)},
+		{ID: "warning-new", Severity: "warning", Since: now},
+		{ID: "error-new", Severity: "error", Since: now},
+		{ID: "warning-old", Severity: "warning", Since: now.Add(-time.Hour)},
+		{ID: "error-old", Severity: "error", Since: now.Add(-time.Hour)},
+		{ID: "info", Severity: "info", Since: now.Add(-2 * time.Hour)},
 	}
 	sortIssues(issues)
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,7 +48,16 @@ type Client struct {
 	// that tailscaled is reachable.
 	direct bool
 	http   *http.Client
+
+	// Self identity cache: Self() otherwise fetches and decodes the whole
+	// tailnet status (all peers) just to read the one self node, and the
+	// master asks for it on tower-info and every install.
+	selfMu sync.Mutex
+	self   *Node
+	selfAt time.Time
 }
+
+const selfCacheTTL = 30 * time.Second
 
 // New creates a client. An empty socket triggers discovery. A socket value
 // containing "://" is treated as a direct API base URL (useful for tests).
@@ -167,11 +177,24 @@ func (c *Client) Status(ctx context.Context) (*Status, error) {
 
 // Self fetches this node's tailnet identity.
 func (c *Client) Self(ctx context.Context) (*Node, error) {
+	c.selfMu.Lock()
+	if c.self != nil && time.Since(c.selfAt) < selfCacheTTL {
+		self := *c.self
+		c.selfMu.Unlock()
+		return &self, nil
+	}
+	c.selfMu.Unlock()
+
 	status, err := c.Status(ctx)
 	if err != nil {
 		return nil, err
 	}
 	self := status.Self
+	c.selfMu.Lock()
+	cached := self
+	c.self = &cached
+	c.selfAt = time.Now()
+	c.selfMu.Unlock()
 	return &self, nil
 }
 

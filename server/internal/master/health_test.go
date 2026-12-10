@@ -55,8 +55,8 @@ func TestSelfTestReportsNetworkChecksWithCodes(t *testing.T) {
 	lines := map[string]selfTestLine{}
 	for _, line := range result.Lines {
 		lines[line.Key] = line
-		if failing(line) && (line.Advice == "" || line.Summary == "" || line.Code == "") {
-			t.Errorf("failing line %q needs a summary, a code and advice: %+v", line.Key, line)
+		if failing(line) && (line.Advice == "" || line.Summary == "" || line.Code == "" || line.Action == nil || line.Action.Label == "" || !healthActionKinds[line.Action.Kind]) {
+			t.Errorf("failing line %q needs a summary, a code, advice and a known action: %+v", line.Key, line)
 		}
 	}
 	want := map[string]string{
@@ -107,11 +107,11 @@ func TestAccessCheckHidesSSHFailureBehindTailscale(t *testing.T) {
 		ID: "deploy-tailnet", Name: "tailnet-box", Host: "tailnet-box.example.ts.net", SSHPort: 22,
 		MasterURL: "http://127.0.0.1:9090", Status: fleet.DeployRunning,
 	}
-	if err := tower.fleetSvc.CreateDeployment(deployment); err != nil {
+	if err := tower.registry.CreateDeployment(deployment); err != nil {
 		t.Fatal(err)
 	}
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(), Name: "tailnet-box", DeployID: deployment.ID,
+	registered, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(), Name: "tailnet-box", DeployID: deployment.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func accessRequest(t *testing.T, tower *Tower, method string) accessReport {
 
 func TestOfflineDeviceErrorCarriesCode(t *testing.T) {
 	tower := newRoutesTower(t)
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{JoinToken: tower.fleetSvc.JoinToken(), Name: "gone"})
+	registered, err := tower.registry.Register(fleet.RegisterRequest{JoinToken: tower.registry.JoinToken(), Name: "gone"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestLogsEndpointFiltersByCode(t *testing.T) {
 	if tower.logStore == nil {
 		t.Skip("log store unavailable")
 	}
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{JoinToken: tower.fleetSvc.JoinToken(), Name: "quiet"})
+	registered, err := tower.registry.Register(fleet.RegisterRequest{JoinToken: tower.registry.JoinToken(), Name: "quiet"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,11 +35,11 @@ func TestFailedStartIsRecorded(t *testing.T) {
 		ID: "dep", Name: "box", Host: "127.0.0.1", SSHPort: 1,
 		MasterURL: "http://127.0.0.1:9090", Status: fleet.DeployStopped,
 	}
-	if err := tower.fleetSvc.CreateDeployment(deployment); err != nil {
+	if err := tower.registry.CreateDeployment(deployment); err != nil {
 		t.Fatal(err)
 	}
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(), Name: "box", DeployID: deployment.ID,
+	registered, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(), Name: "box", DeployID: deployment.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +100,8 @@ func TestUndoOperationDirection(t *testing.T) {
 
 func TestUndoRejectsNonReversibleAction(t *testing.T) {
 	tower := newActionTestTower(t)
-	device, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(), Name: "box",
+	device, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(), Name: "box",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -125,8 +125,8 @@ func TestUndoRejectsNonReversibleAction(t *testing.T) {
 
 func TestFailedUndoIsRecordedAndOriginalStaysUndoable(t *testing.T) {
 	tower := newActionTestTower(t)
-	device, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(), Name: "box",
+	device, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(), Name: "box",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -162,8 +162,8 @@ func TestFailedUndoIsRecordedAndOriginalStaysUndoable(t *testing.T) {
 
 func TestUndoRejectsFailedAction(t *testing.T) {
 	tower := newActionTestTower(t)
-	device, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(), Name: "box",
+	device, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(), Name: "box",
 	})
 	if err != nil {
 		t.Fatal(err)

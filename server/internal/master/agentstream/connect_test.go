@@ -53,7 +53,7 @@ func TestConnectPublishesOnlyAfterRegisterResponse(t *testing.T) {
 	}
 	defer db.Close()
 
-	fleetSvc, err := fleet.NewRegistry(db, config.MasterConfig{
+	registry, err := fleet.NewRegistry(db, config.MasterConfig{
 		JoinToken:         "test-join-token",
 		HeartbeatInterval: 10,
 		DeviceTimeout:     30,
@@ -61,7 +61,7 @@ func TestConnectPublishesOnlyAfterRegisterResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(db, fleetSvc, nil, "test", 10, filepath.Join(t.TempDir(), "job-logs"))
+	svc, err := New(db, registry, nil, "test", 10, filepath.Join(t.TempDir(), "job-logs"))
 	if err != nil {
 		t.Fatal(err)
 	}

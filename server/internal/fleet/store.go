@@ -139,11 +139,7 @@ func (r *Store) Delete(id string) error {
 	return nil
 }
 
-type scanner interface {
-	Scan(dest ...interface{}) error
-}
-
-func scanDevice(row scanner) (*Device, error) {
+func scanDevice(row database.RowScanner) (*Device, error) {
 	var dev Device
 	var lastSeen sql.NullTime
 	var offlineSince sql.NullTime

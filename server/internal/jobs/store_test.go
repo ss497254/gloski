@@ -34,14 +34,14 @@ func TestStoreLifecycle(t *testing.T) {
 
 	store := newTestStore(t, db)
 
-	job, err := store.Create("device-1", "echo hello", "")
+	job, err := store.CreateRun("device-1", "echo hello", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.MarkRunning(job.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendLog(job.ID, 1, []byte("hello\nworld\n"), false); err != nil {
+	if _, err := store.AppendLogDelta(job.ID, 1, []byte("hello\nworld\n"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Finish(job.ID, 0, "", false); err != nil {
@@ -80,7 +80,7 @@ func TestPendingJobHasNoReportedStartOrFinish(t *testing.T) {
 	}
 	defer db.Close()
 	store := newTestStore(t, db)
-	job, err := store.Create("device-1", "echo hello", "")
+	job, err := store.CreateRun("device-1", "echo hello", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestLogDeltaAcrossSplitRune(t *testing.T) {
 	}
 	defer db.Close()
 	store := newTestStore(t, db)
-	job, err := store.Create("device-1", "unicode", "")
+	job, err := store.CreateRun("device-1", "unicode", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestStoreTerminalStates(t *testing.T) {
 		return job.Status
 	}
 	start := func(device string) string {
-		job, err := store.Create(device, "sleep 60", "")
+		job, err := store.CreateRun(device, "sleep 60", "", "", "adhoc")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +192,7 @@ func TestStoreTerminalStates(t *testing.T) {
 	// abandoned one.
 	orphan := start("device-1")
 	kept := start("device-1")
-	if err := store.AbandonMissing("device-1", map[string]bool{kept: true}, "agent restarted"); err != nil {
+	if _, err := store.AbandonMissingIDs("device-1", map[string]bool{kept: true}, "agent restarted"); err != nil {
 		t.Fatal(err)
 	}
 	if got := status(kept); got != JobRunning {
@@ -210,7 +210,7 @@ func TestStoreTerminalStates(t *testing.T) {
 
 	// Forgetting a device removes its jobs and logs but not another device's.
 	other := start("device-2")
-	if err := store.AppendLog(orphan, 1, []byte("x\n"), false); err != nil {
+	if _, err := store.AppendLogDelta(orphan, 1, []byte("x\n"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.DeleteDevice("device-1"); err != nil {
@@ -260,7 +260,7 @@ func TestStoreLogCap(t *testing.T) {
 	}
 	defer db.Close()
 	store := newTestStore(t, db)
-	job, err := store.Create("device-1", "chatty task", "")
+	job, err := store.CreateRun("device-1", "chatty task", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,15 +269,15 @@ func TestStoreLogCap(t *testing.T) {
 	}
 
 	chunk := bytes.Repeat([]byte("x"), 6<<20)
-	if err := store.AppendLog(job.ID, 1, chunk, false); err != nil {
+	if _, err := store.AppendLogDelta(job.ID, 1, chunk, false); err != nil {
 		t.Fatal(err)
 	}
 	// This chunk crosses the limit and is replaced by one notice.
-	if err := store.AppendLog(job.ID, 2, chunk, false); err != nil {
+	if _, err := store.AppendLogDelta(job.ID, 2, chunk, false); err != nil {
 		t.Fatal(err)
 	}
 	// Further output is dropped, but its sequence still advances.
-	if err := store.AppendLog(job.ID, 3, []byte("after the cap\n"), false); err != nil {
+	if _, err := store.AppendLogDelta(job.ID, 3, []byte("after the cap\n"), false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -299,16 +299,16 @@ func TestStoreLogCap(t *testing.T) {
 	}
 
 	// Boundary test: filling right up to the notice reserve keeps total <= maxJobLogBytes.
-	boundaryJob, err := store.Create("device-1", "exact cap", "")
+	boundaryJob, err := store.CreateRun("device-1", "exact cap", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = store.MarkRunning(boundaryJob.ID)
 	fill := bytes.Repeat([]byte("a"), int(maxJobLogBytes)-len(truncationNotice))
-	if err := store.AppendLog(boundaryJob.ID, 1, fill, false); err != nil {
+	if _, err := store.AppendLogDelta(boundaryJob.ID, 1, fill, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendLog(boundaryJob.ID, 2, []byte("b"), false); err != nil {
+	if _, err := store.AppendLogDelta(boundaryJob.ID, 2, []byte("b"), false); err != nil {
 		t.Fatal(err)
 	}
 	var boundaryTotal int64
@@ -328,7 +328,7 @@ func TestStorePruneFinished(t *testing.T) {
 
 	create := func(command string, finish bool) *Job {
 		t.Helper()
-		job, err := store.Create("device-1", command, "")
+		job, err := store.CreateRun("device-1", command, "", "", "adhoc")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +336,7 @@ func TestStorePruneFinished(t *testing.T) {
 			t.Fatal(err)
 		}
 		if finish {
-			if err := store.AppendLog(job.ID, 1, []byte("output\n"), false); err != nil {
+			if _, err := store.AppendLogDelta(job.ID, 1, []byte("output\n"), false); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.Finish(job.ID, 0, "", false); err != nil {
@@ -392,7 +392,7 @@ func TestStoreOutputSequencing(t *testing.T) {
 	}
 	defer db.Close()
 	store := newTestStore(t, db)
-	job, err := store.Create("device-1", "long task", "")
+	job, err := store.CreateRun("device-1", "long task", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestStoreOutputSequencing(t *testing.T) {
 	}
 	add := func(seq uint64, text string) {
 		t.Helper()
-		if err := store.AppendLog(job.ID, seq, []byte(text), false); err != nil {
+		if _, err := store.AppendLogDelta(job.ID, seq, []byte(text), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -458,7 +458,7 @@ func TestLogDeltaAndStrictPagination(t *testing.T) {
 	}
 	defer db.Close()
 	store := newTestStore(t, db)
-	job, err := store.Create("device-1", "paginated", "")
+	job, err := store.CreateRun("device-1", "paginated", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,11 +554,11 @@ func TestJobLogFilesFollowTheJob(t *testing.T) {
 		return err == nil
 	}
 	newJob := func(device string) *Job {
-		job, err := store.Create(device, "echo", "")
+		job, err := store.CreateRun(device, "echo", "", "", "adhoc")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := store.AppendLog(job.ID, 1, []byte("hello\n"), false); err != nil {
+		if _, err := store.AppendLogDelta(job.ID, 1, []byte("hello\n"), false); err != nil {
 			t.Fatal(err)
 		}
 		if !exists(job.ID) {
@@ -599,7 +599,7 @@ func TestJobLogFilesFollowTheJob(t *testing.T) {
 	if err := store.writeLogAt(job.ID, 6, []byte("LOST-WRITE")); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendLog(job.ID, 2, []byte("world\n"), false); err != nil {
+	if _, err := store.AppendLogDelta(job.ID, 2, []byte("world\n"), false); err != nil {
 		t.Fatal(err)
 	}
 	page, err := store.LogPage(job.ID, "tail", 0, 0)

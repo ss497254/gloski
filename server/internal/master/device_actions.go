@@ -35,7 +35,7 @@ func undoOperationFor(kind string) (undoOperation, bool) {
 
 func (d *deployHandlers) handleListDeviceActions(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
-	if _, err := d.fleetSvc.Get(deviceID); err != nil {
+	if _, err := d.registry.Get(deviceID); err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
 	}
@@ -51,7 +51,7 @@ func (d *deployHandlers) handleListDeviceActions(w http.ResponseWriter, r *http.
 // changes whose previous state is known can be undone, and only once.
 func (d *deployHandlers) handleUndoAction(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
-	device, err := d.fleetSvc.Get(deviceID)
+	device, err := d.registry.Get(deviceID)
 	if err != nil {
 		httpapi.NotFound(w, "device not found")
 		return

@@ -19,8 +19,13 @@ const (
 // EventHub fans fleet, job, log-delta, and stats events out to connected
 // dashboards over one global WebSocket.
 type EventHub struct {
-	mu              sync.RWMutex
-	clients         map[*wsClient]struct{}
+	mu      sync.RWMutex
+	clients map[*wsClient]struct{}
+	// topicCounts is the number of clients subscribed to each topic, kept in
+	// step on subscribe/unsubscribe/disconnect/evict so HasTopicSubscribers
+	// is O(1) instead of scanning every client's topics (SyncStatsStreams
+	// asks once per device on every change).
+	topicCounts     map[string]int
 	onSubscribe     func(topic string, reply func(Event))
 	onTopicsChanged func()
 }
@@ -38,7 +43,26 @@ type wsControlMessage struct {
 
 // NewEventHub creates a fleet event hub.
 func NewEventHub() *EventHub {
-	return &EventHub{clients: make(map[*wsClient]struct{})}
+	return &EventHub{
+		clients:     make(map[*wsClient]struct{}),
+		topicCounts: make(map[string]int),
+	}
+}
+
+// Clients returns the number of connected dashboards.
+func (h *EventHub) Clients() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
+}
+
+// decTopicLocked drops one subscription count. Caller must hold mu (write).
+func (h *EventHub) decTopicLocked(topic string) {
+	if h.topicCounts[topic] <= 1 {
+		delete(h.topicCounts, topic)
+	} else {
+		h.topicCounts[topic]--
+	}
 }
 
 // SetSubscribeHook installs a callback invoked whenever a client subscribes to a topic.
@@ -63,24 +87,19 @@ func (h *EventHub) HasTopicSubscribers(topic string) bool {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for client := range h.clients {
-		if client.topics[topic] {
-			return true
-		}
-	}
-	return false
+	return h.topicCounts[topic] > 0
 }
 
 // HasTopicPrefixSubscribers reports whether any client is subscribed to a topic
-// starting with prefix.
+// starting with prefix. Distinct topics are few (one per device plus a
+// handful of globals), so scanning the counts map is far cheaper than
+// scanning every client's topics.
 func (h *EventHub) HasTopicPrefixSubscribers(prefix string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for client := range h.clients {
-		for topic := range client.topics {
-			if len(topic) >= len(prefix) && topic[:len(prefix)] == prefix {
-				return true
-			}
+	for topic := range h.topicCounts {
+		if len(topic) >= len(prefix) && topic[:len(prefix)] == prefix {
+			return true
 		}
 	}
 	return false
@@ -94,7 +113,7 @@ func (h *EventHub) Broadcast(ev Event) {
 
 // BroadcastTopic sends an event only to dashboards subscribed to topic.
 func (h *EventHub) BroadcastTopic(topic string, ev Event) {
-	if topic == "" {
+	if topic == "" || !h.HasTopicSubscribers(topic) {
 		return
 	}
 	h.sendFiltered(ev, func(c *wsClient) bool {
@@ -149,6 +168,9 @@ func (h *EventHub) sendFiltered(ev Event, match func(*wsClient) bool) {
 			// The read loop owns closing the send channel after the
 			// connection fails, so only evict and close the socket here.
 			delete(h.clients, client)
+			for topic := range client.topics {
+				h.decTopicLocked(topic)
+			}
 			client.conn.Close()
 		}
 	}
@@ -219,6 +241,9 @@ func (h *EventHub) readLoop(client *wsClient) {
 	defer func() {
 		h.mu.Lock()
 		hadTopics := len(client.topics) > 0
+		for topic := range client.topics {
+			h.decTopicLocked(topic)
+		}
 		delete(h.clients, client)
 		close(client.send)
 		changedHook := h.onTopicsChanged
@@ -273,6 +298,7 @@ func (h *EventHub) readLoop(client *wsClient) {
 			for _, t := range ctrl.Topics {
 				if t != "" && !client.topics[t] {
 					client.topics[t] = true
+					h.topicCounts[t]++
 					newlySubscribed = append(newlySubscribed, t)
 					topicsChanged = true
 				}
@@ -281,6 +307,7 @@ func (h *EventHub) readLoop(client *wsClient) {
 			for _, t := range ctrl.Topics {
 				if client.topics[t] {
 					delete(client.topics, t)
+					h.decTopicLocked(t)
 					topicsChanged = true
 				}
 			}

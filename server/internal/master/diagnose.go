@@ -30,12 +30,13 @@ const (
 // one-liner; Detail holds the raw error when there is one; Advice is what a
 // person can do about it.
 type diagnosisStep struct {
-	Key     string `json:"key"`
-	Title   string `json:"title"`
-	Status  string `json:"status"`
-	Summary string `json:"summary"`
-	Detail  string `json:"detail,omitempty"`
-	Advice  string `json:"advice,omitempty"`
+	Key     string        `json:"key"`
+	Title   string        `json:"title"`
+	Status  string        `json:"status"`
+	Summary string        `json:"summary"`
+	Detail  string        `json:"detail,omitempty"`
+	Advice  string        `json:"advice,omitempty"`
+	Action  *healthAction `json:"action,omitempty"`
 }
 
 // diagnosis is the result of walking a device's connection chain. Steps are in
@@ -72,12 +73,14 @@ func (d *diagnosis) finish() {
 }
 
 func (d *deployHandlers) handleDiagnoseDevice(w http.ResponseWriter, r *http.Request) {
-	device, err := d.fleetSvc.Get(r.PathValue("id"))
+	device, err := d.registry.Get(r.PathValue("id"))
 	if err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
 	}
-	httpapi.SuccessWithMessage(w, d.diagnoseDevice(r.Context(), device))
+	result := d.diagnoseDevice(r.Context(), device)
+	attachDiagnosisActions(&result, device)
+	httpapi.SuccessWithMessage(w, result)
 }
 
 // diagnoseDevice walks the chain from the master outwards and stops at the
@@ -215,8 +218,8 @@ func (d *deployHandlers) diagnoseBuild(device *fleet.Device, result *diagnosis) 
 		})
 		return
 	}
-	build := d.dist.Build(arch)
-	if build == nil {
+	wantHash, hasBuild := d.dist.Hash(arch)
+	if !hasBuild {
 		result.add(diagnosisStep{
 			Key:     "build",
 			Title:   "Agent build",
@@ -226,7 +229,7 @@ func (d *deployHandlers) diagnoseBuild(device *fleet.Device, result *diagnosis) 
 		})
 		return
 	}
-	if hash != build.SHA256 {
+	if hash != wantHash {
 		result.add(diagnosisStep{
 			Key:     "build",
 			Title:   "Agent build",

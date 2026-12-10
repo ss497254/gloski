@@ -39,7 +39,7 @@ func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
 	agent := &localAgent{
 		binary:    binary,
 		masterURL: "unix://" + t.agentSocketPath,
-		joinToken: t.fleetSvc.JoinToken(),
+		joinToken: t.registry.JoinToken(),
 		name:      name,
 		version:   version,
 		shell:     cfg.Shell,
@@ -49,7 +49,7 @@ func (t *Tower) startLocalAgent(cfg *config.Config, version string) {
 		done:      make(chan struct{}),
 		stopCh:    make(chan struct{}),
 		health: func() bool {
-			list, err := t.fleetSvc.List()
+			list, err := t.registry.List()
 			if err != nil {
 				logger.Warn("local agent health check failed: %v", err)
 				return false

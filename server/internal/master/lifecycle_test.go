@@ -44,7 +44,7 @@ func TestLifecycleRetriesFirstInstallThatNeverEnrolled(t *testing.T) {
 		SSHPort: 1, // nothing listens here; the install fails quickly
 		Status:  fleet.DeployFailed,
 	}
-	if err := tower.fleetSvc.CreateDeployment(&dep); err != nil {
+	if err := tower.registry.CreateDeployment(&dep); err != nil {
 		t.Fatal(err)
 	}
 	l := newLifecycle(tower)

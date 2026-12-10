@@ -12,7 +12,7 @@ import (
 func (t *Tower) fleetLoop() {
 	defer close(t.done)
 
-	interval := time.Duration(t.fleetSvc.HeartbeatInterval()) * time.Second
+	interval := time.Duration(t.registry.HeartbeatInterval()) * time.Second
 	if interval < 5*time.Second {
 		interval = 5 * time.Second
 	}
@@ -25,10 +25,16 @@ func (t *Tower) fleetLoop() {
 		case <-t.stop:
 			return
 		case <-ticker.C:
+			// Nobody is listening: skip the fleet scan and digest entirely.
+			// A dashboard that connects gets a snapshot on connect, and the
+			// first tick after that primes the digest without broadcasting.
+			if t.fleetEvents.Clients() == 0 {
+				continue
+			}
 			if t.fleetEvents.HasTopicPrefixSubscribers("stats:") || t.fleetEvents.HasTopicSubscribers("fleet:stats") {
 				t.touchStatsAccess()
 			}
-			list, err := t.fleetSvc.List()
+			list, err := t.registry.List()
 			if err != nil {
 				logger.Warn("Failed to refresh fleet status: %v", err)
 				continue

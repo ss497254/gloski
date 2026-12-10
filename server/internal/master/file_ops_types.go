@@ -3,6 +3,7 @@ package master
 import (
 	"context"
 	"os"
+	"path"
 	"time"
 
 	"github.com/ss497254/gloski/internal/files"
@@ -49,6 +50,15 @@ type copyStep struct {
 	size    int64
 	modTime time.Time
 	link    string
+}
+
+// destIn is this step's path inside the copy root (the .part folder while a
+// folder is being built, the target once it is in place).
+func (s copyStep) destIn(root string) string {
+	if s.rel == "" {
+		return root
+	}
+	return path.Join(root, s.rel)
 }
 
 func (s copyStep) isDir() bool     { return s.mode.IsDir() }

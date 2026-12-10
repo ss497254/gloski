@@ -311,8 +311,8 @@ func (t *Tower) handleCancelFileOp(w http.ResponseWriter, r *http.Request) {
 func (d *deviceHandlers) startFileOp(w http.ResponseWriter, r *http.Request, request copyRequest) {
 	target := r.PathValue("id")
 	name := func(id string) string {
-		if d.fleetSvc != nil {
-			if device, err := d.fleetSvc.Get(id); err == nil && device != nil && device.Name != "" {
+		if d.registry != nil {
+			if device, err := d.registry.Get(id); err == nil && device != nil && device.Name != "" {
 				return device.Name
 			}
 		}

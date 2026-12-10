@@ -88,13 +88,3 @@ func (s *Service) ValidateToken(tokenString string) error {
 
 	return nil
 }
-
-// HasAPIKey returns true if API key authentication is configured
-func (s *Service) HasAPIKey() bool {
-	return s.apiKey != ""
-}
-
-// HasJWT returns true if JWT authentication is configured
-func (s *Service) HasJWT() bool {
-	return s.jwtPublicKey != nil
-}

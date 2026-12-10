@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ss497254/gloski/internal/checks"
+	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 )
 
@@ -68,6 +69,8 @@ func builtinBlocks(device fleet.Device, problems int) map[string][]checkBlock {
 	if device.Status != fleet.StatusOnline {
 		connection.Status = checks.StatusCritical
 		connection.Summary = "No live agent session"
+		connection.Reason = errcode.AgentOffline
+		connection.Action = deviceAction(actionDeviceDiagnose, "Diagnose", device.ID)
 	}
 	blocks["Connectivity"] = append(blocks["Connectivity"], connection)
 
@@ -77,9 +80,13 @@ func builtinBlocks(device fleet.Device, problems int) map[string][]checkBlock {
 	} else if device.Stats.CPU.UsagePercent > highCPUPercent {
 		health.Status = checks.StatusWarning
 		health.Summary = fmt.Sprintf("CPU at %.0f%%", device.Stats.CPU.UsagePercent)
+		health.Reason = errcode.HighCPU
+		health.Action = navigateAction("View processes", "/devices/"+device.ID+"#processes")
 	} else if device.Stats.Memory.UsedPercent > highMemoryPercent {
 		health.Status = checks.StatusWarning
 		health.Summary = fmt.Sprintf("Memory at %.0f%%", device.Stats.Memory.UsedPercent)
+		health.Reason = errcode.HighMemory
+		health.Action = navigateAction("View processes", "/devices/"+device.ID+"#processes")
 	}
 	blocks["Health"] = append(blocks["Health"], health)
 
@@ -92,10 +99,15 @@ func builtinBlocks(device fleet.Device, problems int) map[string][]checkBlock {
 		switch device.Deploy.Status {
 		case fleet.DeployStopped:
 			agent.Status, agent.Summary = checks.StatusWarning, "Agent stopped on purpose"
+			agent.Reason = errcode.AgentStopped
+			agent.Action = deviceAction(actionDeviceStart, "Start agent", device.ID)
 		case fleet.DeployFailed:
 			agent.Status, agent.Summary = checks.StatusCritical, "Last install failed"
+			agent.Reason = errcode.DeployFailed
+			agent.Action = deviceAction(actionDeviceStart, "Start agent", device.ID)
 		case fleet.DeployPending:
 			agent.Status, agent.Summary = checks.StatusUnknown, "Install still pending"
+			agent.Reason = errcode.AgentInstallPending
 		}
 	}
 	blocks["Agent"] = append(blocks["Agent"], agent)
@@ -104,6 +116,8 @@ func builtinBlocks(device fleet.Device, problems int) map[string][]checkBlock {
 	if problems > 0 {
 		jobs.Status = checks.StatusWarning
 		jobs.Summary = fmt.Sprintf("%d tasks did not finish", problems)
+		jobs.Reason = errcode.TaskFailed
+		jobs.Action = navigateAction("View tasks", "/devices/"+device.ID+"/jobs")
 	}
 	blocks["Jobs"] = append(blocks["Jobs"], jobs)
 	return blocks
@@ -174,6 +188,8 @@ type checkBlock struct {
 	CheckID string          `json:"check_id"`
 	Status  checks.Status   `json:"status"`
 	Summary string          `json:"summary"`
+	Reason  string          `json:"reason,omitempty"`
+	Action  *healthAction   `json:"action,omitempty"`
 	Stale   bool            `json:"stale"`
 	RanAt   time.Time       `json:"ran_at"`
 	Details []checks.Detail `json:"details,omitempty"`
@@ -231,6 +247,14 @@ func buildCheckMatrix(devices []fleet.Device, results []checks.Result, problemJo
 					block.Stale = result.Stale
 					block.RanAt = result.RanAt
 					block.Details = result.Details
+					// A failing native probe can be re-run from here; its
+					// result ids keep the connect_ prefix (checks.StableID).
+					if strings.HasPrefix(id, "connect_") && (result.Status == checks.StatusCritical || result.Status == checks.StatusWarning) && !result.Stale {
+						block.Action = &healthAction{
+							Label: "Run now", Kind: actionProbeRun,
+							DeviceID: device.ID, Target: id,
+						}
+					}
 				}
 				if rank := statusRank(block.Status, block.Stale); rank > row.severity {
 					row.severity = rank

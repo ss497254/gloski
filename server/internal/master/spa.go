@@ -1,11 +1,16 @@
 package master
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"os"
 	"path"
+	"time"
 
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
@@ -44,14 +49,8 @@ func (t *Tower) serveSPA(w http.ResponseWriter, r *http.Request) {
 		// The dashboard is embedded in the master binary. Serve hashed assets
 		// straight from it; client routes fall through to index.html below.
 		name := strings.TrimPrefix(clean, "/")
-		if name != "" {
-			if info, err := fs.Stat(t.webFS, name); err == nil && !info.IsDir() {
-				if strings.HasPrefix(clean, "/assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				}
-				http.FileServerFS(t.webFS).ServeHTTP(w, r)
-				return
-			}
+		if name != "" && t.serveEmbedded(w, r, name, clean) {
+			return
 		}
 	}
 
@@ -61,6 +60,66 @@ func (t *Tower) serveSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.writeIndex(w, status)
+}
+
+// serveEmbedded serves one embedded file. Large assets are stored gzipped
+// (make build-web compresses files over 64KB, which is most of the bundle):
+// gzip-capable clients get the stored bytes as-is, everyone else gets a
+// decompressed stream. Reports false when the file does not exist.
+func (t *Tower) serveEmbedded(w http.ResponseWriter, r *http.Request, name, clean string) bool {
+	if gzFile, err := t.webFS.Open(name + ".gz"); err == nil {
+		defer gzFile.Close()
+		if strings.HasPrefix(clean, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		contentType := mime.TypeByExtension(path.Ext(name))
+		// Range and conditional requests need real byte semantics the stored
+		// stream cannot offer, and an unknown extension needs sniffing:
+		// decompress fully and let ServeContent handle all three.
+		needsContent := contentType == "" || r.Header.Get("Range") != "" ||
+			r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != ""
+		if !needsContent && httpapi.AcceptsGzip(r.Header.Get("Accept-Encoding")) {
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Vary", "Accept-Encoding")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.Copy(w, gzFile)
+			return true
+		}
+		gz, err := gzip.NewReader(gzFile)
+		if err != nil {
+			return false
+		}
+		defer gz.Close()
+		if needsContent {
+			data, err := io.ReadAll(gz)
+			if err != nil {
+				return false
+			}
+			modTime := time.Time{}
+			if info, err := gzFile.Stat(); err == nil {
+				modTime = info.ModTime()
+			}
+			http.ServeContent(w, r, name, modTime, bytes.NewReader(data))
+			return true
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Vary", "Accept-Encoding")
+		// The identity marker keeps the gzip middleware from recompressing
+		// a stream we just paid to decompress.
+		w.Header().Set("Content-Encoding", "identity")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, gz)
+		return true
+	}
+	if info, err := fs.Stat(t.webFS, name); err == nil && !info.IsDir() {
+		if strings.HasPrefix(clean, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		http.FileServerFS(t.webFS).ServeHTTP(w, r)
+		return true
+	}
+	return false
 }
 
 // isAppRoute mirrors the browser routes in web/src/App.tsx. Keep the two in

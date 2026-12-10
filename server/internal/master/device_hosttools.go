@@ -25,6 +25,23 @@ func (d *deviceHandlers) handleContainerAction(w http.ResponseWriter, r *http.Re
 	d.hostToolAction(w, r, "container")
 }
 
+func (d *deviceHandlers) handleUserServiceLogs(w http.ResponseWriter, r *http.Request) {
+	d.hostToolLogs(w, r, "user-service")
+}
+
+func (d *deviceHandlers) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
+	d.hostToolLogs(w, r, "container")
+}
+
+func (d *deviceHandlers) hostToolLogs(w http.ResponseWriter, r *http.Request, kind string) {
+	raw, err := d.agentService.HostTool(r.Context(), r.PathValue("id"), kind, "logs", r.PathValue("name"))
+	if err != nil {
+		d.writeDeviceError(w, r.PathValue("id"), err)
+		return
+	}
+	httpapi.SuccessWithMessage(w, raw)
+}
+
 func (d *deviceHandlers) listHostTools(w http.ResponseWriter, r *http.Request, kind string) {
 	raw, err := d.agentService.HostTool(r.Context(), r.PathValue("id"), kind, "list", "")
 	if err != nil {

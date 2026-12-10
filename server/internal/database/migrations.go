@@ -80,8 +80,12 @@ func (d *Database) runMigration(m migration) error {
 	return tx.Commit()
 }
 
-// migrations is the list of database migrations. Version 1 creates the whole
-// current schema.
+// migrations is the list of database migrations, applied in order. Version 1
+// is the historical baseline as first shipped; later versions drop what the
+// slim design removed (the check_results, metric_samples and agent_job_logs
+// tables and the stats_json, on_disconnect, kill_on_agent_exit and detached
+// columns), so a fresh install briefly creates then drops those — kept so
+// existing databases upgrade in place instead of being rebuilt.
 var migrations = []migration{
 	{
 		version: 1,
@@ -136,6 +140,32 @@ ALTER TABLE scripts ADD COLUMN healthcheck_failures INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE script_targets ADD COLUMN last_health_at DATETIME;
 ALTER TABLE script_targets ADD COLUMN health_failures INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE script_targets ADD COLUMN health_error TEXT NOT NULL DEFAULT '';
+`,
+	},
+	{
+		// Indexes for the queries the dashboard and background loops run
+		// constantly: a device's job history, problem jobs, deployment
+		// lookup by host/port, and due-script scans. All IF NOT EXISTS so a
+		// database that already grew any of them by hand still migrates.
+		version: 6,
+		name:    "query_indexes",
+		sql: `
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_device_created ON agent_jobs(device_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_status_created ON agent_jobs(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_deployments_host_port ON deployments(host, ssh_port);
+CREATE INDEX IF NOT EXISTS idx_deployments_created ON deployments(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_scripts_kind_enabled ON scripts(kind, enabled);
+`,
+	},
+	{
+		// A service target keeps the job of its most recent run after the
+		// job finishes and current_job_id is cleared, so the dashboard can
+		// link the last run's log. Backfilled from any live current job.
+		version: 7,
+		name:    "target_last_job",
+		sql: `
+ALTER TABLE script_targets ADD COLUMN last_job_id TEXT NOT NULL DEFAULT '';
+UPDATE script_targets SET last_job_id = current_job_id WHERE current_job_id <> '';
 `,
 	},
 }

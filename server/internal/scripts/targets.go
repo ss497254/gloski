@@ -6,20 +6,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ss497254/gloski/internal/database"
 	"github.com/ss497254/gloski/internal/logger"
 )
 
 const targetColumns = `script_id, device_id, desired_state, status, current_job_id,
 	command_override, cwd_override, consecutive_failures, next_restart_at, last_run_at, last_status, last_error,
-	last_health_at, health_failures, health_error`
+	last_health_at, health_failures, health_error, last_job_id`
 
-func scanTarget(row rowScanner) (*Target, error) {
+func scanTarget(row database.RowScanner) (*Target, error) {
 	var target Target
 	var nextRestart, lastRun, lastHealth sql.NullTime
 	if err := row.Scan(
 		&target.ScriptID, &target.DeviceID, &target.DesiredState, &target.Status, &target.CurrentJobID,
 		&target.CommandOverride, &target.CWDOverride, &target.ConsecutiveFailures, &nextRestart, &lastRun, &target.LastStatus, &target.LastError,
-		&lastHealth, &target.HealthFailures, &target.HealthError,
+		&lastHealth, &target.HealthFailures, &target.HealthError, &target.LastJobID,
 	); err != nil {
 		return nil, err
 	}
@@ -75,11 +76,8 @@ func (s *Store) UpdateTargetOverrides(scriptID, deviceID, commandOverride, cwdOv
 		UPDATE script_targets SET command_override = ?, cwd_override = ?
 		WHERE script_id = ? AND device_id = ?`,
 		strings.TrimSpace(commandOverride), strings.TrimSpace(cwdOverride), scriptID, deviceID)
-	if err != nil {
+	if err := requireOneRow(res, err, ErrTargetNotFound); err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrTargetNotFound
 	}
 	return nil
 }
@@ -93,22 +91,16 @@ func (s *Store) SetTargetDesiredState(scriptID, deviceID, desiredState string, r
 			    health_failures = 0, health_error = '', last_health_at = NULL
 			WHERE script_id = ? AND device_id = ?`,
 			desiredState, scriptID, deviceID)
-		if err != nil {
+		if err := requireOneRow(res, err, ErrTargetNotFound); err != nil {
 			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrTargetNotFound
 		}
 		return nil
 	}
 	res, err := s.db.Exec(`
 		UPDATE script_targets SET desired_state = ? WHERE script_id = ? AND device_id = ?`,
 		desiredState, scriptID, deviceID)
-	if err != nil {
+	if err := requireOneRow(res, err, ErrTargetNotFound); err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrTargetNotFound
 	}
 	return nil
 }
@@ -124,6 +116,16 @@ func (s *Store) UpdateTargetRuntime(scriptID, deviceID string, patch TargetPatch
 	if patch.CurrentJobID != nil {
 		sets = append(sets, "current_job_id = ?")
 		args = append(args, *patch.CurrentJobID)
+		// Starting a job makes it the last run; clearing current_job_id on
+		// finish deliberately leaves last_job_id pointing at that job.
+		if *patch.CurrentJobID != "" && patch.LastJobID == nil {
+			sets = append(sets, "last_job_id = ?")
+			args = append(args, *patch.CurrentJobID)
+		}
+	}
+	if patch.LastJobID != nil {
+		sets = append(sets, "last_job_id = ?")
+		args = append(args, *patch.LastJobID)
 	}
 	if patch.ConsecutiveFailures != nil {
 		sets = append(sets, "consecutive_failures = ?")
@@ -166,59 +168,71 @@ func (s *Store) UpdateTargetRuntime(scriptID, deviceID string, patch TargetPatch
 	}
 	args = append(args, scriptID, deviceID)
 	res, err := s.db.Exec(`UPDATE script_targets SET `+strings.Join(sets, ", ")+` WHERE script_id = ? AND device_id = ?`, args...)
-	if err != nil {
+	if err := requireOneRow(res, err, ErrTargetNotFound); err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrTargetNotFound
 	}
 	return nil
 }
 
 // ListServiceTargets returns every target belonging to a service script,
 // including disabled services that still have an active or desired run so the
-// reconciler can stop them cleanly.
+// reconciler can stop them cleanly. Only service rows and their targets are
+// read: the reconciler ticks every few seconds, forever.
 func (s *Store) ListServiceTargets() ([]ServiceTarget, error) {
-	all, err := s.List()
+	all, byID, err := s.queryScripts(
+		`SELECT `+scriptColumns+` FROM scripts WHERE kind = ? ORDER BY name ASC, created_at ASC`, KindService)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.attachTargets(all, byID, "script_id IN (SELECT id FROM scripts WHERE kind = ?)", KindService); err != nil {
+		return nil, err
+	}
 	var out []ServiceTarget
-	for _, sc := range all {
-		if sc.Kind != KindService {
-			continue
-		}
-		for _, target := range sc.Targets {
-			if !sc.Enabled && target.DesiredState == DesiredStopped &&
+	for _, script := range all {
+		for _, target := range script.Targets {
+			if !script.Enabled && target.DesiredState == DesiredStopped &&
 				target.Status != TargetRunning && target.Status != TargetRestarting && target.Status != TargetBackoff {
 				continue
 			}
-			out = append(out, ServiceTarget{Script: sc, Target: target})
+			out = append(out, ServiceTarget{Script: script, Target: target})
 		}
 	}
 	return out, nil
 }
 
 // ListDueScheduled returns enabled task scripts whose schedule is due at now.
+// Only enabled task scripts are read, and targets are fetched only for the
+// ones actually due: the scheduler ticks every few seconds, forever.
 func (s *Store) ListDueScheduled(now time.Time) ([]Script, error) {
-	all, err := s.List()
+	candidates, _, err := s.queryScripts(
+		`SELECT `+scriptColumns+` FROM scripts WHERE kind = ? AND enabled = 1 AND schedule <> '' ORDER BY name ASC, created_at ASC`,
+		KindTask)
 	if err != nil {
 		return nil, err
 	}
 	var out []Script
-	for _, sc := range all {
-		if sc.Kind != KindTask || !sc.Enabled || strings.TrimSpace(sc.Schedule) == "" {
-			continue
-		}
-		due, err := Due(sc.Schedule, sc.LastScheduledAt, now)
+	byID := make(map[string]int)
+	for _, script := range candidates {
+		due, err := Due(script.Schedule, script.LastScheduledAt, now)
 		if err != nil {
-			logger.Warn("Scheduled script %s skipped: invalid schedule %q: %v", sc.ID, sc.Schedule, err)
+			logger.Warn("Scheduled script %s skipped: invalid schedule %q: %v", script.ID, script.Schedule, err)
 			continue
 		}
 		if !due {
 			continue
 		}
-		out = append(out, sc)
+		byID[script.ID] = len(out)
+		out = append(out, script)
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	ids := make([]any, len(out))
+	for i, script := range out {
+		ids[i] = script.ID
+	}
+	if err := s.attachTargets(out, byID, "script_id IN ("+database.Placeholders(len(out))+")", ids...); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -22,17 +22,18 @@ import (
 // When that parent fails, HiddenBy is set to the failing root's code and the
 // line does not count towards the verdict: the parent already explains it.
 type selfTestLine struct {
-	Key       string `json:"key"`
-	Section   string `json:"section"`
-	Title     string `json:"title"`
-	Status    string `json:"status"`
-	Summary   string `json:"summary"`
-	Detail    string `json:"detail,omitempty"`
-	Advice    string `json:"advice,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Severity  string `json:"severity,omitempty"`
-	DependsOn string `json:"depends_on,omitempty"`
-	HiddenBy  string `json:"hidden_by,omitempty"`
+	Key       string        `json:"key"`
+	Section   string        `json:"section"`
+	Title     string        `json:"title"`
+	Status    string        `json:"status"`
+	Summary   string        `json:"summary"`
+	Detail    string        `json:"detail,omitempty"`
+	Advice    string        `json:"advice,omitempty"`
+	Code      string        `json:"code,omitempty"`
+	Action    *healthAction `json:"action,omitempty"`
+	Severity  string        `json:"severity,omitempty"`
+	DependsOn string        `json:"depends_on,omitempty"`
+	HiddenBy  string        `json:"hidden_by,omitempty"`
 }
 
 // The report is grouped so a wall of lines reads as a few short sections.
@@ -80,7 +81,10 @@ func (d *dashboardHandlers) handleSelfTest(w http.ResponseWriter, r *http.Reques
 }
 
 // selfTest walks the master's own health. It never changes configuration and
-// the only write is a probe file that is deleted in the same call.
+// the only write is a probe file that is deleted in the same call. The
+// expensive per-database quick_checks inside it are cached (see
+// quickCheckDB); the report itself is rebuilt every call so settings changes
+// show up immediately.
 func (d *dashboardHandlers) selfTest(ctx context.Context) selfTestResult {
 	result := selfTestResult{Lines: []selfTestLine{}, GeneratedAt: time.Now().UTC()}
 	add := func(line selfTestLine) {

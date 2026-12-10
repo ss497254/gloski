@@ -35,8 +35,8 @@ func diagnoseRequest(t *testing.T, tower *Tower, deviceID string) diagnosis {
 
 func TestDiagnoseUnmanagedOfflineDevice(t *testing.T) {
 	tower := newRoutesTower(t)
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(),
+	registered, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(),
 		Name:      "lonely",
 	})
 	if err != nil {
@@ -74,11 +74,11 @@ func TestDiagnoseStoppedDeviceDoesNotUseSSH(t *testing.T) {
 		MasterURL: "http://127.0.0.1:9090",
 		Status:    fleet.DeployStopped,
 	}
-	if err := tower.fleetSvc.CreateDeployment(deployment); err != nil {
+	if err := tower.registry.CreateDeployment(deployment); err != nil {
 		t.Fatal(err)
 	}
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(),
+	registered, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(),
 		Name:      "stopped box",
 		DeployID:  deployment.ID,
 	})

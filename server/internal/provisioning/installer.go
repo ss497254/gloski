@@ -9,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"path"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -19,76 +17,6 @@ import (
 
 	"github.com/ss497254/gloski/internal/agentdist"
 )
-
-// defaultRemoteDir is a variable so tests can point the default at a temporary
-// directory; production code never changes it.
-var defaultRemoteDir = agentdist.DefaultDir
-
-var (
-	safeHost   = regexp.MustCompile(`^[A-Za-z0-9._:%\[\]-]+$`)
-	safeUser   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	safeRemote = regexp.MustCompile(`^/?(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$`)
-)
-
-// Target describes one remote agent deployment.
-type Target struct {
-	Name       string
-	Host       string
-	User       string
-	SSHPort    int
-	MasterURL  string
-	JoinToken  string
-	DeployID   string
-	RemoteBase string
-}
-
-// Validate normalizes and checks a deployment target.
-func (t *Target) Validate() error {
-	if err := t.ValidateSSH(); err != nil {
-		return err
-	}
-	if t.MasterURL == "" {
-		return errors.New("master URL is required")
-	}
-	parsed, err := url.Parse(t.MasterURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("invalid master URL %q", t.MasterURL)
-	}
-	return nil
-}
-
-// ValidateSSH checks and fills in only what an SSH connection needs (host,
-// user, port and install directory), for read-only checks that do not install.
-func (t *Target) ValidateSSH() error {
-	t.Host = strings.TrimSpace(t.Host)
-	t.User = strings.TrimSpace(t.User)
-	t.Name = strings.TrimSpace(t.Name)
-	t.MasterURL = strings.TrimRight(strings.TrimSpace(t.MasterURL), "/")
-	t.RemoteBase = strings.TrimSpace(t.RemoteBase)
-
-	if t.Host == "" || !safeHost.MatchString(t.Host) || strings.HasPrefix(t.Host, "-") {
-		return fmt.Errorf("invalid ssh host %q", t.Host)
-	}
-	if t.User != "" && (!safeUser.MatchString(t.User) || strings.HasPrefix(t.User, "-")) {
-		return fmt.Errorf("invalid ssh user %q", t.User)
-	}
-	if t.SSHPort == 0 {
-		t.SSHPort = 22
-	}
-	if t.SSHPort < 1 || t.SSHPort > 65535 {
-		return fmt.Errorf("invalid ssh port %d", t.SSHPort)
-	}
-	if t.Name == "" {
-		t.Name = t.Host
-	}
-	if t.RemoteBase == "" {
-		t.RemoteBase = defaultRemoteDir
-	}
-	if !strings.HasPrefix(t.RemoteBase, "/") || !safeRemote.MatchString(strings.TrimPrefix(t.RemoteBase, "/")) {
-		return fmt.Errorf("invalid remote directory %q", t.RemoteBase)
-	}
-	return nil
-}
 
 // Installer installs and controls agents over SSH. It runs the same install
 // and uninstall scripts the master serves over HTTP.
@@ -214,7 +142,7 @@ func (i *Installer) Install(ctx context.Context, target Target, force bool) (Res
 func (i *Installer) readMergedConfig(client *ssh.Client, target Target, supplied map[string]any) (string, error) {
 	configPath := path.Join(target.RemoteBase, "agent.json")
 	// A missing file is fine; a cat that fails on an existing file is not.
-	command := fmt.Sprintf("if [ -f %s ]; then cat %s; fi", quote(configPath), quote(configPath))
+	command := fmt.Sprintf("if [ -f %s ]; then cat %s; fi", agentdist.Quote(configPath), agentdist.Quote(configPath))
 	output, err := i.runCommandOn(client, command, nil)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the existing agent config on %s: %w", target.Host, err)
@@ -273,7 +201,7 @@ func (i *Installer) CollectConnectEvidence(ctx context.Context, target Target) C
 	defer client.Close()
 
 	configPath := path.Join(target.RemoteBase, "agent.json")
-	configOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then cat %s; fi", quote(configPath), quote(configPath)), nil)
+	configOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then cat %s; fi", agentdist.Quote(configPath), agentdist.Quote(configPath)), nil)
 	masterURL := ""
 	if text := strings.TrimSpace(configOutput); text != "" {
 		var cfg map[string]any
@@ -295,7 +223,7 @@ func (i *Installer) CollectConnectEvidence(ctx context.Context, target Target) C
 	}
 
 	logPath := path.Join(target.RemoteBase, "agent.log")
-	logOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then tail -n 20 %s; fi", quote(logPath), quote(logPath)), nil)
+	logOutput, _ := i.runCommandOn(client, fmt.Sprintf("if [ -f %s ]; then tail -n 20 %s; fi", agentdist.Quote(logPath), agentdist.Quote(logPath)), nil)
 	logTail := strings.TrimSpace(logOutput)
 
 	dialError := ""
@@ -358,7 +286,7 @@ func (i *Installer) uninstall(ctx context.Context, target Target, stopOnly bool,
 
 func (i *Installer) uploadOn(client *ssh.Client, target Target, binary []byte) error {
 	destination := path.Join(target.RemoteBase, "gloski-agent.upload")
-	command := fmt.Sprintf("mkdir -p %s && { cat > %s || { rm -f %s; exit 1; }; }", quote(target.RemoteBase), quote(destination), quote(destination))
+	command := fmt.Sprintf("mkdir -p %s && { cat > %s || { rm -f %s; exit 1; }; }", agentdist.Quote(target.RemoteBase), agentdist.Quote(destination), agentdist.Quote(destination))
 	if _, err := i.runCommandOn(client, command, bytes.NewReader(binary)); err != nil {
 		return fmt.Errorf("failed to copy agent binary: %w", err)
 	}

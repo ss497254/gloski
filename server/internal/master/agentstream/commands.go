@@ -114,8 +114,8 @@ func (svc *Service) ListJobs(deviceID string) ([]jobs.Job, error) { return svc.j
 // GetJob returns one job.
 func (svc *Service) GetJob(id string) (*jobs.Job, error) { return svc.jobs.Get(id) }
 
-// JobLogs returns a job's streamed output.
-func (svc *Service) JobLogs(id string) ([]string, error) { return svc.jobs.Logs(id) }
+// GetJobs loads many jobs by ID in one query; absent IDs are missing from the map.
+func (svc *Service) GetJobs(ids []string) (map[string]jobs.Job, error) { return svc.jobs.GetJobs(ids) }
 
 // JobLogPage returns one byte-addressed slice of a job's log.
 func (svc *Service) JobLogPage(id, mode string, offset int64, limit int) (*jobs.LogPage, error) {
@@ -127,6 +127,11 @@ func (svc *Service) RecentJobs(limit int) ([]jobs.Job, error) { return svc.jobs.
 
 // ProblemJobs returns failed or abandoned jobs across all fleet.
 func (svc *Service) ProblemJobs(limit int) ([]jobs.Job, error) { return svc.jobs.ProblemJobs(limit) }
+
+// ProblemJobsForDevice returns failed or abandoned jobs for one device.
+func (svc *Service) ProblemJobsForDevice(deviceID string, limit int) ([]jobs.Job, error) {
+	return svc.jobs.ProblemJobsForDevice(deviceID, limit)
+}
 
 // ProblemCountsByDevice counts unfinished jobs for every device.
 func (svc *Service) ProblemCountsByDevice(ctx context.Context) (map[string]int, error) {
@@ -152,8 +157,3 @@ func (svc *Service) PruneJobs(olderThan time.Duration) (int64, error) {
 
 // ForgetDevice removes a device's jobs and logs.
 func (svc *Service) ForgetDevice(deviceID string) error { return svc.jobs.DeleteDevice(deviceID) }
-
-// ActiveJobs counts jobs on a device that have not finished.
-func (svc *Service) ActiveJobs(deviceID string) int {
-	return svc.jobs.Active(deviceID)
-}

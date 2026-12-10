@@ -19,7 +19,7 @@ const schedulerInterval = 10 * time.Second
 // to online targets while recording offline targets as skipped.
 type taskScheduler struct {
 	scripts       *scripts.Store
-	fleetSvc      *fleet.Registry
+	registry      *fleet.Registry
 	agentService  *agentstream.Service
 	dispatchLocks *deviceDispatchLocker
 	stop          <-chan struct{}
@@ -32,10 +32,10 @@ func (s *taskScheduler) emitChange(scriptID string) {
 	}
 }
 
-func newTaskScheduler(scriptStore *scripts.Store, fleetSvc *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *taskScheduler {
+func newTaskScheduler(scriptStore *scripts.Store, registry *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *taskScheduler {
 	return &taskScheduler{
 		scripts:      scriptStore,
-		fleetSvc:     fleetSvc,
+		registry:     registry,
 		agentService: agentService,
 		stop:         stop,
 	}
@@ -61,24 +61,37 @@ func (s *taskScheduler) tick(now time.Time) {
 		logger.Warn("scheduler: failed to list due scripts: %v", err)
 		return
 	}
-	for _, sc := range due {
-		markAt := scripts.ScheduledAt(sc.Schedule, sc.LastScheduledAt, now)
-		if err := s.scripts.MarkScheduled(sc.ID, markAt); err != nil {
-			logger.Warn("scheduler: failed to mark script %s scheduled: %v", sc.ID, err)
+	for _, script := range due {
+		markAt := scripts.ScheduledAt(script.Schedule, script.LastScheduledAt, now)
+		if err := s.scripts.MarkScheduled(script.ID, markAt); err != nil {
+			logger.Warn("scheduler: failed to mark script %s scheduled: %v", script.ID, err)
 			continue
 		}
-		for _, target := range sc.Targets {
-			s.dispatchTarget(now, sc, target)
+		for _, target := range script.Targets {
+			s.dispatchTarget(now, script, target)
 		}
 	}
 }
 
-func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, target scripts.Target) {
+// markSkipped records a scheduled run that did not launch, with the reason
+// shown on the target, and announces the change.
+func (s *taskScheduler) markSkipped(scriptID, deviceID string, now time.Time, reason string) {
+	lastStatus := scripts.TargetSkipped
+	_ = s.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+		Status:     scripts.TargetSkipped,
+		LastRunAt:  &now,
+		LastStatus: &lastStatus,
+		LastError:  &reason,
+	})
+	s.emitChange(scriptID)
+}
+
+func (s *taskScheduler) dispatchTarget(now time.Time, script scripts.Script, target scripts.Target) {
 	deviceID := target.DeviceID
 	if s.dispatchLocks != nil {
 		unlock := s.dispatchLocks.lock(deviceID)
 		defer unlock()
-		if fresh, err := s.scripts.GetTarget(sc.ID, deviceID); err == nil {
+		if fresh, err := s.scripts.GetTarget(script.ID, deviceID); err == nil {
 			target = *fresh
 		}
 	}
@@ -93,76 +106,53 @@ func (s *taskScheduler) dispatchTarget(now time.Time, sc scripts.Script, target 
 
 	if !s.agentService.Connected(deviceID) {
 		reason := "device offline"
-		if dev, err := s.fleetSvc.Get(deviceID); err == nil {
+		if dev, err := s.registry.Get(deviceID); err == nil {
 			reason = offlineErrorMessage(dev)
 		}
-		lastStatus := scripts.TargetSkipped
-		_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-			Status:     scripts.TargetSkipped,
-			LastRunAt:  &now,
-			LastStatus: &lastStatus,
-			LastError:  &reason,
-		})
-		s.emitChange(sc.ID)
+		s.markSkipped(script.ID, deviceID, now, reason)
 		return
 	}
 
-	if reason := checkTaskConflict(s.scripts, s.agentService, sc, deviceID); reason != "" {
-		lastStatus := scripts.TargetSkipped
-		_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-			Status:     scripts.TargetSkipped,
-			LastRunAt:  &now,
-			LastStatus: &lastStatus,
-			LastError:  &reason,
-		})
-		s.emitChange(sc.ID)
+	if reason := checkTaskConflict(s.scripts, s.agentService, script, deviceID); reason != "" {
+		s.markSkipped(script.ID, deviceID, now, reason)
 		return
 	}
 
-	env, err := scripts.ResolveParamEnv(sc.Params, nil)
+	env, err := scripts.ResolveParamEnv(script.Params, nil)
 	if err != nil {
-		reason := err.Error()
-		lastStatus := scripts.TargetSkipped
-		_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-			Status:     scripts.TargetSkipped,
-			LastRunAt:  &now,
-			LastStatus: &lastStatus,
-			LastError:  &reason,
-		})
-		s.emitChange(sc.ID)
+		s.markSkipped(script.ID, deviceID, now, err.Error())
 		return
 	}
 
-	cmd, cwd := scripts.EffectiveCommand(sc, &target)
+	cmd, cwd := scripts.EffectiveCommand(script, &target)
 	job, err := s.agentService.RunJobWithOptions(context.Background(), deviceID, cmd, cwd, agentstream.JobRunOptions{
-		ScriptID:    sc.ID,
+		ScriptID:    script.ID,
 		RunKind:     "schedule",
-		StopCommand: sc.StopCommand,
-		TimeoutSec:  sc.TimeoutSec,
+		StopCommand: script.StopCommand,
+		TimeoutSec:  script.TimeoutSec,
 		Env:         env,
 	})
 	if err != nil {
 		errMsg := err.Error()
 		lastStatus := jobs.JobFailed
-		_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+		_ = s.scripts.UpdateTargetRuntime(script.ID, deviceID, scripts.TargetPatch{
 			Status:     scripts.TargetIdle,
 			LastRunAt:  &now,
 			LastStatus: &lastStatus,
 			LastError:  &errMsg,
 		})
-		s.emitChange(sc.ID)
+		s.emitChange(script.ID)
 		return
 	}
 
 	jobID := job.ID
 	lastStatus := jobs.JobRunning
-	empty := ""
-	_ = s.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+	_ = s.scripts.UpdateTargetRuntime(script.ID, deviceID, scripts.TargetPatch{
 		Status:       scripts.TargetRunning,
 		CurrentJobID: &jobID,
 		LastRunAt:    &now,
 		LastStatus:   &lastStatus,
-		LastError:    &empty,
+		LastError:    scripts.StrPtr(""),
 	})
-	s.emitChange(sc.ID)
+	s.emitChange(script.ID)
 }

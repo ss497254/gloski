@@ -163,10 +163,10 @@ func (svc *Service) OpenTerminal(ctx context.Context, deviceID, cwd string, cols
 	}
 	output := newTerminalOutput()
 	conn.mu.Lock()
-	subscribers := conn.terms[id]
+	subscribers := conn.terminals[id]
 	if subscribers == nil {
 		subscribers = newTerminalSubscribers()
-		conn.terms[id] = subscribers
+		conn.terminals[id] = subscribers
 	}
 	subscribers.add(output)
 	viewerToken := uuid.NewString()
@@ -183,7 +183,7 @@ func (svc *Service) OpenTerminal(ctx context.Context, deviceID, cwd string, cols
 	}
 	if err := conn.command(ctx, message); err != nil {
 		conn.mu.Lock()
-		if current := conn.terms[id]; current != nil {
+		if current := conn.terminals[id]; current != nil {
 			current.remove(output)
 		}
 		delete(conn.replayViews, viewerToken)
@@ -200,7 +200,7 @@ func (svc *Service) RemoveTerminalViewer(deviceID, id string, output *TerminalOu
 		return
 	}
 	conn.mu.Lock()
-	if subscribers := conn.terms[id]; subscribers != nil {
+	if subscribers := conn.terminals[id]; subscribers != nil {
 		subscribers.remove(output)
 	}
 	for token, viewer := range conn.replayViews {

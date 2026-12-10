@@ -1,14 +1,9 @@
 package fleet
 
 import (
-	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,7 +110,7 @@ func (r *Registry) Register(req RegisterRequest) (*RegisterResponse, error) {
 	dev := &Device{
 		ID:        uuid.NewString(),
 		Name:      name,
-		URL:       deriveURL(req.URL),
+		URL:       advertisedURL(req.URL),
 		Token:     randomToken(),
 		Hostname:  strings.TrimSpace(req.Hostname),
 		Platform:  strings.TrimSpace(req.Platform),
@@ -251,87 +246,6 @@ func (r *Registry) Delete(id string) error {
 	return nil
 }
 
-// CreateDeployment records a new SSH deployment.
-func (r *Registry) CreateDeployment(deployment *Deployment) error {
-	return r.deployments.Create(deployment)
-}
-
-// ReplaceDeployment stores a deployment, replacing any existing record for the
-// same host and SSH port.
-func (r *Registry) ReplaceDeployment(deployment *Deployment) error {
-	err := r.deployments.ReplaceByHostPort(deployment)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
-// GetDeployment returns a deployment by ID.
-func (r *Registry) GetDeployment(id string) (*Deployment, error) {
-	return r.deployments.Get(id)
-}
-
-// ListDeployments returns all deployments, newest first.
-func (r *Registry) ListDeployments() ([]Deployment, error) {
-	return r.deployments.List()
-}
-
-// SetDeploymentStatus updates a deployment's status and optional error.
-func (r *Registry) SetDeploymentStatus(id, status, errMsg string) error {
-	err := r.deployments.SetStatus(id, status, errMsg)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
-// SetDeploymentConnectDiag records the structured evidence collected when an
-// installed agent never connected.
-func (r *Registry) SetDeploymentConnectDiag(id, diag string) error {
-	err := r.deployments.SetConnectDiag(id, diag)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
-// SetDeploymentRunning marks a deployment as running with its remote PID.
-func (r *Registry) SetDeploymentRunning(id, pid string) error {
-	err := r.deployments.SetRunning(id, pid)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
-// SetDeploymentStopped marks a deployment as stopped.
-func (r *Registry) SetDeploymentStopped(id string) error {
-	err := r.deployments.SetStopped(id)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
-// DeleteDeployment removes a deployment record.
-func (r *Registry) DeleteDeployment(id string) error {
-	err := r.deployments.Delete(id)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
-// DeleteDeploymentsForDevice removes every deployment linked to a device, so
-// an orphan row cannot reinstall the agent after the device was forgotten.
-func (r *Registry) DeleteDeploymentsForDevice(deviceID string) error {
-	err := r.deployments.DeleteForDevice(deviceID)
-	if err == nil {
-		r.changed()
-	}
-	return err
-}
-
 // HeartbeatInterval returns the advertised interval in seconds.
 func (r *Registry) HeartbeatInterval() int {
 	return int(r.interval.Load())
@@ -421,59 +335,6 @@ func (r *Registry) decorate(dev *Device, deployment *Deployment) {
 		dev.Managed = true
 		dev.Deploy = deployment
 	}
-}
-
-func (r *Registry) validJoinToken(token string) bool {
-	if r.join == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(r.join)) == 1
-}
-
-// deriveURL keeps the agent's advertised label. Agents no longer expose HTTP.
-func deriveURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "grpc://agent"
-	}
-	return strings.TrimRight(raw, "/")
-}
-
-func randomToken() string {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		// crypto/rand failure is unrecoverable for token generation.
-		panic("failed to generate device token: " + err.Error())
-	}
-	return base64.RawURLEncoding.EncodeToString(buf)
-}
-
-func resolveJoinToken(cfg config.MasterConfig, dataDir string) (string, error) {
-	if cfg.JoinToken != "" {
-		return cfg.JoinToken, nil
-	}
-
-	path := filepath.Join(dataDir, "master-join-token")
-	data, err := os.ReadFile(path)
-	if err == nil {
-		token := strings.TrimSpace(string(data))
-		if token != "" {
-			return token, nil
-		}
-	}
-	if err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("failed to read join token: %w", err)
-	}
-
-	token := randomToken()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(path, []byte(token+"\n"), 0600); err != nil {
-		return "", err
-	}
-	logger.Info("Generated master join token at %s", path)
-	return token, nil
 }
 
 // Identity returns the ID and machine ID of an enrolled device by name. The

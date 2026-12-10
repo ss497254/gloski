@@ -39,7 +39,7 @@ func (l *deviceDispatchLocker) lock(deviceID string) func() {
 
 type scriptHandlers struct {
 	scripts       *scripts.Store
-	fleetSvc      *fleet.Registry
+	registry      *fleet.Registry
 	agentService  *agentstream.Service
 	reconciler    *serviceReconciler
 	dispatchLocks *deviceDispatchLocker
@@ -70,6 +70,34 @@ type saveScriptRequest struct {
 	HealthcheckCommand     string `json:"healthcheck_command"`
 	HealthcheckIntervalSec int    `json:"healthcheck_interval_sec"`
 	HealthcheckFailures    int    `json:"healthcheck_failures"`
+}
+
+// saveInput converts the wire shape to the store shape. Enabled defaults to
+// true when the client omits it, so a script saved from a bare form is on.
+func (req saveScriptRequest) saveInput() scripts.SaveInput {
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	return scripts.SaveInput{
+		Name:             req.Name,
+		Kind:             req.Kind,
+		Command:          req.Command,
+		CWD:              req.CWD,
+		StopCommand:      req.StopCommand,
+		Schedule:         req.Schedule,
+		Enabled:          enabled,
+		RestartPolicy:    req.RestartPolicy,
+		TimeoutSec:       req.TimeoutSec,
+		ConfirmBeforeRun: req.ConfirmBeforeRun,
+		Exclusive:        req.Exclusive,
+		Params:           req.Params,
+		DeviceIDs:        req.DeviceIDs,
+
+		HealthcheckCommand:     req.HealthcheckCommand,
+		HealthcheckIntervalSec: req.HealthcheckIntervalSec,
+		HealthcheckFailures:    req.HealthcheckFailures,
+	}
 }
 
 type runScriptRequest struct {
@@ -103,12 +131,12 @@ func (h *scriptHandlers) handleListScripts(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *scriptHandlers) handleGetScript(w http.ResponseWriter, r *http.Request) {
-	sc, err := h.scripts.Get(r.PathValue("id"))
+	script, err := h.scripts.Get(r.PathValue("id"))
 	if err != nil {
 		writeScriptError(w, err)
 		return
 	}
-	httpapi.SuccessWithMessage(w, sc)
+	httpapi.SuccessWithMessage(w, script)
 }
 
 func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Request) {
@@ -116,35 +144,13 @@ func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	sc, err := h.scripts.Create(scripts.SaveInput{
-		Name:             req.Name,
-		Kind:             req.Kind,
-		Command:          req.Command,
-		CWD:              req.CWD,
-		StopCommand:      req.StopCommand,
-		Schedule:         req.Schedule,
-		Enabled:          enabled,
-		RestartPolicy:    req.RestartPolicy,
-		TimeoutSec:       req.TimeoutSec,
-		ConfirmBeforeRun: req.ConfirmBeforeRun,
-		Exclusive:        req.Exclusive,
-		Params:           req.Params,
-		DeviceIDs:        req.DeviceIDs,
-
-		HealthcheckCommand:     req.HealthcheckCommand,
-		HealthcheckIntervalSec: req.HealthcheckIntervalSec,
-		HealthcheckFailures:    req.HealthcheckFailures,
-	})
+	script, err := h.scripts.Create(req.saveInput())
 	if err != nil {
 		writeScriptError(w, err)
 		return
 	}
-	h.emitChange(sc.ID, false)
-	httpapi.SuccessWithMessage(w, sc)
+	h.emitChange(script.ID, false)
+	httpapi.SuccessWithMessage(w, script)
 }
 
 func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
@@ -158,29 +164,7 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 		writeScriptError(w, err)
 		return
 	}
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	sc, err := h.scripts.Update(id, scripts.SaveInput{
-		Name:             req.Name,
-		Kind:             req.Kind,
-		Command:          req.Command,
-		CWD:              req.CWD,
-		StopCommand:      req.StopCommand,
-		Schedule:         req.Schedule,
-		Enabled:          enabled,
-		RestartPolicy:    req.RestartPolicy,
-		TimeoutSec:       req.TimeoutSec,
-		ConfirmBeforeRun: req.ConfirmBeforeRun,
-		Exclusive:        req.Exclusive,
-		Params:           req.Params,
-		DeviceIDs:        req.DeviceIDs,
-
-		HealthcheckCommand:     req.HealthcheckCommand,
-		HealthcheckIntervalSec: req.HealthcheckIntervalSec,
-		HealthcheckFailures:    req.HealthcheckFailures,
-	})
+	script, err := h.scripts.Update(id, req.saveInput())
 	if err != nil {
 		writeScriptError(w, err)
 		return
@@ -189,11 +173,11 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 	// If a service was disabled, switched to a task, or had targets removed,
 	// cancel active service runs unconditionally.
 	if existing.Kind == scripts.KindService {
-		kept := make(map[string]bool, len(sc.Targets))
-		for _, t := range sc.Targets {
+		kept := make(map[string]bool, len(script.Targets))
+		for _, t := range script.Targets {
 			kept[t.DeviceID] = true
 		}
-		stopAll := sc.Kind != scripts.KindService || !sc.Enabled
+		stopAll := script.Kind != scripts.KindService || !script.Enabled
 		toStop := []scripts.Target{}
 		for _, target := range existing.Targets {
 			if (!stopAll && kept[target.DeviceID]) || target.CurrentJobID == "" {
@@ -206,23 +190,34 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 	if h.reconciler != nil {
 		h.reconciler.Wake()
 	}
-	h.emitChange(sc.ID, false)
-	httpapi.SuccessWithMessage(w, sc)
+	h.emitChange(script.ID, false)
+	httpapi.SuccessWithMessage(w, script)
 }
 
 func (h *scriptHandlers) handleDeleteScript(w http.ResponseWriter, r *http.Request) {
-	sc, err := h.scripts.Get(r.PathValue("id"))
+	script, err := h.scripts.Get(r.PathValue("id"))
 	if err != nil {
 		writeScriptError(w, err)
 		return
 	}
-	h.cancelTargetJobs(r.Context(), sc.Targets, "script deleted")
-	if err := h.scripts.Delete(sc.ID); err != nil {
+	h.cancelTargetJobs(r.Context(), script.Targets, "script deleted")
+	if err := h.scripts.Delete(script.ID); err != nil {
 		writeScriptError(w, err)
 		return
 	}
-	h.emitChange(sc.ID, true)
+	h.emitChange(script.ID, true)
 	httpapi.SuccessWithMessage(w, nil)
+}
+
+// cancelScriptJob asks for one job to stop, through the reconciler when one
+// is wired (it owns services and dedupes repeat cancels) and directly
+// otherwise.
+func (h *scriptHandlers) cancelScriptJob(ctx context.Context, deviceID, jobID, reason string) {
+	if h.reconciler != nil {
+		h.reconciler.cancelJobOnce(ctx, deviceID, jobID, reason)
+	} else {
+		_ = h.agentService.CancelJob(ctx, deviceID, jobID, reason)
+	}
 }
 
 // cancelTargetJobs stops the active runs of the given targets. It deliberately
@@ -238,20 +233,16 @@ func (h *scriptHandlers) cancelTargetJobs(ctx context.Context, targets []scripts
 		if err != nil || (job.Status != jobs.JobPending && job.Status != jobs.JobRunning) {
 			continue
 		}
-		if h.reconciler != nil {
-			h.reconciler.cancelJobOnce(ctx, target.DeviceID, job.ID, reason)
-		} else {
-			_ = h.agentService.CancelJob(ctx, target.DeviceID, job.ID, reason)
-		}
+		h.cancelScriptJob(ctx, target.DeviceID, job.ID, reason)
 	}
 }
 
-func checkTaskConflict(scriptStore *scripts.Store, agentSvc *agentstream.Service, sc scripts.Script, deviceID string) string {
+func checkTaskConflict(scriptStore *scripts.Store, agentSvc *agentstream.Service, script scripts.Script, deviceID string) string {
 	total, activeScriptIDs, err := agentSvc.ActiveTaskStatus(deviceID)
 	if err != nil || total == 0 {
 		return ""
 	}
-	if sc.Exclusive {
+	if script.Exclusive {
 		return "skipped: exclusive script cannot run while another task is active on this device"
 	}
 	if exclusiveRunning, err := scriptStore.AnyExclusive(activeScriptIDs); err == nil && exclusiveRunning {
@@ -261,7 +252,7 @@ func checkTaskConflict(scriptStore *scripts.Store, agentSvc *agentstream.Service
 }
 
 func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request) {
-	sc, err := h.scripts.Get(r.PathValue("id"))
+	script, err := h.scripts.Get(r.PathValue("id"))
 	if err != nil {
 		writeScriptError(w, err)
 		return
@@ -275,7 +266,7 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 		req = decoded
 	}
 
-	env, err := scripts.ResolveParamEnv(sc.Params, req.Params)
+	env, err := scripts.ResolveParamEnv(script.Params, req.Params)
 	if err != nil {
 		writeScriptError(w, err)
 		return
@@ -283,7 +274,7 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 
 	deviceIDs := req.DeviceIDs
 	if len(deviceIDs) == 0 {
-		for _, target := range sc.Targets {
+		for _, target := range script.Targets {
 			deviceIDs = append(deviceIDs, target.DeviceID)
 		}
 	}
@@ -292,21 +283,32 @@ func (h *scriptHandlers) handleRunScript(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	targetByDevice := make(map[string]*scripts.Target, len(sc.Targets))
-	for i := range sc.Targets {
-		targetByDevice[sc.Targets[i].DeviceID] = &sc.Targets[i]
+	targetByDevice := make(map[string]*scripts.Target, len(script.Targets))
+	for i := range script.Targets {
+		targetByDevice[script.Targets[i].DeviceID] = &script.Targets[i]
 	}
 
 	now := time.Now().UTC()
 	results := make([]scripts.RunResult, 0, len(deviceIDs))
 	for _, deviceID := range deviceIDs {
-		results = append(results, h.runTarget(r.Context(), now, *sc, targetByDevice[deviceID], deviceID, req.Command, req.CWD, env))
+		results = append(results, h.runTarget(r.Context(), now, *script, targetByDevice[deviceID], deviceID, req.Command, req.CWD, env))
 	}
-	h.emitChange(sc.ID, false)
+	h.emitChange(script.ID, false)
 	httpapi.SuccessWithMessage(w, map[string]interface{}{"results": results})
 }
 
-func (h *scriptHandlers) runTarget(ctx context.Context, now time.Time, sc scripts.Script, target *scripts.Target, deviceID, cmdOverride, cwdOverride string, env map[string]string) scripts.RunResult {
+// recordRunFailure stamps a target's last run as failed with the reason, for
+// the offline and launch-error paths of a manual run.
+func (h *scriptHandlers) recordRunFailure(scriptID, deviceID string, now time.Time, msg string) {
+	lastStatus := "failed"
+	_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+		LastRunAt:  &now,
+		LastStatus: &lastStatus,
+		LastError:  &msg,
+	})
+}
+
+func (h *scriptHandlers) runTarget(ctx context.Context, now time.Time, script scripts.Script, target *scripts.Target, deviceID, cmdOverride, cwdOverride string, env map[string]string) scripts.RunResult {
 	if h.dispatchLocks != nil {
 		unlock := h.dispatchLocks.lock(deviceID)
 		defer unlock()
@@ -314,23 +316,18 @@ func (h *scriptHandlers) runTarget(ctx context.Context, now time.Time, sc script
 
 	if !h.agentService.Connected(deviceID) {
 		msg := "agent is offline"
-		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
+		if dev, err := h.registry.Get(deviceID); err == nil {
 			msg = offlineErrorMessage(dev)
 		}
-		lastStatus := "failed"
-		_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-			LastRunAt:  &now,
-			LastStatus: &lastStatus,
-			LastError:  &msg,
-		})
+		h.recordRunFailure(script.ID, deviceID, now, msg)
 		return scripts.RunResult{DeviceID: deviceID, Status: "offline", Error: msg}
 	}
 
-	if reason := checkTaskConflict(h.scripts, h.agentService, sc, deviceID); reason != "" {
+	if reason := checkTaskConflict(h.scripts, h.agentService, script, deviceID); reason != "" {
 		return scripts.RunResult{DeviceID: deviceID, Status: scripts.TargetSkipped, Error: reason}
 	}
 
-	cmd, cwd := scripts.EffectiveCommand(sc, target)
+	cmd, cwd := scripts.EffectiveCommand(script, target)
 	if cmdOverride != "" {
 		cmd = cmdOverride
 	}
@@ -339,158 +336,28 @@ func (h *scriptHandlers) runTarget(ctx context.Context, now time.Time, sc script
 	}
 
 	job, err := h.agentService.RunJobWithOptions(ctx, deviceID, cmd, cwd, agentstream.JobRunOptions{
-		ScriptID:    sc.ID,
+		ScriptID:    script.ID,
 		RunKind:     "task",
-		StopCommand: sc.StopCommand,
-		TimeoutSec:  sc.TimeoutSec,
+		StopCommand: script.StopCommand,
+		TimeoutSec:  script.TimeoutSec,
 		Env:         env,
 	})
 	if err != nil {
 		errMsg := err.Error()
-		lastStatus := "failed"
-		_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
-			LastRunAt:  &now,
-			LastStatus: &lastStatus,
-			LastError:  &errMsg,
-		})
+		h.recordRunFailure(script.ID, deviceID, now, errMsg)
 		return scripts.RunResult{DeviceID: deviceID, Status: "failed", Error: errMsg}
 	}
 
 	jobID := job.ID
 	lastStatus := jobs.JobRunning
-	empty := ""
-	_ = h.scripts.UpdateTargetRuntime(sc.ID, deviceID, scripts.TargetPatch{
+	_ = h.scripts.UpdateTargetRuntime(script.ID, deviceID, scripts.TargetPatch{
 		Status:       scripts.TargetRunning,
 		CurrentJobID: &jobID,
 		LastRunAt:    &now,
 		LastStatus:   &lastStatus,
-		LastError:    &empty,
+		LastError:    scripts.StrPtr(""),
 	})
 	return scripts.RunResult{DeviceID: deviceID, JobID: job.ID, Status: jobs.JobRunning}
-}
-
-func (h *scriptHandlers) handleUpdateTarget(w http.ResponseWriter, r *http.Request) {
-	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
-	req, ok := decodeJSON[updateTargetRequest](w, r, 1<<20)
-	if !ok {
-		return
-	}
-	if err := h.scripts.UpdateTargetOverrides(scriptID, deviceID, req.CommandOverride, req.CWDOverride); err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	updated, err := h.scripts.GetTarget(scriptID, deviceID)
-	if err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	h.emitChange(scriptID, false)
-	httpapi.SuccessWithMessage(w, updated)
-}
-
-func (h *scriptHandlers) handleStartTarget(w http.ResponseWriter, r *http.Request) {
-	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
-	sc, err := h.scripts.Get(scriptID)
-	if err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	if sc.Kind != scripts.KindService {
-		httpapi.BadRequest(w, "only service scripts can be started")
-		return
-	}
-	if !sc.Enabled {
-		httpapi.BadRequest(w, "script is disabled; enable it before starting")
-		return
-	}
-	if _, err := h.scripts.GetTarget(scriptID, deviceID); err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	// Desired state is master-owned and persisted: setting it while the
-	// device is offline is fine. The reconciler launches the service when
-	// the agent reconnects, the same way it revives a service whose agent
-	// exited. Stop already worked this way; Start now matches it.
-	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	if !h.agentService.Connected(deviceID) {
-		// Nothing will reconcile until the agent returns, so clear the
-		// stale runtime badge now instead of leaving e.g. crash_loop up.
-		_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
-			Status: scripts.TargetIdle,
-		})
-	}
-	if h.reconciler != nil {
-		h.reconciler.Wake()
-	}
-	h.emitChange(scriptID, false)
-	target, _ := h.scripts.GetTarget(scriptID, deviceID)
-	httpapi.SuccessWithMessage(w, target)
-}
-
-func (h *scriptHandlers) handleStopTarget(w http.ResponseWriter, r *http.Request) {
-	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
-	target, err := h.scripts.GetTarget(scriptID, deviceID)
-	if err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredStopped, false); err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	if target.CurrentJobID != "" {
-		if h.reconciler != nil {
-			h.reconciler.cancelJobOnce(r.Context(), deviceID, target.CurrentJobID, "service stopped")
-		} else {
-			_ = h.agentService.CancelJob(r.Context(), deviceID, target.CurrentJobID, "service stopped")
-		}
-	}
-	var nilTime *time.Time
-	_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
-		Status:        scripts.TargetStopped,
-		NextRestartAt: &nilTime,
-	})
-	if h.reconciler != nil {
-		h.reconciler.Wake()
-	}
-	h.emitChange(scriptID, false)
-	updated, _ := h.scripts.GetTarget(scriptID, deviceID)
-	httpapi.SuccessWithMessage(w, updated)
-}
-
-func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Request) {
-	scriptID, deviceID := r.PathValue("id"), r.PathValue("deviceId")
-	sc, err := h.scripts.Get(scriptID)
-	if err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	if sc.Kind != scripts.KindService {
-		httpapi.BadRequest(w, "only service scripts can be restarted")
-		return
-	}
-	if !sc.Enabled {
-		httpapi.BadRequest(w, "script is disabled; enable it before restarting")
-		return
-	}
-	if _, err := h.scripts.GetTarget(scriptID, deviceID); err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	rec := h.reconciler
-	if rec == nil {
-		rec = &serviceReconciler{scripts: h.scripts, agentService: h.agentService}
-	}
-	if err := rec.restartTarget(r.Context(), scriptID, deviceID, "service restarted"); err != nil {
-		writeScriptError(w, err)
-		return
-	}
-	h.emitChange(scriptID, false)
-	updated, _ := h.scripts.GetTarget(scriptID, deviceID)
-	httpapi.SuccessWithMessage(w, updated)
 }
 
 func writeScriptError(w http.ResponseWriter, err error) {

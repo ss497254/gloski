@@ -13,7 +13,7 @@ func TestReplayGoesOnlyToTheNewViewer(t *testing.T) {
 	subs.add(existing)
 	subs.add(newcomer)
 	conn := &connection{
-		terms:       map[string]*terminalSubscribers{"s1": subs},
+		terminals:   map[string]*terminalSubscribers{"s1": subs},
 		replayViews: map[string]*TerminalOutput{"token": newcomer},
 	}
 

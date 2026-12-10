@@ -30,7 +30,7 @@ type connection struct {
 	sendMu      sync.Mutex // gRPC streams do not allow concurrent SendMsg
 	mu          sync.Mutex
 	pending     map[string]chan *agentv1.AgentMessage
-	terms       map[string]*terminalSubscribers
+	terminals   map[string]*terminalSubscribers
 	replayViews map[string]*TerminalOutput
 }
 
@@ -43,6 +43,25 @@ func (conn *connection) send(message *agentv1.MasterMessage) error {
 	conn.sendMu.Lock()
 	defer conn.sendMu.Unlock()
 	return conn.stream.Send(message)
+}
+
+// trackPending registers reply channels under ids and returns the cleanup
+// that removes exactly those registrations. Every request path registers
+// before sending and must unregister on every exit, or a late reply would
+// find a stale channel and the map would grow without bound.
+func (conn *connection) trackPending(channels map[string]chan *agentv1.AgentMessage) (done func()) {
+	conn.mu.Lock()
+	for id, channel := range channels {
+		conn.pending[id] = channel
+	}
+	conn.mu.Unlock()
+	return func() {
+		conn.mu.Lock()
+		for id := range channels {
+			delete(conn.pending, id)
+		}
+		conn.mu.Unlock()
+	}
 }
 
 func (conn *connection) respond(id string, message *agentv1.AgentMessage) {
@@ -71,9 +90,9 @@ func (conn *connection) terminalOutput(id string, output *agentv1.TerminalOutput
 		}
 		return
 	}
-	subscribers := conn.terms[id]
+	subscribers := conn.terminals[id]
 	if output.GetClosed() {
-		delete(conn.terms, id)
+		delete(conn.terminals, id)
 	}
 	conn.mu.Unlock()
 	if subscribers == nil {
@@ -86,12 +105,19 @@ func (conn *connection) terminalOutput(id string, output *agentv1.TerminalOutput
 }
 
 // command sends a master command stamped with the trace ID carried by ctx and
-// logs that it was sent. Actions are logged at info level, routine commands at
-// debug level, and a failed send as a warning.
+// logs that it was sent.
 func (conn *connection) command(ctx context.Context, message *agentv1.MasterMessage) error {
 	message.TraceId = logger.Trace(ctx)
 	err := conn.send(message)
+	logCommand(ctx, "agent command sent", message, conn.deviceID, -1, err)
+	return err
+}
 
+// logCommand writes the sent/answered line both request paths share: kind,
+// device and request attrs, routine commands at debug level, and any failure
+// (send error or no answer) at warning. elapsedMs < 0 means no duration to
+// report (the send path measures none).
+func logCommand(ctx context.Context, text string, message *agentv1.MasterMessage, deviceID string, elapsedMs int64, err error) {
 	kind, routine := message.Describe()
 	level := slog.LevelInfo
 	if routine {
@@ -99,13 +125,15 @@ func (conn *connection) command(ctx context.Context, message *agentv1.MasterMess
 	}
 	attrs := []slog.Attr{
 		slog.String("kind", kind),
-		slog.String(logger.KeyDevice, conn.deviceID),
+		slog.String(logger.KeyDevice, deviceID),
 		slog.String(logger.KeyRequest, message.GetRequestId()),
+	}
+	if elapsedMs >= 0 {
+		attrs = append(attrs, slog.Int64("ms", elapsedMs))
 	}
 	if err != nil {
 		level = slog.LevelWarn
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
-	slog.LogAttrs(ctx, level, "agent command sent", attrs...)
-	return err
+	slog.LogAttrs(ctx, level, text, attrs...)
 }

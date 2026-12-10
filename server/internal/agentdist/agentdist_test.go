@@ -2,6 +2,7 @@ package agentdist
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,16 +31,24 @@ func TestBuildPrefersEmbedded(t *testing.T) {
 	}
 }
 
-func TestValidDir(t *testing.T) {
-	for _, dir := range []string{"/tmp/gloski", "/opt/gloski-agent", "/home/pi/.gloski"} {
-		if !ValidDir(dir) {
-			t.Errorf("ValidDir(%q) = false", dir)
-		}
+// Builds are stored gzip-compressed; Build decompresses and Hash agrees
+// without retaining the bytes.
+func TestBuildGzippedEmbedded(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = gz.Write([]byte("amd build"))
+	_ = gz.Close()
+	dist := New(fstest.MapFS{"gloski-agent-linux-amd64.gz": {Data: buf.Bytes()}}, "")
+	hash, ok := dist.Hash("amd64")
+	if !ok || len(hash) != 64 {
+		t.Fatalf("Hash(amd64) = %q, %v", hash, ok)
 	}
-	for _, dir := range []string{"", "tmp", "/tmp/../etc", "/tmp/a b", "/tmp/$(id)", "/tmp//x", "/tmp/x/"} {
-		if ValidDir(dir) {
-			t.Errorf("ValidDir(%q) = true", dir)
-		}
+	build := dist.Build("amd64")
+	if build == nil || string(build.Data) != "amd build" || build.SHA256 != hash {
+		t.Fatalf("Build(amd64) = %+v, hash %q", build, hash)
+	}
+	if got := dist.Builds(); len(got) != 1 || got[0] != "amd64" {
+		t.Fatalf("Builds() = %v", got)
 	}
 }
 

@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/routine"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
@@ -24,18 +22,14 @@ func (svc *Service) StartTransfer(ctx context.Context, deviceID string, request 
 	}
 	id := request.GetTransferId()
 	reply := make(chan *agentv1.AgentMessage, 1)
-	conn.mu.Lock()
-	conn.pending[id] = reply
-	conn.mu.Unlock()
+	doneTracking := conn.trackPending(map[string]chan *agentv1.AgentMessage{id: reply})
 
 	done := make(chan error, 1)
 	if err := conn.command(ctx, &agentv1.MasterMessage{
 		RequestId: id,
 		Payload:   &agentv1.MasterMessage_FileTransfer{FileTransfer: request},
 	}); err != nil {
-		conn.mu.Lock()
-		delete(conn.pending, id)
-		conn.mu.Unlock()
+		doneTracking()
 		return nil, err
 	}
 
@@ -44,9 +38,7 @@ func (svc *Service) StartTransfer(ctx context.Context, deviceID string, request 
 		// replies must not close done with no value (that reads as success).
 		failure := errors.New("file transfer result handler stopped unexpectedly")
 		defer func() {
-			conn.mu.Lock()
-			delete(conn.pending, id)
-			conn.mu.Unlock()
+			doneTracking()
 			done <- failure
 			close(done)
 		}()
@@ -84,14 +76,7 @@ func (svc *Service) request(ctx context.Context, deviceID string, message *agent
 	id := uuid.NewString()
 	message.RequestId = id
 	channel := make(chan *agentv1.AgentMessage, 1)
-	conn.mu.Lock()
-	conn.pending[id] = channel
-	conn.mu.Unlock()
-	defer func() {
-		conn.mu.Lock()
-		delete(conn.pending, id)
-		conn.mu.Unlock()
-	}()
+	defer conn.trackPending(map[string]chan *agentv1.AgentMessage{id: channel})()
 
 	if err := conn.command(ctx, message); err != nil {
 		return nil, err
@@ -101,22 +86,7 @@ func (svc *Service) request(ctx context.Context, deviceID string, message *agent
 
 	// The outcome is logged like the send: quietly for routine commands, but
 	// a command that got no answer is always worth a warning.
-	kind, routine := message.Describe()
-	level := slog.LevelInfo
-	if routine {
-		level = slog.LevelDebug
-	}
-	attrs := []slog.Attr{
-		slog.String("kind", kind),
-		slog.String(logger.KeyDevice, deviceID),
-		slog.String(logger.KeyRequest, id),
-		slog.Int64("ms", time.Since(started).Milliseconds()),
-	}
-	if err != nil {
-		level = slog.LevelWarn
-		attrs = append(attrs, slog.String("error", err.Error()))
-	}
-	slog.LogAttrs(ctx, level, "agent command answered", attrs...)
+	logCommand(ctx, "agent command answered", message, deviceID, time.Since(started).Milliseconds(), err)
 	return reply, err
 }
 
@@ -205,6 +175,16 @@ func (svc *Service) noteRejection(name, reason string) {
 	if svc.rejections == nil {
 		svc.rejections = make(map[string]string)
 	}
+	// Rejections are only ever cleared by a successful connect from the same
+	// name, so a misconfigured agent with a fresh name each time would grow
+	// this map forever. Cap it: the exact entry evicted matters little, the
+	// newest failures are the ones anyone diagnoses.
+	if _, exists := svc.rejections[name]; !exists && len(svc.rejections) >= 128 {
+		for oldest := range svc.rejections {
+			delete(svc.rejections, oldest)
+			break
+		}
+	}
 	svc.rejections[name] = reason
 }
 
@@ -262,16 +242,10 @@ func (svc *Service) PullTransfer(ctx context.Context, deviceID string, request *
 	id := uuid.NewString()
 	reply := make(chan *agentv1.AgentMessage, 1)
 	updates := make(chan *agentv1.AgentMessage, 4)
-	conn.mu.Lock()
-	conn.pending[id] = reply
-	conn.pending[id+progressSuffix] = updates
-	conn.mu.Unlock()
-	defer func() {
-		conn.mu.Lock()
-		delete(conn.pending, id)
-		delete(conn.pending, id+progressSuffix)
-		conn.mu.Unlock()
-	}()
+	defer conn.trackPending(map[string]chan *agentv1.AgentMessage{
+		id:                  reply,
+		id + progressSuffix: updates,
+	})()
 	if err := conn.command(ctx, &agentv1.MasterMessage{
 		RequestId: id,
 		Payload:   &agentv1.MasterMessage_PullTransfer{PullTransfer: request},

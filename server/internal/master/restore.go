@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -74,6 +75,18 @@ func resolveBackupDir(dataDir, name string) (string, error) {
 
 // quickCheckDB opens a candidate read-only and verifies it. It never repairs
 // or changes the file it checks.
+// Successful quick_checks are cached briefly keyed by path+size+mtime: the
+// walk reads every page, and the self-test polls it about once a minute
+// against logs.db (which grows toward 500k rows). Failures are never cached,
+// and a changed file (new size or mtime) misses the cache, so a repaired
+// database is re-checked at once.
+var quickCheckCache = struct {
+	sync.Mutex
+	ok map[string]time.Time
+}{ok: make(map[string]time.Time)}
+
+const quickCheckCacheTTL = 5 * time.Minute
+
 func quickCheckDB(path string) error {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
@@ -82,6 +95,13 @@ func quickCheckDB(path string) error {
 	if info.Size() == 0 {
 		return fmt.Errorf("database file is empty: %s", path)
 	}
+	cacheKey := fmt.Sprintf("%s|%d|%d", path, info.Size(), info.ModTime().UnixNano())
+	quickCheckCache.Lock()
+	if at, hit := quickCheckCache.ok[cacheKey]; hit && time.Since(at) < quickCheckCacheTTL {
+		quickCheckCache.Unlock()
+		return nil
+	}
+	quickCheckCache.Unlock()
 	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -99,6 +119,9 @@ func quickCheckDB(path string) error {
 		}
 		return fmt.Errorf("quick_check: %s", result)
 	}
+	quickCheckCache.Lock()
+	quickCheckCache.ok[cacheKey] = time.Now()
+	quickCheckCache.Unlock()
 	return nil
 }
 

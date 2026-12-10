@@ -13,15 +13,15 @@ import (
 
 // logPath returns the output file for a job. Job IDs are master-generated
 // UUIDs; filepath.Base keeps a bad ID from escaping the directory anyway.
-func (t *Store) logPath(id string) string {
-	return filepath.Join(t.logDir, filepath.Base(id)+".log")
+func (s *Store) logPath(id string) string {
+	return filepath.Join(s.logDir, filepath.Base(id)+".log")
 }
 
 // writeLogAt writes chunk at offset. Writing at the offset recorded in the
 // job row, not at the end of the file, means bytes left by a write whose row
 // update never committed are simply overwritten.
-func (t *Store) writeLogAt(id string, offset int64, chunk []byte) error {
-	file, err := os.OpenFile(t.logPath(id), os.O_WRONLY|os.O_CREATE, 0o600)
+func (s *Store) writeLogAt(id string, offset int64, chunk []byte) error {
+	file, err := os.OpenFile(s.logPath(id), os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
@@ -34,11 +34,11 @@ func (t *Store) writeLogAt(id string, offset int64, chunk []byte) error {
 
 // readLogRange returns the bytes in [start, end) of a job's output. A missing
 // file reads as empty: the job has no stored output.
-func (t *Store) readLogRange(id string, start, end int64) ([]byte, error) {
+func (s *Store) readLogRange(id string, start, end int64) ([]byte, error) {
 	if end <= start {
 		return nil, nil
 	}
-	file, err := os.Open(t.logPath(id))
+	file, err := os.Open(s.logPath(id))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -56,10 +56,10 @@ func (t *Store) readLogRange(id string, start, end int64) ([]byte, error) {
 
 // removeLogs deletes the output files of the given jobs. A file that is
 // already gone is not an error.
-func (t *Store) removeLogs(ids []string) error {
+func (s *Store) removeLogs(ids []string) error {
 	var first error
 	for _, id := range ids {
-		if err := os.Remove(t.logPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil {
+		if err := os.Remove(s.logPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) && first == nil {
 			first = err
 		}
 	}

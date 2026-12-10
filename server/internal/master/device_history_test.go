@@ -13,8 +13,8 @@ import (
 
 func TestDeviceHistory(t *testing.T) {
 	tower := newRoutesTower(t)
-	registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-		JoinToken: tower.fleetSvc.JoinToken(),
+	registered, err := tower.registry.Register(fleet.RegisterRequest{
+		JoinToken: tower.registry.JoinToken(),
 		Name:      "history-device",
 	})
 	if err != nil {

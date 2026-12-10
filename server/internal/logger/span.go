@@ -17,7 +17,6 @@ type Span struct {
 	level  slog.Level
 	id     string
 	parent string
-	trace  string
 	start  time.Time
 	attrs  []slog.Attr
 	code   string
@@ -26,7 +25,10 @@ type Span struct {
 
 type spanKey struct{}
 
+// KeySpan is the log attribute name for a span's own id.
 const KeySpan = "span_id"
+
+// KeyParentSpan is the log attribute name for the enclosing span's id, when any.
 const KeyParentSpan = "parent_span_id"
 
 // KeyKind is the span marker. It uses a distinct name because agent lines
@@ -48,7 +50,7 @@ func StartSpan(ctx context.Context, op string, level slog.Level) (context.Contex
 	parent, _ := ctx.Value(spanKey{}).(string)
 	span := &Span{
 		ctx: ctx, op: op, level: level,
-		id: randomID(), parent: parent, trace: Trace(ctx), start: time.Now(),
+		id: randomID(), parent: parent, start: time.Now(),
 	}
 	return context.WithValue(ctx, spanKey{}, span.id), span
 }

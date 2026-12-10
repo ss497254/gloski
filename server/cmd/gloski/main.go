@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 
 	"github.com/ss497254/gloski/internal/config"
 	"github.com/ss497254/gloski/internal/logger"
@@ -20,6 +21,14 @@ var (
 )
 
 func main() {
+	// The master is a long-lived process with a modest live heap (fleet
+	// state, in-memory metrics, log queue); the default GC target of 100%
+	// lets the heap double before collecting. 50% trades a little CPU for
+	// a noticeably smaller peak RSS, and an explicit GOGC still wins.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+
 	args := os.Args[1:]
 	if len(args) > 0 {
 		switch args[0] {

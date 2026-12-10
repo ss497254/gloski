@@ -25,6 +25,8 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("POST /api/tower/maintenance", t.userAuth(http.HandlerFunc(fleetH.handleRunMaintenance)))
 	mux.Handle("GET /api/dashboard", t.userAuth(http.HandlerFunc(dash.handleDashboard)))
 	mux.Handle("GET /api/system/self-test", t.userAuth(http.HandlerFunc(dash.handleSelfTest)))
+	mux.Handle("GET /api/health/probes", t.userAuth(http.HandlerFunc(t.handleListProbes)))
+	mux.Handle("POST /api/health/probes/run", t.userAuth(http.HandlerFunc(t.handleRunProbe)))
 	mux.Handle("GET /api/health/access", t.userAuth(http.HandlerFunc(deploy.handleGetAccess)))
 	mux.Handle("POST /api/health/access", t.userAuth(http.HandlerFunc(deploy.handleCheckAccess)))
 	mux.Handle("GET /api/logs", t.userAuth(http.HandlerFunc(t.handleLogs)))
@@ -39,6 +41,8 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("POST /api/devices/{id}/stop", t.userAuth(http.HandlerFunc(deploy.handleStopDevice)))
 	mux.Handle("POST /api/devices/{id}/diagnose", t.userAuth(http.HandlerFunc(deploy.handleDiagnoseDevice)))
 	mux.Handle("GET /api/devices/{id}/actions", t.userAuth(http.HandlerFunc(deploy.handleListDeviceActions)))
+	mux.Handle("GET /api/devices/{id}/conditions", t.userAuth(http.HandlerFunc(deploy.handleDeviceConditions)))
+	mux.Handle("GET /api/devices/{id}/events", t.userAuth(http.HandlerFunc(deploy.handleDeviceEvents)))
 	mux.Handle("GET /api/devices/{id}/history", t.userAuth(http.HandlerFunc(device.handleDeviceHistory)))
 	mux.Handle("POST /api/devices/{id}/actions/{actionId}/undo", t.userAuth(http.HandlerFunc(deploy.handleUndoAction)))
 	mux.Handle("POST /api/devices/{id}/trust-host", t.userAuth(http.HandlerFunc(deploy.handleTrustHost)))
@@ -62,8 +66,10 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("GET /api/devices/{id}/api/system/processes", t.userAuth(http.HandlerFunc(device.handleDeviceProcesses)))
 	mux.Handle("GET /api/devices/{id}/api/user-services", t.userAuth(http.HandlerFunc(device.handleListUserServices)))
 	mux.Handle("POST /api/devices/{id}/api/user-services/{name}/{op}", t.userAuth(http.HandlerFunc(device.handleUserServiceAction)))
+	mux.Handle("GET /api/devices/{id}/api/user-services/{name}/logs", t.userAuth(http.HandlerFunc(device.handleUserServiceLogs)))
 	mux.Handle("GET /api/devices/{id}/api/containers", t.userAuth(http.HandlerFunc(device.handleListContainers)))
 	mux.Handle("POST /api/devices/{id}/api/containers/{name}/{op}", t.userAuth(http.HandlerFunc(device.handleContainerAction)))
+	mux.Handle("GET /api/devices/{id}/api/containers/{name}/logs", t.userAuth(http.HandlerFunc(device.handleContainerLogs)))
 	mux.Handle("GET /api/devices/{id}/api/jobs", t.userAuth(http.HandlerFunc(device.handleListJobs)))
 	mux.Handle("POST /api/devices/{id}/api/jobs", t.userAuth(http.HandlerFunc(device.handleRunJob)))
 	mux.Handle("GET /api/devices/{id}/api/jobs/{jobId}", t.userAuth(http.HandlerFunc(device.handleGetJob)))
@@ -95,7 +101,7 @@ func (t *Tower) routes() http.Handler {
 	// Dashboard static assets and SPA fallback.
 	mux.HandleFunc("/", t.serveSPA)
 
-	return httpapi.Logging(securityHeaders(httpapi.SameOrigin(t.allowedOrigins)(mux)))
+	return httpapi.Logging(securityHeaders(httpapi.SameOrigin(t.allowedOrigins)(httpapi.Gzip(mux))))
 }
 
 func (t *Tower) userAuth(next http.Handler) http.Handler {

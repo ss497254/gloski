@@ -15,7 +15,7 @@ const defaultHistoryRange = metrics.MaxRetention
 // device's heartbeats. It is a master-owned read; no agent call is involved.
 func (d *deviceHandlers) handleDeviceHistory(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
-	if _, err := d.fleetSvc.Get(deviceID); err != nil {
+	if _, err := d.registry.Get(deviceID); err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
 	}

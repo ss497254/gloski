@@ -112,7 +112,7 @@ func TestWaitDisconnectAndForgetUnusedKnownHost(t *testing.T) {
 		Status: fleet.DeployRunning, CreatedAt: now, UpdatedAt: now,
 	}
 	for _, dep := range []*fleet.Deployment{dep1, dep2, dep3} {
-		if err := tower.fleetSvc.CreateDeployment(dep); err != nil {
+		if err := tower.registry.CreateDeployment(dep); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -196,7 +196,7 @@ func TestDeleteOfflineDeviceTriggersSSHUninstallAndForgetsHost(t *testing.T) {
 		SSHPort: sshPort, MasterURL: "http://127.0.0.1:9090",
 		DeviceID: dev.ID, Status: fleet.DeployFailed, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := tower.fleetSvc.CreateDeployment(dep); err != nil {
+	if err := tower.registry.CreateDeployment(dep); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tower.db.DB().Exec(`UPDATE devices SET deploy_id = ? WHERE id = ?`, dep.ID, dev.ID); err != nil {

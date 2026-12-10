@@ -2,10 +2,7 @@ package master
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ss497254/gloski/internal/agentdist"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/logger"
 	"github.com/ss497254/gloski/internal/routine"
@@ -130,15 +128,19 @@ func (t *Tower) agentHTTPHandler() http.Handler {
 // build it serves to devices, written into the data directory, so the master
 // and its own agent can never be different versions.
 func (t *Tower) localAgentBinary() string {
-	build := t.dist.Build(runtime.GOARCH)
-	if build == nil || runtime.GOOS != "linux" {
+	wantHash, hasBuild := t.dist.Hash(runtime.GOARCH)
+	if !hasBuild || runtime.GOOS != "linux" {
 		return t.agentBinary
 	}
 	path := filepath.Join(t.cfg.DataDir, "gloski-agent")
 	temp := path + ".new"
 	_ = os.Remove(temp)
-	if fileSHA256(path) == build.SHA256 {
+	if agentdist.FileSHA256(path) == wantHash {
 		return path
+	}
+	build := t.dist.Build(runtime.GOARCH)
+	if build == nil {
+		return t.agentBinary
 	}
 	if err := os.WriteFile(temp, build.Data, 0755); err != nil {
 		_ = os.Remove(temp)
@@ -151,17 +153,4 @@ func (t *Tower) localAgentBinary() string {
 		return ""
 	}
 	return path
-}
-
-func fileSHA256(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	sum := sha256.New()
-	if _, err := io.Copy(sum, file); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(sum.Sum(nil))
 }

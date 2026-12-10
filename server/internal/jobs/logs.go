@@ -21,31 +21,26 @@ const truncationNotice = "\n[gloski: job log truncated after 10 MB]\n"
 // gapNotice is written into a job's log where output was lost.
 const gapNotice = "\n[gloski: some output was lost while the agent was disconnected]\n"
 
-// AppendLog stores one streamed output chunk.
-func (t *Store) AppendLog(id string, seq uint64, chunk []byte, stderr bool) error {
-	_, err := t.AppendLogDelta(id, seq, chunk, stderr)
-	return err
-}
-
 // AppendLogDelta stores one streamed output chunk and returns the contiguous
 // byte-addressed delta committed to the log (or nil if dropped/empty).
 // seq orders a job's chunks: one already stored is dropped (a replay after
 // reconnect), and a jump is recorded as a gap. seq 0 means unnumbered output.
-func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool) (*LogDelta, error) {
+func (s *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool) (*LogDelta, error) {
 	if len(chunk) == 0 {
 		return nil, nil
 	}
-	t.appendMu.Lock()
-	defer t.appendMu.Unlock()
+	lock := s.appendLockFor(id)
+	lock.Lock()
+	defer lock.Unlock()
 
 	var last uint64
 	var logBytes int64
 	var truncated bool
-	if err := t.db.QueryRow(`SELECT last_seq, log_bytes, log_truncated FROM agent_jobs WHERE id = ?`, id).Scan(&last, &logBytes, &truncated); err != nil {
+	if err := s.db.QueryRow(`SELECT last_seq, log_bytes, log_truncated FROM agent_jobs WHERE id = ?`, id).Scan(&last, &logBytes, &truncated); err != nil {
 		if err == sql.ErrNoRows {
-			t.mu.Lock()
-			delete(t.pending, id)
-			t.mu.Unlock()
+			s.mu.Lock()
+			delete(s.pending, id)
+			s.mu.Unlock()
 			return nil, nil // job was deleted; discard its output
 		}
 		return nil, err
@@ -53,9 +48,9 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 	// A previous chunk may have ended in the middle of a UTF-8 rune. Those
 	// bytes are already in the log but not yet emitted; prepend them so the
 	// browser never sees a replacement character mid-text.
-	t.mu.Lock()
-	held := append([]byte(nil), t.pending[id]...)
-	t.mu.Unlock()
+	s.mu.Lock()
+	held := append([]byte(nil), s.pending[id]...)
+	s.mu.Unlock()
 	startOffset := logBytes - int64(len(held))
 	var emitted bytes.Buffer
 	emitted.Write(held)
@@ -64,7 +59,7 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 			return nil, nil
 		}
 		if seq > last+1 {
-			wrote, err := t.appendChunk(id, []byte(gapNotice), &logBytes, &truncated)
+			wrote, err := s.appendChunk(id, []byte(gapNotice), &logBytes, &truncated)
 			if err != nil {
 				return nil, err
 			}
@@ -72,25 +67,25 @@ func (t *Store) AppendLogDelta(id string, seq uint64, chunk []byte, stderr bool)
 		}
 		last = seq
 	}
-	wrote, err := t.appendChunk(id, chunk, &logBytes, &truncated)
+	wrote, err := s.appendChunk(id, chunk, &logBytes, &truncated)
 	if err != nil {
 		return nil, err
 	}
 	emitted.Write(wrote)
 	// last_seq advances even when the cap drops the chunk, so a reconnect
 	// does not replay output the master has already decided to discard.
-	if _, err := t.db.Exec(`UPDATE agent_jobs SET last_seq = ?, log_bytes = ?, log_truncated = ? WHERE id = ?`,
+	if _, err := s.db.Exec(`UPDATE agent_jobs SET last_seq = ?, log_bytes = ?, log_truncated = ? WHERE id = ?`,
 		last, logBytes, truncated, id); err != nil {
 		return nil, err
 	}
 	text, tail := splitUTF8Edge(emitted.Bytes())
-	t.mu.Lock()
+	s.mu.Lock()
 	if len(tail) > 0 {
-		t.pending[id] = append([]byte(nil), tail...)
+		s.pending[id] = append([]byte(nil), tail...)
 	} else {
-		delete(t.pending, id)
+		delete(s.pending, id)
 	}
-	t.mu.Unlock()
+	s.mu.Unlock()
 	if len(text) == 0 {
 		return nil, nil
 	}
@@ -126,7 +121,7 @@ func splitUTF8Edge(data []byte) ([]byte, []byte) {
 // at its limit. The chunk that crosses the limit is replaced by a single
 // truncation notice. It updates logBytes and truncated; the caller writes them
 // back to the job row.
-func (t *Store) appendChunk(id string, chunk []byte, logBytes *int64, truncated *bool) ([]byte, error) {
+func (s *Store) appendChunk(id string, chunk []byte, logBytes *int64, truncated *bool) ([]byte, error) {
 	if *truncated {
 		return nil, nil
 	}
@@ -136,7 +131,7 @@ func (t *Store) appendChunk(id string, chunk []byte, logBytes *int64, truncated 
 		written = []byte(truncationNotice)
 		*truncated = true
 	}
-	if err := t.writeLogAt(id, *logBytes, written); err != nil {
+	if err := s.writeLogAt(id, *logBytes, written); err != nil {
 		return nil, err
 	}
 	*logBytes += int64(len(written))
@@ -144,15 +139,15 @@ func (t *Store) appendChunk(id string, chunk []byte, logBytes *int64, truncated 
 }
 
 // Logs returns the complete log as lines.
-func (t *Store) Logs(id string) ([]string, error) {
+func (s *Store) Logs(id string) ([]string, error) {
 	var total int64
-	if err := t.db.QueryRow(`SELECT COALESCE(log_bytes, 0) FROM agent_jobs WHERE id = ?`, id).Scan(&total); err != nil {
+	if err := s.db.QueryRow(`SELECT COALESCE(log_bytes, 0) FROM agent_jobs WHERE id = ?`, id).Scan(&total); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return []string{}, nil
 		}
 		return nil, err
 	}
-	content, err := t.readLogRange(id, 0, total)
+	content, err := s.readLogRange(id, 0, total)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +179,7 @@ const (
 //   - mode "tail" (default): up to limit bytes ending at total_bytes
 //   - mode "before": up to limit bytes ending at offset
 //   - mode "after": up to limit bytes starting at offset (used for gap recovery)
-func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, error) {
+func (s *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, error) {
 	if limit <= 0 {
 		limit = defaultLogPageBytes
 	}
@@ -196,7 +191,7 @@ func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, err
 	}
 
 	var totalBytes int64
-	if err := t.db.QueryRow(`SELECT COALESCE(log_bytes, 0) FROM agent_jobs WHERE id = ?`, id).Scan(&totalBytes); err != nil {
+	if err := s.db.QueryRow(`SELECT COALESCE(log_bytes, 0) FROM agent_jobs WHERE id = ?`, id).Scan(&totalBytes); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &LogPage{}, nil
 		}
@@ -236,7 +231,7 @@ func (t *Store) LogPage(id, mode string, offset int64, limit int) (*LogPage, err
 		rangeStart = max(0, rangeEnd-int64(limit))
 	}
 
-	raw, err := t.readLogRange(id, rangeStart, rangeEnd)
+	raw, err := s.readLogRange(id, rangeStart, rangeEnd)
 	if err != nil {
 		return nil, err
 	}

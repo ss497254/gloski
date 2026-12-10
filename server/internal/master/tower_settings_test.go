@@ -193,7 +193,7 @@ func TestPinnedSettingIsReportedAndRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	tower.loadTowerSettings()
-	if got := tower.fleetSvc.DeviceTimeout(); got != 60 {
+	if got := tower.registry.DeviceTimeout(); got != 60 {
 		t.Fatalf("device_timeout = %d, want the pinned 60", got)
 	}
 
@@ -215,7 +215,7 @@ func TestPinnedSettingIsReportedAndRefused(t *testing.T) {
 	if envelope.Code != errcode.SettingPinned || !strings.Contains(envelope.Error, "GLOSKI_MASTER_HEARTBEAT_INTERVAL") {
 		t.Fatalf("pinned refusal = %+v", envelope)
 	}
-	if got := tower.fleetSvc.HeartbeatInterval(); got != 7 {
+	if got := tower.registry.HeartbeatInterval(); got != 7 {
 		t.Fatalf("heartbeat after refused PATCH = %d, want 7", got)
 	}
 
@@ -266,8 +266,8 @@ func TestNewLiveSettingsPersistAndApply(t *testing.T) {
 	if response := patchSettings(t, tower, body, ""); response.Code != http.StatusOK {
 		t.Fatalf("PATCH = %d %s", response.Code, response.Body.String())
 	}
-	if tower.installer.KeyFile() != keyFile || tower.fleetSvc.HeartbeatInterval() != 15 || tower.agentService == nil {
-		t.Fatalf("key=%q heartbeat=%d", tower.installer.KeyFile(), tower.fleetSvc.HeartbeatInterval())
+	if tower.installer.KeyFile() != keyFile || tower.registry.HeartbeatInterval() != 15 || tower.agentService == nil {
+		t.Fatalf("key=%q heartbeat=%d", tower.installer.KeyFile(), tower.registry.HeartbeatInterval())
 	}
 	if tower.probes.Load() == nil {
 		t.Fatal("the probe runner was not started by the PATCH")
@@ -298,8 +298,8 @@ func TestNewLiveSettingsPersistAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	if reopened.installer.KeyFile() != keyFile || reopened.fleetSvc.HeartbeatInterval() != 15 {
-		t.Fatalf("after restart key=%q heartbeat=%d", reopened.installer.KeyFile(), reopened.fleetSvc.HeartbeatInterval())
+	if reopened.installer.KeyFile() != keyFile || reopened.registry.HeartbeatInterval() != 15 {
+		t.Fatalf("after restart key=%q heartbeat=%d", reopened.installer.KeyFile(), reopened.registry.HeartbeatInterval())
 	}
 	if origins := reopened.allowedOrigins(); len(origins) != 1 || origins[0] != "https://proxy.example" {
 		t.Fatalf("after restart origins = %v", origins)

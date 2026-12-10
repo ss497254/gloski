@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/ss497254/gloski/internal/actions"
+	"github.com/ss497254/gloski/internal/agentdist"
+	"github.com/ss497254/gloski/internal/checks"
 	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
@@ -20,6 +23,28 @@ import (
 	"github.com/ss497254/gloski/internal/tailnet"
 )
 
+// deployHandlers owns the dependencies for deployment, remote agent lifecycle,
+// diagnostics, tailnet peer discovery, and device action history/undo.
+type deployHandlers struct {
+	registry      *fleet.Registry
+	installer     *provisioning.Installer
+	lifecycle     *lifecycle
+	actionStore   *actions.Store
+	checkStore    *checks.Store
+	tailnetClient *tailnet.Client
+	agentService  *agentstream.Service
+	dist          *agentdist.Dist
+	agentBinary   string
+	agentGRPCURL  func() (string, error)
+	ctx           context.Context
+
+	// access caches the last SSH access check per device for /health; see
+	// health_access.go. runMu lets one check run at a time.
+	agentURLOverride func() string
+	accessRunMu      sync.Mutex
+	accessMu         sync.Mutex
+	access           map[string]deviceAccess
+}
 type deployRequest struct {
 	Name    string `json:"name"`
 	Host    string `json:"host"`
@@ -84,7 +109,7 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 		User:      strings.TrimSpace(request.User),
 		SSHPort:   request.SSHPort,
 		MasterURL: masterURL,
-		JoinToken: d.fleetSvc.JoinToken(),
+		JoinToken: d.registry.JoinToken(),
 		DeployID:  uuid.NewString(),
 	}
 	if err := target.Validate(); err != nil {
@@ -104,7 +129,7 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := d.fleetSvc.ReplaceDeployment(deployment); err != nil {
+	if err := d.registry.ReplaceDeployment(deployment); err != nil {
 		httpapi.InternalError(w, "failed to record deployment", err.Error())
 		return
 	}
@@ -114,7 +139,7 @@ func (d *deployHandlers) handleDeployDevice(w http.ResponseWriter, r *http.Reque
 }
 
 func (d *deployHandlers) handleListDeployments(w http.ResponseWriter, r *http.Request) {
-	list, err := d.fleetSvc.ListDeployments()
+	list, err := d.registry.ListDeployments()
 	if err != nil {
 		httpapi.InternalError(w, "failed to list deployments", err.Error())
 		return
@@ -126,7 +151,7 @@ func (d *deployHandlers) handleListDeployments(w http.ResponseWriter, r *http.Re
 }
 
 func (d *deployHandlers) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
-	deployment, err := d.fleetSvc.GetDeployment(r.PathValue("id"))
+	deployment, err := d.registry.GetDeployment(r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, fleet.ErrDeploymentNotFound) {
 			httpapi.NotFound(w, "deployment not found")
@@ -155,7 +180,7 @@ func (d *deployHandlers) handleTrustHost(w http.ResponseWriter, r *http.Request)
 // installNow runs the install script on a device at a person's request. It
 // starts a stopped agent, restarts a running one, and replaces a broken one.
 func (d *deployHandlers) installNow(w http.ResponseWriter, r *http.Request, trustHost bool) {
-	device, err := d.fleetSvc.Get(r.PathValue("id"))
+	device, err := d.registry.Get(r.PathValue("id"))
 	if err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
@@ -178,7 +203,7 @@ func (d *deployHandlers) installNow(w http.ResponseWriter, r *http.Request, trus
 	if err == nil {
 		// A Stop that landed during the install keeps its status; report what
 		// really happened instead of claiming the agent is running.
-		if updated, getErr := d.fleetSvc.Get(device.ID); getErr == nil && updated.Deploy != nil {
+		if updated, getErr := d.registry.Get(device.ID); getErr == nil && updated.Deploy != nil {
 			to = updated.Deploy.Status
 		}
 	}
@@ -207,7 +232,7 @@ func (d *deployHandlers) installDevice(ctx context.Context, device *fleet.Device
 }
 
 func (d *deployHandlers) handleStopDevice(w http.ResponseWriter, r *http.Request) {
-	device, err := d.fleetSvc.Get(r.PathValue("id"))
+	device, err := d.registry.Get(r.PathValue("id"))
 	if err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
@@ -250,21 +275,21 @@ func (d *deployHandlers) stopDevice(ctx context.Context, device *fleet.Device) (
 			// The owner asked it to stop. If SSH cannot reach a powered-off
 			// device, keep the stopped status so the lifecycle does not start
 			// reinstalling it; report the SSH failure to the person instead.
-			if statusErr := d.fleetSvc.SetDeploymentStopped(target.DeployID); statusErr != nil {
+			if statusErr := d.registry.SetDeploymentStopped(target.DeployID); statusErr != nil {
 				logger.Warn("Failed to keep deployment %s stopped: %v", target.DeployID, statusErr)
 			}
-			_ = d.fleetSvc.SetOffline(device.ID, "stopped by owner; the agent could not be reached over SSH", time.Now().UTC())
+			_ = d.registry.SetOffline(device.ID, "stopped by owner; the agent could not be reached over SSH", time.Now().UTC())
 			return false, fmt.Errorf("agent could not be reached to stop it: %w", err)
 		}
 	}
 	if targetErr == nil {
-		if err := d.fleetSvc.SetDeploymentStopped(target.DeployID); err != nil {
+		if err := d.registry.SetDeploymentStopped(target.DeployID); err != nil {
 			logger.Warn("Failed to update deployment %s: %v", target.DeployID, err)
 		}
 	}
 	// The agent is gone; drop its stream now instead of waiting for TCP to notice.
 	d.agentService.Disconnect(device.ID)
-	_ = d.fleetSvc.SetOffline(device.ID, "stopped by owner", time.Now().UTC())
+	_ = d.registry.SetOffline(device.ID, "stopped by owner", time.Now().UTC())
 	return stopped, nil
 }
 
@@ -283,7 +308,7 @@ func (d *deployHandlers) recordAction(deviceID string, action actions.Action, er
 }
 
 func (d *deployHandlers) deviceTarget(deviceID string) (provisioning.Target, error) {
-	device, err := d.fleetSvc.Get(deviceID)
+	device, err := d.registry.Get(deviceID)
 	if err != nil {
 		return provisioning.Target{}, err
 	}
@@ -298,7 +323,7 @@ func (d *deployHandlers) deviceTarget(deviceID string) (provisioning.Target, err
 		User:      deployment.User,
 		SSHPort:   deployment.SSHPort,
 		MasterURL: deployment.MasterURL,
-		JoinToken: d.fleetSvc.JoinToken(),
+		JoinToken: d.registry.JoinToken(),
 		DeployID:  deployment.ID,
 	}, nil
 }

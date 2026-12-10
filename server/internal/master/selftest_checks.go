@@ -14,6 +14,12 @@ import (
 	"github.com/ss497254/gloski/internal/system"
 )
 
+// checkLine builds one self-test line with the fields every check sets.
+// Checks that adjust a line afterwards (agent address) still mutate it.
+func checkLine(key, title, status, summary, detail string) selfTestLine {
+	return selfTestLine{Key: key, Title: title, Status: status, Summary: summary, Detail: detail}
+}
+
 func (d *dashboardHandlers) selfTestDatabase(ctx context.Context, add func(selfTestLine)) {
 	db := d.db.DB()
 	var quick string
@@ -23,98 +29,48 @@ func (d *dashboardHandlers) selfTestDatabase(ctx context.Context, add func(selfT
 
 	switch {
 	case quickErr != nil:
-		add(selfTestLine{
-			Key: "database", Title: "Database", Status: diagCritical,
-			Summary: "The master database could not be checked.",
-			Detail:  quickErr.Error(),
-		})
+		add(checkLine("database", "Database", diagCritical, "The master database could not be checked.", quickErr.Error()))
 	case quick != "ok":
-		add(selfTestLine{
-			Key: "database", Title: "Database", Status: diagCritical,
-			Summary: "SQLite reported a damaged database.",
-			Detail:  quick,
-		})
+		add(checkLine("database", "Database", diagCritical, "SQLite reported a damaged database.", quick))
 	case versionErr != nil:
-		add(selfTestLine{
-			Key: "database", Title: "Database", Status: diagWarning,
-			Summary: "The migration version could not be read.",
-			Detail:  versionErr.Error(),
-		})
+		add(checkLine("database", "Database", diagWarning, "The migration version could not be read.", versionErr.Error()))
 	case version < database.LatestVersion():
-		add(selfTestLine{
-			Key: "database", Title: "Database", Status: diagCritical,
-			Summary: "The database schema is behind the master.",
-			Detail:  fmt.Sprintf("schema version %d, master expects %d", version, database.LatestVersion()),
-		})
+		add(checkLine("database", "Database", diagCritical, "The database schema is behind the master.", fmt.Sprintf("schema version %d, master expects %d", version, database.LatestVersion())))
 	case version > database.LatestVersion():
-		add(selfTestLine{
-			Key: "database", Title: "Database", Status: diagWarning,
-			Summary: "The database schema is newer than this master.",
-			Detail:  fmt.Sprintf("schema version %d, this master expects %d; run an older master or migrate forward", version, database.LatestVersion()),
-		})
+		add(checkLine("database", "Database", diagWarning, "The database schema is newer than this master.", fmt.Sprintf("schema version %d, this master expects %d; run an older master or migrate forward", version, database.LatestVersion())))
 	default:
-		add(selfTestLine{
-			Key: "database", Title: "Database", Status: diagOK,
-			Summary: "The database passed quick_check and is on the latest schema.",
-		})
+		add(checkLine("database", "Database", diagOK, "The database passed quick_check and is on the latest schema.", ""))
 	}
 
 	path := d.masterDBPath
 	dbFile, dbErr := os.Stat(path)
 	walFile, walErr := os.Stat(path + "-wal")
 	if dbErr != nil && walErr != nil {
-		add(selfTestLine{
-			Key: "size", Title: "Database size", Status: diagSkipped,
-			Summary: "Database and WAL sizes are not available.",
-		})
+		add(checkLine("size", "Database size", diagSkipped, "Database and WAL sizes are not available.", ""))
 		return
 	}
 	size := fmt.Sprintf("database %s", mebibytes(dbFile, dbErr))
 	if walErr == nil {
 		size += fmt.Sprintf(", WAL %s", mebibytes(walFile, nil))
 	}
-	add(selfTestLine{
-		Key: "size", Title: "Database size", Status: diagOK, Summary: size + ".",
-	})
+	add(checkLine("size", "Database size", diagOK, size+".", ""))
 }
 
 func (d *dashboardHandlers) selfTestBackups(add func(selfTestLine)) {
 	name, at, found := latestBackup(d.dataDir)
 	if !found {
-		add(selfTestLine{
-			Key:     "backups",
-			Title:   "Backups",
-			Status:  diagSkipped,
-			Summary: "No backup snapshot has been created yet.",
-			Detail:  "Maintenance creates a snapshot in <data_dir>/backups shortly after startup and nightly thereafter.",
-		})
+		add(checkLine("backups", "Backups", diagSkipped, "No backup snapshot has been created yet.", "Maintenance creates a snapshot in <data_dir>/backups shortly after startup and nightly thereafter."))
 		return
 	}
 	if _, err := VerifyBackup(d.dataDir, name); err != nil {
-		add(selfTestLine{
-			Key:     "backups",
-			Title:   "Backups",
-			Status:  diagWarning,
-			Summary: "Latest backup is not restorable.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("backups", "Backups", diagWarning, "Latest backup is not restorable.", err.Error()))
 		return
 	}
 	if !at.IsZero() && time.Since(at) > 36*time.Hour {
-		add(selfTestLine{
-			Key:     "backups",
-			Title:   "Backups",
-			Status:  diagWarning,
-			Summary: fmt.Sprintf("Latest backup %s is %s old.", name, time.Since(at).Round(time.Minute)),
-		})
+		add(checkLine("backups", "Backups", diagWarning, fmt.Sprintf("Latest backup %s is %s old.", name, time.Since(at).Round(time.Minute)), ""))
 		return
 	}
-	add(selfTestLine{
-		Key:     "backups",
-		Title:   "Backups",
-		Status:  diagOK,
-		Summary: fmt.Sprintf("Latest backup %s (%s ago).", name, time.Since(at).Round(time.Second)),
-	})
+	add(checkLine("backups", "Backups", diagOK, fmt.Sprintf("Latest backup %s (%s ago).", name, time.Since(at).Round(time.Second)), ""))
 }
 
 // selfTestLog reports the real log store. Master and agent lines are readable
@@ -122,38 +78,20 @@ func (d *dashboardHandlers) selfTestBackups(add func(selfTestLine)) {
 func (d *dashboardHandlers) selfTestLog(add func(selfTestLine)) {
 	path := filepath.Join(d.dataDir, "logs.db")
 	if d.logReady == nil || !d.logReady() {
-		add(selfTestLine{
-			Key: "log", Title: "Log", Status: diagWarning,
-			Summary: "The log store could not be opened; only stdout logs are available.",
-			Detail:  path,
-		})
+		add(checkLine("log", "Log", diagWarning, "The log store could not be opened; only stdout logs are available.", path))
 		return
 	}
 	if err := quickCheckDB(path); err != nil {
-		add(selfTestLine{
-			Key: "log", Title: "Log", Status: diagWarning,
-			Summary: "The log store is not readable.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("log", "Log", diagWarning, "The log store is not readable.", err.Error()))
 		return
 	}
-	add(selfTestLine{
-		Key:     "log",
-		Title:   "Log",
-		Status:  diagOK,
-		Summary: "Master and agent log lines are stored here and searchable from the Logs page.",
-		Detail:  path,
-	})
+	add(checkLine("log", "Log", diagOK, "Master and agent log lines are stored here and searchable from the Logs page.", path))
 }
 
 func (d *dashboardHandlers) selfTestDataDir(add func(selfTestLine)) {
 	probe, err := os.CreateTemp(d.dataDir, "selftest-*")
 	if err != nil {
-		add(selfTestLine{
-			Key: "data-dir", Title: "Data directory", Status: diagCritical,
-			Summary: "The master cannot write to its data directory.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("data-dir", "Data directory", diagCritical, "The master cannot write to its data directory.", err.Error()))
 		return
 	}
 	name := probe.Name()
@@ -162,17 +100,10 @@ func (d *dashboardHandlers) selfTestDataDir(add func(selfTestLine)) {
 	removeErr := os.Remove(name)
 	if writeErr != nil || closeErr != nil || removeErr != nil {
 		detail := firstError(writeErr, closeErr, removeErr)
-		add(selfTestLine{
-			Key: "data-dir", Title: "Data directory", Status: diagCritical,
-			Summary: "The master cannot write and delete a probe file in its data directory.",
-			Detail:  detail.Error(),
-		})
+		add(checkLine("data-dir", "Data directory", diagCritical, "The master cannot write and delete a probe file in its data directory.", detail.Error()))
 		return
 	}
-	add(selfTestLine{
-		Key: "data-dir", Title: "Data directory", Status: diagOK,
-		Summary: "The master can write and delete files in its data directory.",
-	})
+	add(checkLine("data-dir", "Data directory", diagOK, "The master can write and delete files in its data directory.", ""))
 }
 
 func (d *dashboardHandlers) selfTestJoinToken(add func(selfTestLine)) {
@@ -180,45 +111,22 @@ func (d *dashboardHandlers) selfTestJoinToken(add func(selfTestLine)) {
 	info, err := os.Stat(path)
 	switch {
 	case os.IsNotExist(err):
-		add(selfTestLine{
-			Key: "join-token", Title: "Join token", Status: diagCritical,
-			Summary: "The master join token is missing.",
-			Detail:  "Agents cannot enroll until the master generates it on startup.",
-		})
+		add(checkLine("join-token", "Join token", diagCritical, "The master join token is missing.", "Agents cannot enroll until the master generates it on startup."))
 	case err != nil:
-		add(selfTestLine{
-			Key: "join-token", Title: "Join token", Status: diagWarning,
-			Summary: "The master join token could not be read.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("join-token", "Join token", diagWarning, "The master join token could not be read.", err.Error()))
 	case info.IsDir():
-		add(selfTestLine{
-			Key: "join-token", Title: "Join token", Status: diagCritical,
-			Summary: "The join token path is a directory.",
-			Detail:  path,
-		})
+		add(checkLine("join-token", "Join token", diagCritical, "The join token path is a directory.", path))
 	case info.Mode().Perm() != 0600:
-		add(selfTestLine{
-			Key: "join-token", Title: "Join token", Status: diagWarning,
-			Summary: fmt.Sprintf("The join token mode is %04o, not 0600.", info.Mode().Perm()),
-			Detail:  path,
-		})
+		add(checkLine("join-token", "Join token", diagWarning, fmt.Sprintf("The join token mode is %04o, not 0600.", info.Mode().Perm()), path))
 	default:
-		add(selfTestLine{
-			Key: "join-token", Title: "Join token", Status: diagOK,
-			Summary: "The join token exists with mode 0600.",
-		})
+		add(checkLine("join-token", "Join token", diagOK, "The join token exists with mode 0600.", ""))
 	}
 }
 
 func (d *dashboardHandlers) selfTestFreeSpace(add func(selfTestLine)) {
 	var stat system.StatFS
 	if err := system.Statfs(d.dataDir, &stat); err != nil {
-		add(selfTestLine{
-			Key: "free-space", Title: "Free space", Status: diagSkipped,
-			Summary: "Free space on the data directory could not be read.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("free-space", "Free space", diagSkipped, "Free space on the data directory could not be read.", err.Error()))
 		return
 	}
 	free := stat.Bfree * uint64(stat.Bsize)
@@ -228,20 +136,13 @@ func (d *dashboardHandlers) selfTestFreeSpace(add func(selfTestLine)) {
 	} else if free < selfTestMinFree {
 		status = diagWarning
 	}
-	add(selfTestLine{
-		Key: "free-space", Title: "Free space", Status: status,
-		Summary: fmt.Sprintf("The data directory has %s free.", mebibytesNumber(free)),
-	})
+	add(checkLine("free-space", "Free space", status, fmt.Sprintf("The data directory has %s free.", mebibytesNumber(free)), ""))
 }
 
 func (d *dashboardHandlers) selfTestLocalAgent(add func(selfTestLine)) {
-	devices, err := d.fleetSvc.List()
+	devices, err := d.registry.List()
 	if err != nil {
-		add(selfTestLine{
-			Key: "local-agent", Title: "Master agent", Status: diagWarning,
-			Summary: "The device list could not be read.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("local-agent", "Master agent", diagWarning, "The device list could not be read.", err.Error()))
 		return
 	}
 	var masterID string
@@ -252,47 +153,28 @@ func (d *dashboardHandlers) selfTestLocalAgent(add func(selfTestLine)) {
 		}
 	}
 	if masterID == "" {
-		add(selfTestLine{
-			Key: "local-agent", Title: "Master agent", Status: diagCritical,
-			Summary: "No master device has enrolled.",
-		})
+		add(checkLine("local-agent", "Master agent", diagCritical, "No master device has enrolled.", ""))
 		return
 	}
 	if !d.agentService.Connected(masterID) {
-		add(selfTestLine{
-			Key: "local-agent", Title: "Master agent", Status: diagCritical,
-			Summary: "The master's own agent has no live session.",
-			Detail:  "Every device session goes through the master agent; check the master log.",
-		})
+		add(checkLine("local-agent", "Master agent", diagCritical, "The master's own agent has no live session.", "Every device session goes through the master agent; check the master log."))
 		return
 	}
 	arch, hash, _ := d.agentService.Build(masterID)
 	if arch == "" || hash == "" {
-		add(selfTestLine{
-			Key: "local-agent", Title: "Master agent", Status: diagWarning,
-			Summary: "The local agent did not report its build.",
-		})
+		add(checkLine("local-agent", "Master agent", diagWarning, "The local agent did not report its build.", ""))
 		return
 	}
-	build := d.dist.Build(arch)
-	if build == nil {
-		add(selfTestLine{
-			Key: "local-agent", Title: "Master agent", Status: diagWarning,
-			Summary: fmt.Sprintf("The master has no agent build for linux/%s.", arch),
-		})
+	wantHash, hasBuild := d.dist.Hash(arch)
+	if !hasBuild {
+		add(checkLine("local-agent", "Master agent", diagWarning, fmt.Sprintf("The master has no agent build for linux/%s.", arch), ""))
 		return
 	}
-	if hash != build.SHA256 {
-		add(selfTestLine{
-			Key: "local-agent", Title: "Master agent", Status: diagWarning,
-			Summary: "The local agent runs an older build than the master.",
-		})
+	if hash != wantHash {
+		add(checkLine("local-agent", "Master agent", diagWarning, "The local agent runs an older build than the master.", ""))
 		return
 	}
-	add(selfTestLine{
-		Key: "local-agent", Title: "Master agent", Status: diagOK,
-		Summary: "The local agent is connected and runs the master's build.",
-	})
+	add(checkLine("local-agent", "Master agent", diagOK, "The local agent is connected and runs the master's build.", ""))
 }
 
 // selfTestAgentAddress makes the relation between the address advertised to
@@ -303,11 +185,7 @@ func (d *dashboardHandlers) selfTestAgentAddress(add func(selfTestLine)) {
 	}
 	url, err := d.agentURL()
 	if err != nil {
-		line := selfTestLine{
-			Key: "agent-address", Title: "Remote agent address", Status: diagWarning,
-			Summary: "No address is configured for remote agents.",
-			Detail:  err.Error() + " The deploy button refuses until this is set.",
-		}
+		line := checkLine("agent-address", "Remote agent address", diagWarning, "No address is configured for remote agents.", err.Error()+" The deploy button refuses until this is set.")
 		// Without an explicit URL the address comes from Tailscale, so a
 		// missing tailscale0 is the real cause.
 		if d.agentOverride == nil || d.agentOverride() == "" {
@@ -320,11 +198,7 @@ func (d *dashboardHandlers) selfTestAgentAddress(add func(selfTestLine)) {
 	if d.agentAddrs != nil {
 		bound = d.agentAddrs()
 	}
-	line := selfTestLine{
-		Key: "agent-address", Title: "Remote agent address", Status: diagOK,
-		Summary: fmt.Sprintf("Remote agents are told to dial %s.", url),
-		Detail:  "Bound on " + strings.Join(bound, ", ") + ".",
-	}
+	line := checkLine("agent-address", "Remote agent address", diagOK, fmt.Sprintf("Remote agents are told to dial %s.", url), "Bound on "+strings.Join(bound, ", ")+".")
 	if len(bound) == 0 {
 		line.Status = diagWarning
 		line.Detail = "No local address could bind the agent port; remote devices cannot connect."
@@ -344,37 +218,20 @@ func (d *dashboardHandlers) selfTestBuilds(add func(selfTestLine)) {
 		}
 	}
 	if len(missing) > 0 {
-		add(selfTestLine{
-			Key: "builds", Title: "Agent builds", Status: diagWarning,
-			Summary: "The master is missing agent builds: " + strings.Join(missing, ", ") + ".",
-			Detail:  "Devices with those CPU architectures cannot be installed. Run 'make build' on the master.",
-		})
+		add(checkLine("builds", "Agent builds", diagWarning, "The master is missing agent builds: "+strings.Join(missing, ", ")+".", "Devices with those CPU architectures cannot be installed. Run 'make build' on the master."))
 		return
 	}
-	add(selfTestLine{
-		Key: "builds", Title: "Agent builds", Status: diagOK,
-		Summary: "Agent builds for amd64, arm64 and 32-bit ARM are present.",
-	})
+	add(checkLine("builds", "Agent builds", diagOK, "Agent builds for amd64, arm64 and 32-bit ARM are present.", ""))
 }
 
 func (d *dashboardHandlers) selfTestMaintenance(add func(selfTestLine)) {
 	last, err := d.maintenance()
 	switch {
 	case last.IsZero():
-		add(selfTestLine{
-			Key: "maintenance", Title: "Maintenance", Status: diagSkipped,
-			Summary: "The first maintenance run has not happened yet.",
-		})
+		add(checkLine("maintenance", "Maintenance", diagSkipped, "The first maintenance run has not happened yet.", ""))
 	case err != nil:
-		add(selfTestLine{
-			Key: "maintenance", Title: "Maintenance", Status: diagCritical,
-			Summary: "The last maintenance run failed.",
-			Detail:  err.Error(),
-		})
+		add(checkLine("maintenance", "Maintenance", diagCritical, "The last maintenance run failed.", err.Error()))
 	default:
-		add(selfTestLine{
-			Key: "maintenance", Title: "Maintenance", Status: diagOK,
-			Summary: fmt.Sprintf("The last maintenance run succeeded %s ago.", time.Since(last).Round(time.Second)),
-		})
+		add(checkLine("maintenance", "Maintenance", diagOK, fmt.Sprintf("The last maintenance run succeeded %s ago.", time.Since(last).Round(time.Second)), ""))
 	}
 }

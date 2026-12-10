@@ -6,14 +6,29 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
 // Database wraps the SQL database connection.
 type Database struct {
-	db   *sql.DB
-	path string
+	db *sql.DB
+}
+
+// RowScanner is the Scan method shared by sql.Rows and sql.Row. Store
+// row-mapping helpers take it so one mapper serves both query shapes.
+type RowScanner interface {
+	Scan(dest ...any) error
+}
+
+// Placeholders returns an IN-list placeholder string ("?,?,?") for n
+// arguments, or "" for none.
+func Placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
 // Open opens or creates a SQLite database at the specified path.
@@ -46,10 +61,7 @@ func Open(path string) (*Database, error) {
 	db.SetMaxOpenConns(10) // Allow concurrent reads
 	db.SetMaxIdleConns(5)  // Keep some connections ready
 
-	d := &Database{
-		db:   db,
-		path: path,
-	}
+	d := &Database{db: db}
 
 	// Run migrations
 	if err := d.migrate(); err != nil {
@@ -68,9 +80,4 @@ func (d *Database) DB() *sql.DB {
 // Close closes the database connection.
 func (d *Database) Close() error {
 	return d.db.Close()
-}
-
-// Path returns the database file path.
-func (d *Database) Path() string {
-	return d.path
 }

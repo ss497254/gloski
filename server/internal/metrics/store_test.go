@@ -270,13 +270,6 @@ func TestSamplesFromStats(t *testing.T) {
 			t.Fatalf("unexpected sample: %+v", sample)
 		}
 	}
-	mount, ok := DiskMountPoint(DiskMetric("/home"))
-	if !ok || mount != "/home" {
-		t.Fatalf("DiskMountPoint roundtrip = %q, %v", mount, ok)
-	}
-	if _, ok := DiskMountPoint(MetricCPU); ok {
-		t.Fatal("a non-disk metric was treated as a disk")
-	}
 	if SamplesFromStats(nil) != nil {
 		t.Fatal("nil stats should produce no samples")
 	}

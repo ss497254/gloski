@@ -71,7 +71,7 @@ func (d *deployHandlers) handleCheckAccess(w http.ResponseWriter, r *http.Reques
 // accessReport lists every device with its last cached result. Devices the
 // master cannot reach over SSH by design say so instead of showing nothing.
 func (d *deployHandlers) accessReport() (accessReport, error) {
-	devices, err := d.fleetSvc.List()
+	devices, err := d.registry.List()
 	if err != nil {
 		return accessReport{}, err
 	}
@@ -135,7 +135,7 @@ func (d *deployHandlers) runAccessChecks(ctx context.Context) error {
 	}
 	d.accessMu.Unlock()
 
-	devices, err := d.fleetSvc.List()
+	devices, err := d.registry.List()
 	if err != nil {
 		return err
 	}
@@ -219,6 +219,7 @@ func (d *deployHandlers) checkDeviceAccess(ctx context.Context, device *fleet.De
 			Summary: "The master's SSH details for this device are invalid.",
 			Detail:  err.Error(),
 			Advice:  "Remove the device and deploy it again from the dashboard.",
+			Action:  navigateAction("Open devices", "/devices"),
 		})
 		return entry
 	}
@@ -242,6 +243,7 @@ func (d *deployHandlers) checkDeviceAccess(ctx context.Context, device *fleet.De
 			line.Status = diagCritical
 			line.Summary = fmt.Sprintf("Tailscale sees %s but it is offline.", peerLabel(peer))
 			line.Advice = "Power the device on and check that Tailscale runs on it."
+			line.Action = logsAction("View logs", errcode.TailnetPeerOffline)
 		}
 		add(line)
 		sshParent = errcode.TailnetPeerOffline
@@ -256,6 +258,7 @@ func (d *deployHandlers) checkDeviceAccess(ctx context.Context, device *fleet.De
 		reach.Summary = fmt.Sprintf("The master cannot open a TCP connection to %s.", addr)
 		reach.Detail = err.Error()
 		reach.Advice = "Check that the device is on and on the network, and that sshd (or Tailscale SSH) is running."
+		reach.Action = logsAction("View logs", errcode.SSHUnreachable)
 		if strings.Contains(err.Error(), "connection refused") {
 			reach.Advice = "The device answered but refused the connection; check that sshd listens on this port."
 		}
@@ -280,6 +283,11 @@ func (d *deployHandlers) checkDeviceAccess(ctx context.Context, device *fleet.De
 		login.Summary = fmt.Sprintf("The master cannot log in to %s over SSH.", addr)
 		login.Detail = err.Error()
 		login.Advice = sshLoginAdvice(target, err)
+		if strings.Contains(login.Advice, "Trust new key") {
+			login.Action = deviceAction(actionDeviceTrust, "Trust new key", device.ID)
+		} else {
+			login.Action = deviceAction(actionDeviceDiagnose, "Diagnose", device.ID)
+		}
 		add(login)
 		skipAccessAfter(add, "SSH login failed")
 		entry.Status = selfTestStatus(entry.Checks)
@@ -295,6 +303,7 @@ func (d *deployHandlers) checkDeviceAccess(ctx context.Context, device *fleet.De
 			Summary: "The master logged in but could not run its check script.",
 			Detail:  err.Error(),
 			Advice:  "Check that the device has a POSIX shell (sh) for this user.",
+			Action:  logsAction("View logs", errcode.DeployFailed),
 		})
 		entry.Status = selfTestStatus(entry.Checks)
 		return entry
@@ -325,6 +334,7 @@ func (d *deployHandlers) checkDeviceAccess(ctx context.Context, device *fleet.De
 		dir.Status = diagCritical
 		dir.Summary = fmt.Sprintf("%s cannot write %s, so the agent cannot be installed or repaired.", state.User, state.Dir)
 		dir.Advice = fmt.Sprintf("Fix the permissions of %s on the device (or remove a leftover owned by another user).", state.Dir)
+		dir.Action = logsAction("View logs", errcode.InstallDirNotWritable)
 	}
 	add(dir)
 	entry.Status = selfTestStatus(entry.Checks)

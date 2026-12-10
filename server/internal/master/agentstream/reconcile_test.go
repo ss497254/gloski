@@ -23,7 +23,7 @@ func TestReconcileKeepsJobsWhenStatusCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &Service{jobs: jobStore}
-	job, err := svc.jobs.Create("dev", "long-running", "")
+	job, err := svc.jobs.CreateRun("dev", "long-running", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}

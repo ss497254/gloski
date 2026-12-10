@@ -35,7 +35,8 @@ func (svc *Service) MasterGrace() int {
 }
 
 // SyncStatsStreams pushes live stats stream cadence updates to connected agents
-// whenever their desired interval changes (e.g. 2s while subscribed, 0 when idle).
+// whenever their desired interval changes (e.g. 2s for a per-device viewer,
+// 5s for fleet-wide subscribers, 0 when idle).
 func (svc *Service) SyncStatsStreams(wantInterval func(deviceID string) int) {
 	svc.mu.RLock()
 	conns := make([]*connection, 0, len(svc.connections))

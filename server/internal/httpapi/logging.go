@@ -18,11 +18,9 @@ import (
 	"github.com/ss497254/gloski/internal/observability"
 )
 
-// maxLoggedBody is the quiet cap; the active cap comes from observability and
-// is larger while broad capture is on. File contents, uploads and terminal
-// traffic are never logged.
-const maxLoggedBody = 4 << 10
-
+// bodyCap is the logged-body ceiling from observability (larger while broad
+// capture is on). File contents, uploads and terminal traffic are never
+// logged.
 func bodyCap() int { return observability.BodyCap() }
 
 // requestIDHeader carries the same id in the browser console and the master
@@ -152,13 +150,20 @@ func Logging(next http.Handler) http.Handler {
 			if wrapped.errCode != "" {
 				attrs = append(attrs, slog.String(logger.KeyCode, wrapped.errCode))
 			}
-			if requestBody != "-" {
+			// Parsing the captured bodies (unmarshal, redact, re-marshal)
+			// costs more than the rest of the line together, so only do it
+			// when this level will actually be emitted — routine successful
+			// reads are debug lines the default level drops.
+			willLog := slog.Default().Enabled(ctx, level)
+			if requestBody != "-" && willLog {
 				attrs = append(attrs, slog.String("req", requestBody))
 			}
-			if response := loggedResponse(wrapped); response != "-" {
-				attrs = append(attrs, slog.String("res", response))
-				if reason := errorFromBody(wrapped.body.Bytes()); reason != "" {
-					attrs = append(attrs, slog.String("error", reason))
+			if willLog {
+				if response := loggedResponse(wrapped); response != "-" {
+					attrs = append(attrs, slog.String("res", response))
+					if reason := errorFromBody(wrapped.body.Bytes()); reason != "" {
+						attrs = append(attrs, slog.String("error", reason))
+					}
 				}
 			}
 			slog.LogAttrs(ctx, level, "api", attrs...)

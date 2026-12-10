@@ -15,8 +15,8 @@ func TestDashboardIncludesCheckMatrix(t *testing.T) {
 	tower := newRoutesTower(t)
 	ids := map[string]string{}
 	for _, name := range []string{"matrix-a", "matrix-b"} {
-		registered, err := tower.fleetSvc.Register(fleet.RegisterRequest{
-			JoinToken: tower.fleetSvc.JoinToken(),
+		registered, err := tower.registry.Register(fleet.RegisterRequest{
+			JoinToken: tower.registry.JoinToken(),
 			Name:      name,
 		})
 		if err != nil {

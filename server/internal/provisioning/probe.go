@@ -3,6 +3,8 @@ package provisioning
 import (
 	"context"
 	"strings"
+
+	"github.com/ss497254/gloski/internal/agentdist"
 )
 
 // AgentState is what a read-only probe of a device's install directory found.
@@ -38,7 +40,7 @@ func (i *Installer) Probe(ctx context.Context, target Target) (AgentState, error
 // mount, which "test -x" cannot see.
 func probeScript(dir string) string {
 	return `set -u
-DIR=` + quote(dir) + `
+DIR=` + agentdist.Quote(dir) + `
 if [ -d "$DIR" ]; then echo "GLOSKI_PROBE dir=yes"; else echo "GLOSKI_PROBE dir=no"; fi
 if [ -x "$DIR/gloski-agent" ]; then echo "GLOSKI_PROBE binary=yes"; else echo "GLOSKI_PROBE binary=no"; fi
 RUNNABLE=no
@@ -101,7 +103,7 @@ func (i *Installer) Access(ctx context.Context, target Target) (AccessState, err
 // install creates the install directory itself.
 func accessScript(dir string) string {
 	return `set -u
-DIR=` + quote(dir) + `
+DIR=` + agentdist.Quote(dir) + `
 echo "GLOSKI_ACCESS uid=$(id -u) user=$(id -un 2>/dev/null || echo unknown)"
 d="$DIR"
 while [ ! -d "$d" ] && [ "$d" != "/" ]; do d=$(dirname "$d"); done

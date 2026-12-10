@@ -95,12 +95,12 @@ func (t *Tower) currentTowerSettings() towerSettings {
 	return towerSettings{
 		LogLevel:          logger.LevelString(),
 		Observability:     observability.Level(),
-		DeviceTimeout:     t.fleetSvc.DeviceTimeout(),
+		DeviceTimeout:     t.registry.DeviceTimeout(),
 		DeployTimeout:     int(t.deployTimeout() / time.Second),
 		AgentGRPCURL:      t.currentAgentGRPCURL(),
 		AgentGrace:        t.agentService.MasterGrace(),
 		SSHKeyFile:        t.installer.KeyFile(),
-		HeartbeatInterval: t.fleetSvc.HeartbeatInterval(),
+		HeartbeatInterval: t.registry.HeartbeatInterval(),
 		AllowedOrigins:    t.allowedOrigins(),
 		Probes:            t.currentProbes(),
 		DirectTransfers:   !t.directTransfersOff.Load(),
@@ -147,7 +147,7 @@ func (t *Tower) applySettings(s towerSettings) {
 		level = "debug"
 	}
 	logger.SetLevel(logger.ParseLevel(level))
-	t.fleetSvc.SetDeviceTimeout(s.DeviceTimeout)
+	t.registry.SetDeviceTimeout(s.DeviceTimeout)
 	t.deployTimeoutSec.Store(int64(s.DeployTimeout))
 	t.agentGRPCURLOverride.Store(strings.TrimRight(strings.TrimSpace(s.AgentGRPCURL), "/"))
 	// Pushed to every connected agent at once; later agents get it when they
@@ -156,7 +156,7 @@ func (t *Tower) applySettings(s towerSettings) {
 	t.installer.SetKeyFile(s.SSHKeyFile)
 	// Sent in the registration reply: connected agents keep their interval
 	// until they next connect.
-	t.fleetSvc.SetHeartbeatInterval(s.HeartbeatInterval)
+	t.registry.SetHeartbeatInterval(s.HeartbeatInterval)
 	t.agentService.SetHeartbeatInterval(s.HeartbeatInterval)
 	origins := append([]string{}, s.AllowedOrigins...)
 	t.allowedOriginsList.Store(&origins)
@@ -342,7 +342,7 @@ func (t *Tower) runMaintenanceNow() (time.Time, error) {
 }
 
 func (t *Tower) towerInfoPayload() map[string]interface{} {
-	list, err := t.fleetSvc.List()
+	list, err := t.registry.List()
 	online := 0
 	total := 0
 	if err == nil {
@@ -363,8 +363,8 @@ func (t *Tower) towerInfoPayload() map[string]interface{} {
 		"started_at":          t.startedAt,
 		"devices":             total,
 		"online":              online,
-		"heartbeat_interval":  t.fleetSvc.HeartbeatInterval(),
-		"device_timeout":      t.fleetSvc.DeviceTimeout(),
+		"heartbeat_interval":  t.registry.HeartbeatInterval(),
+		"device_timeout":      t.registry.DeviceTimeout(),
 		"deploy_timeout":      int(t.deployTimeoutSec.Load()),
 		"agent_grace":         t.agentService.MasterGrace(),
 		"log_level":           logger.LevelString(),

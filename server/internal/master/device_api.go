@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -16,7 +17,27 @@ import (
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
 	"github.com/ss497254/gloski/internal/master/agentstream"
+	"github.com/ss497254/gloski/internal/metrics"
 )
+
+// deviceHandlers owns the dependencies shared by browser requests that operate
+// on a device. The master wires one instance into the HTTP and transfer routes.
+type deviceHandlers struct {
+	agentService *agentstream.Service
+	registry     *fleet.Registry
+	metricStore  *metrics.Store
+	touchStats   func()
+
+	transfersMu sync.Mutex
+	transfers   map[string]*transfer
+
+	// Copies between devices: the operations, the master's lifetime (an
+	// operation outlives the request that started it) and whether direct
+	// device-to-device transfers are allowed.
+	fileOps         *fileOpManager
+	lifetime        context.Context
+	directTransfers func() bool
+}
 
 var deviceWSUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
@@ -49,7 +70,7 @@ func decodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (
 
 func (d *deviceHandlers) handleDeviceStats(w http.ResponseWriter, r *http.Request) {
 	d.touchStats()
-	device, err := d.fleetSvc.Get(r.PathValue("id"))
+	device, err := d.registry.Get(r.PathValue("id"))
 	if err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
@@ -60,7 +81,7 @@ func (d *deviceHandlers) handleDeviceStats(w http.ResponseWriter, r *http.Reques
 func (d *deviceHandlers) handleDeviceStatsWS(w http.ResponseWriter, r *http.Request) {
 	d.touchStats()
 	deviceID := r.PathValue("id")
-	if _, err := d.fleetSvc.Get(deviceID); err != nil {
+	if _, err := d.registry.Get(deviceID); err != nil {
 		httpapi.NotFound(w, "device not found")
 		return
 	}
@@ -74,7 +95,7 @@ func (d *deviceHandlers) handleDeviceStatsWS(w http.ResponseWriter, r *http.Requ
 	defer ticker.Stop()
 	for {
 		d.touchStats()
-		device, err := d.fleetSvc.Get(deviceID)
+		device, err := d.registry.Get(deviceID)
 		if err != nil {
 			return
 		}
@@ -111,8 +132,8 @@ func (d *deviceHandlers) handleDeviceProcesses(w http.ResponseWriter, r *http.Re
 }
 
 func (d *deviceHandlers) writeDeviceError(w http.ResponseWriter, deviceID string, err error) {
-	if errors.Is(err, agentstream.ErrNoAgent) && d.fleetSvc != nil && deviceID != "" {
-		if device, getErr := d.fleetSvc.Get(deviceID); getErr == nil {
+	if errors.Is(err, agentstream.ErrNoAgent) && d.registry != nil && deviceID != "" {
+		if device, getErr := d.registry.Get(deviceID); getErr == nil {
 			httpapi.ErrorWithCode(w, http.StatusBadGateway, errcode.AgentOffline, offlineErrorMessage(device))
 			return
 		}

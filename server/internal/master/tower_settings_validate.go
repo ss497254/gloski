@@ -40,14 +40,14 @@ func applyStoredSetting(s *towerSettings, key, rawValue string) bool {
 		}
 		s.Observability = lvl
 	case "device_timeout":
-		sec, err := strconv.Atoi(rawValue)
-		if err != nil || sec < minDeviceTimeout || sec > maxDeviceTimeout {
+		sec, ok := parseBounded(rawValue, minDeviceTimeout, maxDeviceTimeout)
+		if !ok {
 			return false
 		}
 		s.DeviceTimeout = sec
 	case "deploy_timeout":
-		sec, err := strconv.Atoi(rawValue)
-		if err != nil || sec < minDeployTimeout || sec > maxDeployTimeout {
+		sec, ok := parseBounded(rawValue, minDeployTimeout, maxDeployTimeout)
+		if !ok {
 			return false
 		}
 		s.DeployTimeout = sec
@@ -58,8 +58,8 @@ func applyStoredSetting(s *towerSettings, key, rawValue string) bool {
 		}
 		s.AgentGRPCURL = strings.TrimRight(value, "/")
 	case "agent_grace":
-		sec, err := strconv.Atoi(rawValue)
-		if err != nil || !validAgentGrace(sec) {
+		sec, ok := parseBounded(rawValue, minAgentGrace, maxAgentGrace)
+		if !ok {
 			return false
 		}
 		s.AgentGrace = sec
@@ -68,8 +68,8 @@ func applyStoredSetting(s *towerSettings, key, rawValue string) bool {
 		// The self-test reports a key it cannot read.
 		s.SSHKeyFile = strings.TrimSpace(rawValue)
 	case "heartbeat_interval":
-		sec, err := strconv.Atoi(rawValue)
-		if err != nil || !validHeartbeat(sec) {
+		sec, ok := parseBounded(rawValue, minHeartbeat, maxHeartbeat)
+		if !ok {
 			return false
 		}
 		s.HeartbeatInterval = sec
@@ -103,6 +103,16 @@ const (
 	minHeartbeat = 2
 	maxHeartbeat = 300
 )
+
+// parseBounded parses an integer setting and checks it against its bounds,
+// the shape every numeric setting in applyStoredSetting shares.
+func parseBounded(raw string, min, max int) (int, bool) {
+	sec, err := strconv.Atoi(raw)
+	if err != nil || sec < min || sec > max {
+		return 0, false
+	}
+	return sec, true
+}
 
 func validHeartbeat(sec int) bool {
 	return sec >= minHeartbeat && sec <= maxHeartbeat

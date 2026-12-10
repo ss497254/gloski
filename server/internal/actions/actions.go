@@ -140,11 +140,7 @@ func (s *Store) ReleaseUndo(ctx context.Context, id string) error {
 	return err
 }
 
-type scanner interface {
-	Scan(dest ...interface{}) error
-}
-
-func scanAction(row scanner) (Action, error) {
+func scanAction(row database.RowScanner) (Action, error) {
 	var action Action
 	var undoable int
 	err := row.Scan(

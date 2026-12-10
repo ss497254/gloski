@@ -23,20 +23,24 @@ const (
 
 const healthTailnetWait = 3 * time.Second
 
-// selfTestMeta gives each self-test line a stable code, a severity and a
-// one-line "what to do" when it fails. Lines can still set their own.
-var selfTestMeta = map[string]struct{ code, severity, advice string }{
-	"database":    {errcode.DatabaseUnhealthy, severityCritical, "Stop the master and restore the latest backup with gloski -restore <snapshot>."},
-	"data-dir":    {errcode.DataDirNotWritable, severityCritical, "Check the owner, permissions and free space of the data directory, then restart the master."},
-	"join-token":  {errcode.JoinTokenMissing, severityCritical, "Restart the master; it writes the join token at startup."},
-	"free-space":  {errcode.LowDiskSpace, severityCritical, "Free space on the disk that holds the data directory."},
-	"backups":     {errcode.BackupStale, severityWarning, "Press Run maintenance & backup on the Settings page and read its result."},
-	"local-agent": {errcode.MasterAgentDown, severityCritical, "Restart the master, which starts its own agent; the Logs page shows why it stopped."},
-	"builds":      {errcode.AgentBuildsMissing, severityWarning, "Rebuild the master with make build so it embeds every agent build."},
-	"maintenance": {errcode.MaintenanceFailed, severityCritical, "Fix the error shown, then press Run maintenance & backup on the Settings page."},
-	"log":         {errcode.LogStoreUnavailable, severityWarning, "Check that logs.db in the data directory is writable, then restart the master."},
+// selfTestMeta gives each self-test line a stable code, a severity, a
+// one-line "what to do" and the button that does it when it fails. Lines
+// can still set their own.
+var selfTestMeta = map[string]struct {
+	code, severity, advice string
+	action                 *healthAction
+}{
+	"database":    {errcode.DatabaseUnhealthy, severityCritical, "Stop the master and restore the latest backup with gloski -restore <snapshot>.", logsAction("View logs", errcode.DatabaseUnhealthy)},
+	"data-dir":    {errcode.DataDirNotWritable, severityCritical, "Check the owner, permissions and free space of the data directory, then restart the master.", logsAction("View logs", errcode.DataDirNotWritable)},
+	"join-token":  {errcode.JoinTokenMissing, severityCritical, "Restart the master; it writes the join token at startup.", logsAction("View logs", errcode.JoinTokenMissing)},
+	"free-space":  {errcode.LowDiskSpace, severityCritical, "Free space on the disk that holds the data directory.", logsAction("View logs", errcode.LowDiskSpace)},
+	"backups":     {errcode.BackupStale, severityWarning, "A fresh backup also proves the last one can be written.", &healthAction{Label: "Run maintenance & backup", Kind: actionMaintenanceRun}},
+	"local-agent": {errcode.MasterAgentDown, severityCritical, "Restarting the master starts its own agent again.", logsAction("View logs", errcode.MasterAgentDown)},
+	"builds":      {errcode.AgentBuildsMissing, severityWarning, "Rebuild the master with make build so it embeds every agent build.", navigateAction("View tower info", "/settings#tower-info")},
+	"maintenance": {errcode.MaintenanceFailed, severityCritical, "Fix the error shown in the line above, then run it again.", &healthAction{Label: "Run maintenance & backup", Kind: actionMaintenanceRun}},
+	"log":         {errcode.LogStoreUnavailable, severityWarning, "Check that logs.db in the data directory is writable, then restart the master.", logsAction("View logs", errcode.LogStoreUnavailable)},
 	"agent-address": {errcode.AgentURLMissing, severityWarning,
-		"Start Tailscale on the master, or set the remote agent URL on the Settings page."},
+		"Start Tailscale on the master, or set the remote agent URL.", settingAction("Edit agent address", "agent_grpc_url")},
 }
 
 func withSelfTestMeta(line selfTestLine) selfTestLine {
@@ -50,8 +54,14 @@ func withSelfTestMeta(line selfTestLine) selfTestLine {
 	if line.Severity == "" {
 		line.Severity = meta.severity
 	}
-	if line.Advice == "" && failing(line) {
-		line.Advice = meta.advice
+	if failing(line) {
+		if line.Advice == "" {
+			line.Advice = meta.advice
+		}
+		if line.Action == nil && meta.action != nil {
+			action := *meta.action
+			line.Action = &action
+		}
 	}
 	return line
 }
@@ -112,7 +122,8 @@ func tailscaleLines(ctx context.Context, client *tailnet.Client, override string
 		iface.Status = diagWarning
 		iface.Summary = "Tailscale is not running on the master (no tailscale0 interface)."
 		iface.Detail = "Remote agents get their address from Tailscale, and SSH to tailnet devices goes through it."
-		iface.Advice = "Start Tailscale on the master (tailscale up), or set the remote agent URL on the Settings page."
+		iface.Advice = "Start Tailscale on the master, or set the remote agent URL."
+		iface.Action = copyAction("Copy: tailscale up", "tailscale up")
 	}
 
 	api := selfTestLine{
@@ -143,6 +154,7 @@ func tailscaleLines(ctx context.Context, client *tailnet.Client, override string
 		api.Summary = "The master cannot read the tailnet from tailscaled."
 		api.Detail = firstLine(apiErr.Error(), maxIssueDetail)
 		api.Advice = "Check that tailscaled runs and that the master's user can read its socket (or set GLOSKI_TAILSCALE_SOCKET)."
+		api.Action = logsAction("View logs", errcode.TailscaleAPIUnreachable)
 		dns.Status, dns.Summary = diagSkipped, "Not checked: the tailnet API is not reachable."
 		return []selfTestLine{iface, api, dns}
 	}
@@ -159,6 +171,7 @@ func tailscaleLines(ctx context.Context, client *tailnet.Client, override string
 		dns.Status = diagWarning
 		dns.Summary = "The master has no MagicDNS name; agents are given its tailnet IP instead."
 		dns.Advice = "Turn on MagicDNS in the Tailscale admin console, or ignore this if the IP is stable."
+		dns.Action = logsAction("View logs", errcode.TailscaleDNSUnknown)
 	}
 	return []selfTestLine{iface, api, dns}
 }
@@ -196,7 +209,8 @@ func (d *dashboardHandlers) selfTestAgentURLLocal(ctx context.Context, add func(
 	if err != nil || parsed.Hostname() == "" {
 		line.Status = diagWarning
 		line.Summary = fmt.Sprintf("The agent address %q cannot be parsed.", advertised)
-		line.Advice = "Fix the remote agent URL on the Settings page."
+		line.Advice = "Fix the remote agent URL so agents can parse it."
+		line.Action = settingAction("Edit agent address", "agent_grpc_url")
 		add(line)
 		return
 	}
@@ -220,7 +234,8 @@ func (d *dashboardHandlers) selfTestAgentURLLocal(ctx context.Context, add func(
 		line.Status = diagWarning
 		line.Summary = fmt.Sprintf("The agent address %s does not resolve from the master.", host)
 		line.Detail = err.Error()
-		line.Advice = "Check DNS for that name, or set the remote agent URL to an IP address on the Settings page."
+		line.Advice = "Check DNS for that name, or set the remote agent URL to an IP address."
+		line.Action = settingAction("Edit agent address", "agent_grpc_url")
 		add(line)
 		return
 	}
@@ -247,11 +262,13 @@ func (d *dashboardHandlers) selfTestAgentURLLocal(ctx context.Context, add func(
 		line.Status = diagWarning
 		line.Summary = fmt.Sprintf("Agents are told to dial port %s, but the master listens for agents on port %d.", urlPort, port)
 		line.Advice = "Use port " + strconv.Itoa(port) + " in the remote agent URL, unless a proxy or NAT forwards it here."
+		line.Action = settingAction("Edit agent address", "agent_grpc_url")
 	case !local:
 		line.Status = diagWarning
 		line.Summary = fmt.Sprintf("%s resolves to %s, which is not an address the master listens on.", host, strings.Join(resolved, ", "))
 		line.Detail = "Listening on " + strings.Join(listening, ", ") + "."
 		line.Advice = "Point the remote agent URL at one of the master's addresses, unless a proxy or NAT forwards it here."
+		line.Action = settingAction("Edit agent address", "agent_grpc_url")
 	default:
 		line.Status = diagOK
 		line.Summary = fmt.Sprintf("%s resolves to an address the master listens on.", host)
@@ -279,7 +296,8 @@ func (d *dashboardHandlers) selfTestSSHKey(add func(selfTestLine)) {
 		line.Status = diagCritical
 		line.Summary = "The SSH key file cannot be used, so every deploy and repair fails."
 		line.Detail = err.Error()
-		line.Advice = "Fix the file's permissions or path, or clear the SSH key file on the Settings page."
+		line.Advice = "Fix the file's permissions or path, or clear the SSH key file setting."
+		line.Action = settingAction("Review SSH key file", "ssh_key_file")
 		add(line)
 		return
 	}

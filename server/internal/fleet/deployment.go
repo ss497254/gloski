@@ -11,11 +11,10 @@ import (
 
 // Deployment status values.
 const (
-	DeployPending   = "pending"
-	DeployUploading = "uploading"
-	DeployRunning   = "running"
-	DeployStopped   = "stopped"
-	DeployFailed    = "failed"
+	DeployPending = "pending"
+	DeployRunning = "running"
+	DeployStopped = "stopped"
+	DeployFailed  = "failed"
 )
 
 // Deployment records how a device was provisioned over SSH. Tokens are never
@@ -148,6 +147,30 @@ func (r *DeploymentStore) Get(id string) (*Deployment, error) {
 }
 
 // List returns deployments, newest first.
+// ListByStatus returns deployments with one status, newest first. The
+// dashboard only ever needs the failed ones, connect_diag text included.
+func (r *DeploymentStore) ListByStatus(status string) ([]Deployment, error) {
+	rows, err := r.db.Query(`
+		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port,
+		       master_url, status, COALESCE(remote_pid, ''), COALESCE(device_id, ''),
+		       COALESCE(error, ''), COALESCE(connect_diag, ''), created_at, updated_at
+		FROM deployments WHERE status = ? ORDER BY created_at DESC`, status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []Deployment
+	for rows.Next() {
+		deployment, err := scanDeployment(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, *deployment)
+	}
+	return result, rows.Err()
+}
+
 func (r *DeploymentStore) List() ([]Deployment, error) {
 	rows, err := r.db.Query(`
 		SELECT id, name, host, COALESCE(ssh_user, ''), ssh_port,
@@ -233,20 +256,7 @@ func (r *DeploymentStore) LinkDevice(id, deviceID string) error {
 	return rowsAffected(result, id)
 }
 
-// Delete removes a deployment record.
-func (r *DeploymentStore) Delete(id string) error {
-	result, err := r.db.Exec("DELETE FROM deployments WHERE id = ?", id)
-	if err != nil {
-		return err
-	}
-	return rowsAffected(result, id)
-}
-
-type deploymentScanner interface {
-	Scan(dest ...interface{}) error
-}
-
-func scanDeployment(row deploymentScanner) (*Deployment, error) {
+func scanDeployment(row database.RowScanner) (*Deployment, error) {
 	var deployment Deployment
 	err := row.Scan(
 		&deployment.ID, &deployment.Name, &deployment.Host, &deployment.User,

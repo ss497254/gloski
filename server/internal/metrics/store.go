@@ -46,11 +46,29 @@ type Store struct {
 	mu sync.Mutex
 	// series holds each device's samples per metric, oldest first.
 	series map[string]map[string][]Sample
+	// lastWrite is when each device last had a sample kept, so the heartbeat
+	// path can skip building samples entirely between due recordings.
+	lastWrite map[string]time.Time
 }
 
 // NewStore creates an empty in-memory metric history store.
 func NewStore() *Store {
-	return &Store{series: make(map[string]map[string][]Sample)}
+	return &Store{
+		series:    make(map[string]map[string][]Sample),
+		lastWrite: make(map[string]time.Time),
+	}
+}
+
+// Due reports whether a recording for deviceID at ts would keep anything at
+// the device level: nothing was ever kept, or the last kept sample is at
+// least one SampleInterval old. Record still throttles per metric; this is
+// the cheap pre-check that lets callers skip building samples on the
+// (majority) heartbeats in between.
+func (s *Store) Due(deviceID string, ts time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last, ok := s.lastWrite[deviceID]
+	return !ok || !ts.Before(last.Add(SampleInterval))
 }
 
 // Record keeps the samples that are due for a device. Each (device, metric)
@@ -86,6 +104,9 @@ func (s *Store) Record(_ context.Context, deviceID string, ts time.Time, samples
 		kept = append(dropBefore(kept, expired), Sample{DeviceID: deviceID, Metric: sample.Metric, TS: ts, Value: sample.Value})
 		device[sample.Metric] = kept
 		wrote = true
+	}
+	if wrote {
+		s.lastWrite[deviceID] = ts
 	}
 	return wrote, nil
 }
@@ -171,4 +192,5 @@ func (s *Store) DeleteDevice(deviceID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.series, deviceID)
+	delete(s.lastWrite, deviceID)
 }

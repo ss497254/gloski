@@ -43,6 +43,7 @@ func (t *Tower) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	before, _ := strconv.ParseInt(query.Get("before"), 10, 64)
+	after, _ := strconv.ParseInt(query.Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(query.Get("limit"))
 	entries, err := t.logStore.Query(r.Context(), logstore.Filter{
 		DeviceID: query.Get("device"),
@@ -54,6 +55,7 @@ func (t *Tower) handleLogs(w http.ResponseWriter, r *http.Request) {
 		Code:     query.Get("code"),
 		Text:     query.Get("q"),
 		Before:   before,
+		After:    after,
 		Limit:    limit,
 	})
 	if err != nil {

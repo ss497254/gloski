@@ -122,6 +122,7 @@ type Target struct {
 	DesiredState        string     `json:"desired_state"`
 	Status              string     `json:"status"`
 	CurrentJobID        string     `json:"current_job_id,omitempty"`
+	LastJobID           string     `json:"last_job_id,omitempty"`
 	CommandOverride     string     `json:"command_override,omitempty"`
 	CWDOverride         string     `json:"cwd_override,omitempty"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
@@ -136,9 +137,9 @@ type Target struct {
 
 // EffectiveCommand resolves the command and working directory for a target,
 // applying any per-device override on top of the base script.
-func EffectiveCommand(sc Script, target *Target) (command, cwd string) {
-	command = sc.Command
-	cwd = sc.CWD
+func EffectiveCommand(script Script, target *Target) (command, cwd string) {
+	command = script.Command
+	cwd = script.CWD
 	if target != nil {
 		if target.CommandOverride != "" {
 			command = target.CommandOverride
@@ -150,10 +151,30 @@ func EffectiveCommand(sc Script, target *Target) (command, cwd string) {
 	return command, cwd
 }
 
+// ClearTime is the TargetPatch value that resets a nullable time to NULL.
+// The field is **time.Time so "clear it" (a pointer to a nil time) differs
+// from "leave it unchanged" (a nil field).
+func ClearTime() **time.Time {
+	var cleared *time.Time
+	return &cleared
+}
+
+// TimePtr wraps an optional time for a **time.Time patch field.
+func TimePtr(t *time.Time) **time.Time {
+	return &t
+}
+
+// StrPtr points at a copy of s for a *string patch field, so call sites read
+// `LastError: scripts.StrPtr("")` instead of declaring an empty variable.
+func StrPtr(s string) *string {
+	return &s
+}
+
 // TargetPatch updates runtime fields on a script target.
 type TargetPatch struct {
 	Status              string
 	CurrentJobID        *string
+	LastJobID           *string
 	ConsecutiveFailures *int
 	NextRestartAt       **time.Time
 	LastRunAt           *time.Time
@@ -176,20 +197,20 @@ const (
 )
 
 // EffectiveHealthcheckInterval returns how often to run the healthcheck.
-func EffectiveHealthcheckInterval(sc Script) time.Duration {
-	if sc.HealthcheckIntervalSec <= 0 {
+func EffectiveHealthcheckInterval(script Script) time.Duration {
+	if script.HealthcheckIntervalSec <= 0 {
 		return DefaultHealthcheckIntervalSec * time.Second
 	}
-	return time.Duration(sc.HealthcheckIntervalSec) * time.Second
+	return time.Duration(script.HealthcheckIntervalSec) * time.Second
 }
 
 // EffectiveHealthcheckThreshold returns the consecutive failures that
 // trigger a restart (for policies that restart on health failure).
-func EffectiveHealthcheckThreshold(sc Script) int {
-	if sc.HealthcheckFailures <= 0 {
+func EffectiveHealthcheckThreshold(script Script) int {
+	if script.HealthcheckFailures <= 0 {
 		return DefaultHealthcheckFailures
 	}
-	return sc.HealthcheckFailures
+	return script.HealthcheckFailures
 }
 
 // ServiceTarget pairs a service Script with one assigned Target.

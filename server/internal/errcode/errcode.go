@@ -130,6 +130,22 @@ const (
 	MaintenanceFailed = "maintenance_failed"
 	// LogStoreUnavailable: logs.db could not be opened or read.
 	LogStoreUnavailable = "log_store_unavailable"
+
+	// Dashboard issue reasons. Each names why a fleet issue was raised, so
+	// the dashboard can show the reason beside the fix button.
+	HighCPU = "high_cpu"
+	// HighMemory: device memory use is above the issue threshold.
+	HighMemory = "high_memory"
+	// TaskFailed: a job finished with an error.
+	TaskFailed = "task_failed"
+	// TaskAbandoned: a job was lost when its agent disappeared.
+	TaskAbandoned = "task_abandoned"
+	// AgentStopped: the agent is stopped on purpose (deploy status stopped).
+	AgentStopped = "agent_stopped"
+	// AgentInstallPending: an install was recorded but has not finished.
+	AgentInstallPending = "agent_install_pending"
+	// CheckResultsUnavailable: saved check results could not be read.
+	CheckResultsUnavailable = "check_results_unavailable"
 )
 
 // Error carries a code beside an error without changing its text, so callers
