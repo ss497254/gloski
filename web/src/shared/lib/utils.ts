@@ -57,6 +57,22 @@ export function formatRelativeTime(date: string | Date): string {
   return formatDate(date)
 }
 
+/** Future counterpart of formatRelativeTime ("in 12s"); past dates fall back to it. */
+export function formatTimeUntil(date: string | Date): string {
+  const diffMs = new Date(date).getTime() - Date.now()
+  if (diffMs <= 0) return formatRelativeTime(date)
+  const diffSec = Math.floor(diffMs / 1000)
+  const diffMin = Math.floor(diffSec / 60)
+  const diffHour = Math.floor(diffMin / 60)
+  const diffDay = Math.floor(diffHour / 24)
+
+  if (diffSec < 60) return `in ${diffSec}s`
+  if (diffMin < 60) return `in ${diffMin}m`
+  if (diffHour < 24) return `in ${diffHour}h`
+  if (diffDay < 7) return `in ${diffDay}d`
+  return formatDate(date)
+}
+
 export function generateId(): string {
   return Math.random().toString(36).substring(2, 10)
 }

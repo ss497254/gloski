@@ -1,6 +1,6 @@
 import { RunScriptDialog } from '@/shared/components'
 import { useDevice } from '@/shared/context'
-import { formatRelativeTime } from '@/shared/lib/utils'
+import { formatRelativeTime, formatTimeUntil } from '@/shared/lib/utils'
 import {
   restartScriptTarget,
   runScript,
@@ -38,7 +38,8 @@ function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'd
 
 export function DeviceServicesSection() {
   const { deviceId } = useDevice()
-  const { mode } = useTower()
+  const { mode, devices } = useTower()
+  const deviceOffline = devices.find((d) => d.id === deviceId)?.status !== 'online'
   const { selectJob, loadScriptIntoRunner, refresh: refreshJobs } = useJobs()
   const { scripts, refresh } = useScriptLibrary(deviceId, mode === 'tower')
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -102,7 +103,12 @@ export function DeviceServicesSection() {
                         ? `Schedule · ${script.schedule}`
                         : 'Task',
                     hasOverride ? 'device override' : null,
-                    target.last_run_at ? `last run ${formatRelativeTime(target.last_run_at)}` : null,
+                    target.status === 'backoff' && target.next_restart_at
+                      ? `retry ${formatTimeUntil(target.next_restart_at)}`
+                      : null,
+                    target.last_run_at
+                      ? `${target.status === 'running' || target.status === 'restarting' ? 'started' : 'last run'} ${formatRelativeTime(target.last_run_at)}`
+                      : null,
                     target.consecutive_failures > 0 ? `${target.consecutive_failures} failures` : null,
                   ]
                     .filter(Boolean)
@@ -150,7 +156,9 @@ export function DeviceServicesSection() {
                             void act(
                               `${script.id}-restart`,
                               () => restartScriptTarget(script.id, deviceId),
-                              `Restarting ${script.name}`
+                              deviceOffline
+                                ? `Will restart ${script.name} when this device reconnects`
+                                : `Restarting ${script.name}`
                             )
                           }
                         >
@@ -187,7 +195,9 @@ export function DeviceServicesSection() {
                           void act(
                             `${script.id}-start`,
                             () => startScriptTarget(script.id, deviceId),
-                            `Starting ${script.name}`
+                            deviceOffline
+                              ? `Will start ${script.name} when this device reconnects`
+                              : `Starting ${script.name}`
                           )
                         }
                       >

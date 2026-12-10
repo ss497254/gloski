@@ -1,6 +1,6 @@
 import { devicePath } from '@/app/navigation'
 import { EmptyState, PageLayout, RunScriptDialog, SearchInput } from '@/shared/components'
-import { formatRelativeTime } from '@/shared/lib/utils'
+import { formatRelativeTime, formatTimeUntil } from '@/shared/lib/utils'
 import {
   deleteScript,
   restartScriptTarget,
@@ -56,7 +56,7 @@ function statusVariant(status: string): 'success' | 'warning' | 'info' | 'destru
 export function ScriptsPage() {
   const { devices } = useTower()
   const { scripts, loading, error, refresh } = useScriptLibrary()
-  const [filter, setFilter] = useState<'all' | 'service' | 'scheduled' | 'task'>('all')
+  const [filter, setFilter] = useState<'all' | 'service' | 'scheduled' | 'task' | 'attention'>('all')
   const [query, setQuery] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Script | null>(null)
@@ -80,16 +80,34 @@ export function ScriptsPage() {
 
   const load = useCallback((showSpinner = false) => refresh(showSpinner), [refresh])
 
+  const needsAttention = useCallback(
+    (s: Script) => s.targets.some((t) => t.status === 'crash_loop' || t.status === 'backoff'),
+    []
+  )
+
+  const attentionStats = useMemo(() => {
+    let crashLoop = 0
+    let backoff = 0
+    for (const s of scripts) {
+      for (const t of s.targets) {
+        if (t.status === 'crash_loop') crashLoop++
+        if (t.status === 'backoff') backoff++
+      }
+    }
+    return { crashLoop, backoff, scripts: scripts.filter(needsAttention).length }
+  }, [scripts, needsAttention])
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     return scripts.filter((s) => {
       if (filter === 'service' && s.kind !== 'service') return false
       if (filter === 'scheduled' && !(s.kind === 'task' && Boolean(s.schedule))) return false
       if (filter === 'task' && (s.kind !== 'task' || Boolean(s.schedule))) return false
+      if (filter === 'attention' && !needsAttention(s)) return false
       if (!q) return true
       return s.name.toLowerCase().includes(q) || s.command.toLowerCase().includes(q)
     })
-  }, [scripts, filter, query])
+  }, [scripts, filter, query, needsAttention])
 
   const runAction = async (key: string, fn: () => Promise<unknown>, okMessage?: string) => {
     setBusyKey(key)
@@ -179,20 +197,43 @@ export function ScriptsPage() {
         </Alert>
       )}
 
+      {attentionStats.crashLoop + attentionStats.backoff > 0 && (
+        <Alert className="mb-4">
+          <CircleAlert />
+          <AlertDescription>
+            {attentionStats.crashLoop + attentionStats.backoff} service{' '}
+            {attentionStats.crashLoop + attentionStats.backoff === 1 ? 'target needs' : 'targets need'} attention
+            {attentionStats.crashLoop > 0
+              ? ` — ${attentionStats.crashLoop} crash-looping`
+              : ''}
+            {attentionStats.backoff > 0 ? `${attentionStats.crashLoop > 0 ? ',' : ' —'} ${attentionStats.backoff} backing off` : ''}.
+            {filter !== 'attention' && (
+              <>
+                {' '}
+                <button type="button" className="font-medium underline underline-offset-2" onClick={() => setFilter('attention')}>
+                  Show them
+                </button>
+              </>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
       {scripts.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <SearchInput value={query} onChange={setQuery} placeholder="Search scripts…" className="w-full sm:w-64" />
             <Tabs
               value={filter}
-              onValueChange={(v) => setFilter(v as 'all' | 'service' | 'scheduled' | 'task')}
+              onValueChange={(v) => setFilter(v as 'all' | 'service' | 'scheduled' | 'task' | 'attention')}
               className="max-w-full"
             >
               <TabsList className="max-w-full overflow-x-auto">
                 <TabsTrigger value="all">All ({scripts.length})</TabsTrigger>
                 <TabsTrigger value="service">
-                  Services ({scripts.filter((s) => s.kind === 'service').length})
+                  Managed services ({scripts.filter((s) => s.kind === 'service').length})
                 </TabsTrigger>
+                <TabsTrigger value="attention">Attention ({attentionStats.scripts})</TabsTrigger>
                 <TabsTrigger value="scheduled">
                   Scheduled ({scripts.filter((s) => s.kind === 'task' && Boolean(s.schedule)).length})
                 </TabsTrigger>
@@ -380,9 +421,21 @@ export function ScriptsPage() {
                               {target.last_status && (
                                 <span className="text-xs text-muted-foreground">last: {target.last_status}</span>
                               )}
+                              {target.status === 'backoff' && target.next_restart_at && (
+                                <span className="text-xs text-muted-foreground">
+                                  retry {formatTimeUntil(target.next_restart_at)}
+                                </span>
+                              )}
+                              {target.consecutive_failures > 0 && (
+                                <span className="text-xs text-muted-foreground">
+                                  {target.consecutive_failures} failure{target.consecutive_failures === 1 ? '' : 's'}
+                                </span>
+                              )}
                               {target.last_run_at && (
                                 <span className="text-xs text-muted-foreground">
-                                  {formatRelativeTime(target.last_run_at)}
+                                  {target.status === 'running' || target.status === 'restarting'
+                                    ? `started ${formatRelativeTime(target.last_run_at)}`
+                                    : `last run ${formatRelativeTime(target.last_run_at)}`}
                                 </span>
                               )}
                             </div>
@@ -425,7 +478,9 @@ export function ScriptsPage() {
                                       void runAction(
                                         `${script.id}-${target.device_id}-restart`,
                                         () => restartScriptTarget(script.id, target.device_id),
-                                        `Restarting on ${deviceName}`
+                                        dev && dev.status !== 'online'
+                                          ? `Will restart on ${deviceName} when it reconnects`
+                                          : `Restarting on ${deviceName}`
                                       )
                                     }
                                   >
@@ -458,7 +513,9 @@ export function ScriptsPage() {
                                     void runAction(
                                       `${script.id}-${target.device_id}-start`,
                                       () => startScriptTarget(script.id, target.device_id),
-                                      `Starting on ${deviceName}`
+                                      dev && dev.status !== 'online'
+                                        ? `Will start on ${deviceName} when it reconnects`
+                                        : `Starting on ${deviceName}`
                                     )
                                   }
                                 >

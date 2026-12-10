@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ss497254/gloski/internal/errcode"
 	"github.com/ss497254/gloski/internal/fleet"
 	"github.com/ss497254/gloski/internal/httpapi"
 	"github.com/ss497254/gloski/internal/jobs"
@@ -396,17 +395,20 @@ func (h *scriptHandlers) handleStartTarget(w http.ResponseWriter, r *http.Reques
 		writeScriptError(w, err)
 		return
 	}
-	if !h.agentService.Connected(deviceID) {
-		msg := agentstream.ErrNoAgent.Error()
-		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
-			msg = offlineErrorMessage(dev)
-		}
-		httpapi.ErrorWithCode(w, http.StatusBadGateway, errcode.AgentOffline, msg)
-		return
-	}
+	// Desired state is master-owned and persisted: setting it while the
+	// device is offline is fine. The reconciler launches the service when
+	// the agent reconnects, the same way it revives a service whose agent
+	// exited. Stop already worked this way; Start now matches it.
 	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
 		writeScriptError(w, err)
 		return
+	}
+	if !h.agentService.Connected(deviceID) {
+		// Nothing will reconcile until the agent returns, so clear the
+		// stale runtime badge now instead of leaving e.g. crash_loop up.
+		_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+			Status: scripts.TargetIdle,
+		})
 	}
 	if h.reconciler != nil {
 		h.reconciler.Wake()
@@ -467,14 +469,11 @@ func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Requ
 		writeScriptError(w, err)
 		return
 	}
-	if !h.agentService.Connected(deviceID) {
-		msg := agentstream.ErrNoAgent.Error()
-		if dev, err := h.fleetSvc.Get(deviceID); err == nil {
-			msg = offlineErrorMessage(dev)
-		}
-		httpapi.ErrorWithCode(w, http.StatusBadGateway, errcode.AgentOffline, msg)
-		return
-	}
+	// Like Start, Restart only records desired state when the device is
+	// offline. With an active job the target waits in TargetRestarting and
+	// the reconciler cancels the old job and launches its replacement when
+	// the agent reconnects; without one it launches straight away then.
+	connected := h.agentService.Connected(deviceID)
 
 	var nilTime *time.Time
 	activeJob := false
@@ -482,10 +481,12 @@ func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Requ
 		if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
 			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
 			activeJob = true
-			if h.reconciler != nil {
-				h.reconciler.cancelJobOnce(r.Context(), deviceID, job.ID, "service restarted")
-			} else {
-				_ = h.agentService.CancelJob(r.Context(), deviceID, job.ID, "service restarted")
+			if connected {
+				if h.reconciler != nil {
+					h.reconciler.cancelJobOnce(r.Context(), deviceID, job.ID, "service restarted")
+				} else {
+					_ = h.agentService.CancelJob(r.Context(), deviceID, job.ID, "service restarted")
+				}
 			}
 		}
 	}

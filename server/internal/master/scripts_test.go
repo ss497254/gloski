@@ -197,7 +197,7 @@ func TestSchedulerSkipsOfflineDevice(t *testing.T) {
 	}
 }
 
-func TestScriptHandlersCRUDAndStartOfflineFails(t *testing.T) {
+func TestScriptHandlersCRUDAndStartOfflineSetsDesiredState(t *testing.T) {
 	tower := newRoutesTower(t)
 	dev := seedOfflineDevice(t, tower, "app-node", "tailscale down")
 
@@ -224,16 +224,21 @@ func TestScriptHandlersCRUDAndStartOfflineFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Starting a service on an offline device must fail immediately with 502 + reason.
+	// Starting a service on an offline device records the desired state
+	// instead of failing; the reconciler launches it on reconnect.
 	startReq := httptest.NewRequest("POST", "/api/scripts/"+created.Data.ID+"/targets/"+dev.ID+"/start", nil)
 	startReq.Host = "127.0.0.1:8080"
 	startRec := httptest.NewRecorder()
 	tower.Router().ServeHTTP(startRec, startReq)
-	if startRec.Code != http.StatusBadGateway {
-		t.Fatalf("start offline status = %d, want 502; body=%s", startRec.Code, startRec.Body.String())
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start offline status = %d, want 200; body=%s", startRec.Code, startRec.Body.String())
 	}
-	if !strings.Contains(startRec.Body.String(), "tailscale down") {
-		t.Fatalf("start offline body missing reason: %s", startRec.Body.String())
+	target, err := tower.scriptStore.GetTarget(created.Data.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.DesiredState != scripts.DesiredRunning {
+		t.Fatalf("start offline desired_state = %q, want running; body=%s", target.DesiredState, startRec.Body.String())
 	}
 }
 
@@ -474,6 +479,134 @@ func TestReconcilerRestartingWaitsForOldJob(t *testing.T) {
 	runMsg, err := stream.Recv()
 	if err != nil || runMsg.GetRunJob() == nil || runMsg.RequestId != afterLaunch.CurrentJobID {
 		t.Fatalf("expected RunJob for replacement %s, got %+v (%v)", afterLaunch.CurrentJobID, runMsg, err)
+	}
+}
+
+// Starting a service on an offline device records the desired state instead
+// of failing: the reconciler launches it when the agent reconnects.
+func TestStartServiceWhileOfflineSetsDesiredState(t *testing.T) {
+	tower := newRoutesTower(t)
+	dev := seedOfflineDevice(t, tower, "offline-start", "offline")
+
+	sc, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:          "web",
+		Kind:          scripts.KindService,
+		Command:       "sleep 10",
+		Enabled:       true,
+		RestartPolicy: scripts.RestartAlways,
+		DeviceIDs:     []string{dev.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := 3
+	if err := tower.scriptStore.UpdateTargetRuntime(sc.ID, dev.ID, scripts.TargetPatch{
+		Status:              scripts.TargetCrashLoop,
+		ConsecutiveFailures: &failures,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("POST", "/api/scripts/"+sc.ID+"/targets/"+dev.ID+"/start", nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("start offline status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	target, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.DesiredState != scripts.DesiredRunning || target.Status != scripts.TargetIdle || target.ConsecutiveFailures != 0 {
+		t.Fatalf("offline start did not record clean desired state: %+v", target)
+	}
+
+	// When the agent reconnects, the reconciler launches the service.
+	addr := fmt.Sprintf("127.0.0.1:%d", tower.cfg.Master.AgentGRPCPort)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	streamCtx, cancelStream := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelStream()
+	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&agentv1.AgentMessage{
+		RequestId: "reg-offline-start",
+		Payload: &agentv1.AgentMessage_Register{Register: &agentv1.RegisterRequest{
+			JoinToken: tower.JoinToken(),
+			Name:      "offline-start",
+			Hostname:  "offline-start",
+			Platform:  "linux/amd64",
+			Version:   "test",
+			Protocol:  agentv1.ProtocolVersion,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	runMsg, err := stream.Recv()
+	if err != nil || runMsg.GetRunJob() == nil {
+		t.Fatalf("expected RunJob after reconnect, got %+v (%v)", runMsg, err)
+	}
+}
+
+// Restarting a service on an offline device with an active job parks the
+// target in restarting; the reconciler cancels and relaunches on reconnect
+// (covered by TestReconcilerRestartingWaitsForOldJob).
+func TestRestartServiceWhileOfflineWaitsInRestarting(t *testing.T) {
+	tower := newRoutesTower(t)
+	dev := seedOfflineDevice(t, tower, "offline-restart", "offline")
+
+	sc, err := tower.scriptStore.Create(scripts.SaveInput{
+		Name:          "web",
+		Kind:          scripts.KindService,
+		Command:       "sleep 10",
+		Enabled:       true,
+		RestartPolicy: scripts.RestartAlways,
+		DeviceIDs:     []string{dev.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldJob, err := tower.agentService.Jobs().CreateRun(dev.ID, "sleep 10", "", sc.ID, "service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.agentService.Jobs().MarkRunning(oldJob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.scriptStore.UpdateTargetRuntime(sc.ID, dev.ID, scripts.TargetPatch{
+		Status:       scripts.TargetRunning,
+		CurrentJobID: &oldJob.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tower.scriptStore.SetTargetDesiredState(sc.ID, dev.ID, scripts.DesiredRunning, false); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("POST", "/api/scripts/"+sc.ID+"/targets/"+dev.ID+"/restart", nil)
+	req.Host = "127.0.0.1:8080"
+	rec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart offline status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	target, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.DesiredState != scripts.DesiredRunning || target.Status != scripts.TargetRestarting || target.CurrentJobID != oldJob.ID {
+		t.Fatalf("offline restart did not park in restarting on the old job: %+v", target)
 	}
 }
 
