@@ -1,5 +1,4 @@
 import { deviceNavItems, devicePath, deviceTabFromPath } from '@/app/navigation'
-import { DiagnoseDialog } from '@/features/devices/components/DiagnoseDialog'
 import { useDeviceActions } from '@/features/devices/hooks/useDeviceActions'
 import { StatusBadge, StatusDot } from '@/shared/components'
 import { DeviceProvider } from '@/shared/context'
@@ -9,8 +8,15 @@ import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/ui/dropdown-menu'
 import { Check, ChevronsUpDown, Loader2, Play, ShieldAlert, Stethoscope } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom'
+
+// Lazy: this layout is eager (every device page), but the dialog is opened
+// rarely; importing it statically dragged the devices feature chunk into
+// the entry preload.
+const DiagnoseDialog = lazy(() =>
+  import('@/shared/components/DiagnoseDialog').then((m) => ({ default: m.DiagnoseDialog }))
+)
 
 function DeviceWorkspaceHeader() {
   const { deviceId } = useParams<{ deviceId: string }>()
@@ -155,12 +161,16 @@ function DeviceWorkspaceHeader() {
         </nav>
       </div>
 
-      <DiagnoseDialog
-        deviceId={device.id}
-        deviceName={device.name}
-        open={diagnoseOpen}
-        onOpenChange={setDiagnoseOpen}
-      />
+      {diagnoseOpen && (
+        <Suspense fallback={null}>
+          <DiagnoseDialog
+            deviceId={device.id}
+            deviceName={device.name}
+            open={diagnoseOpen}
+            onOpenChange={setDiagnoseOpen}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
