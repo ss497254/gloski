@@ -32,7 +32,7 @@ dashboard cards, and device pages.
 | `/devices/:deviceId/files` | File browser (list, grid or Miller-column views), preview and editor: inline image/audio/video/PDF preview, multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
-| `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |
+| `/devices/:deviceId/services` | Systemd units (System scope) and the agent user's units (User scope, `systemctl --user`), failed and inactive first, with start/stop/restart |
 | `/devices/:deviceId/containers` | Podman containers, stopped first, with start/stop/restart |
 | `/devices/:deviceId/settings` | Agent lifecycle controls, device info, recent activity, and removal |
 | `/settings` | Preferences (theme), live Master Behaviour settings (including the "Direct device-to-device transfers" switch; pinned ones read-only with their source; only changed keys are sent), maintenance/backups, and Control Tower runtime info |

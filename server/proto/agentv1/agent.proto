@@ -123,7 +123,7 @@ message ProcessResult {
 // device using the host's own CLI. The agent validates every name before
 // running anything, and the master passes only plain data over the stream.
 message HostToolRequest {
-  // kind is "service" or "container".
+  // kind is "service", "user-service" (systemctl --user) or "container".
   string kind = 1;
   // op is "list", "start", "stop" or "restart".
   string op = 2;

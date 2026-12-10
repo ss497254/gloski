@@ -213,6 +213,15 @@ loopback. A deploy that installs but never connects stores a JSON bundle in
 `log_tail`, or `collect_error`) and shows it on `/health` and in the deploy
 dialog. A failed collection keeps the previous good bundle.
 
+Services polish (2026-12-10). Managed-service Start/Restart now record
+desired state while a device is offline and the reconciler acts on reconnect
+(Stop already worked that way); `/scripts` shows backoff retry countdowns,
+failure counts, started times, and an Attention filter/banner for
+crash-loop and backing-off targets. The device Services tab gained a User
+scope (`systemctl --user` on the agent as host-tool kind `user-service`, no
+protocol change) next to the existing System units. Plan and live evidence
+in `docs/wip/services-improvement-plan.md`.
+
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
 committed:
 - `slim-master-plan.md` (approved 2026-12-03: slim database, agents that exit

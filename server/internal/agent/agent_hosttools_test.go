@@ -21,7 +21,9 @@ func TestHostToolValidatesBeforeRunning(t *testing.T) {
 		{"bogus", "list", "", "unsupported host tool kind"},
 		{"service", "bogus", "", "unsupported operation"},
 		{"service", "start", "bad;rm -rf /", "invalid systemd unit name"},
+		{"user-service", "start", "bad;rm -rf /", "invalid systemd unit name"},
 		{"service", "list", "nginx.service", "name must be empty for list"},
+		{"user-service", "list", "nginx.service", "name must be empty for list"},
 		{"container", "stop", "bad name", "invalid container name or ID"},
 		{"container", "restart", "a;id", "invalid container name or ID"},
 	}
@@ -92,6 +94,56 @@ func TestParseContainersPodmanShapes(t *testing.T) {
 	rows = parseContainers(podman)
 	if len(rows) != 2 || containerLabel(rows[0]) != "web" {
 		t.Fatalf("podman rows = %+v", rows)
+	}
+}
+
+func TestUserServiceUsesUserScope(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argvPath := filepath.Join(dir, "argv.txt")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > '" + argvPath + "'\n" +
+		"for a in \"$@\"; do if [ \"$a\" = list-units ]; then printf '[]\\n'; exit 0; fi; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	w := &Runtime{}
+
+	readArgv := func() string {
+		raw, err := os.ReadFile(argvPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+
+	if _, err := w.runHostTool("user-service", "start", "app.service"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readArgv(); got != "--user\nstart\napp.service\n" {
+		t.Fatalf("user-service start argv = %q, want --user start app.service", got)
+	}
+
+	if _, err := w.runHostTool("service", "start", "app.service"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readArgv(); got != "start\napp.service\n" {
+		t.Fatalf("service start argv = %q, want start app.service without --user", got)
+	}
+
+	out, err := w.runHostTool("user-service", "list", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "[]" {
+		t.Fatalf("user-service list = %q, want []", out)
+	}
+	if got := readArgv(); !strings.HasPrefix(got, "--user\nlist-units\n") {
+		t.Fatalf("user-service list argv = %q, want --user list-units ...", got)
 	}
 }
 

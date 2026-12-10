@@ -104,3 +104,63 @@ func TestHostToolListAndActionRoutes(t *testing.T) {
 	// Give the server a moment to settle the stream before test cleanup.
 	time.Sleep(50 * time.Millisecond)
 }
+
+func TestUserServiceRoutesPassUserKind(t *testing.T) {
+	tower := newRoutesTower(t)
+	_, stream, deviceID := connectFakeHostToolAgent(t, tower, "user-hosttool-node")
+
+	kinds := make(chan string, 4)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			req := msg.GetHostTool()
+			if req == nil {
+				continue
+			}
+			kinds <- req.GetKind()
+			payload := `{"ok":true}`
+			if req.GetOp() == "list" {
+				payload = `[{"unit":"app.service","load":"loaded","active":"active","sub":"running","description":"app"}]`
+			}
+			_ = stream.Send(&agentv1.AgentMessage{
+				RequestId: msg.GetRequestId(),
+				Payload: &agentv1.AgentMessage_HostToolResult{
+					HostToolResult: &agentv1.HostToolResult{Json: payload},
+				},
+			})
+		}
+	}()
+
+	listReq := httptest.NewRequest("GET", "/api/devices/"+deviceID+"/api/user-services", nil)
+	listReq.Host = "127.0.0.1:8080"
+	listRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "app.service") {
+		t.Fatalf("list user services status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+
+	actionReq := httptest.NewRequest("POST", "/api/devices/"+deviceID+"/api/user-services/app.service/restart", nil)
+	actionReq.Host = "127.0.0.1:8080"
+	actionRec := httptest.NewRecorder()
+	tower.Router().ServeHTTP(actionRec, actionReq)
+	if actionRec.Code != http.StatusOK || !strings.Contains(actionRec.Body.String(), `"ok":true`) {
+		t.Fatalf("restart user service status=%d body=%s", actionRec.Code, actionRec.Body.String())
+	}
+
+	for i := 0; i < 2; i++ {
+		select {
+		case kind := <-kinds:
+			if kind != "user-service" {
+				t.Fatalf("host tool kind = %q, want user-service", kind)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for host tool request on the fake agent stream")
+		}
+	}
+
+	// Give the server a moment to settle the stream before test cleanup.
+	time.Sleep(50 * time.Millisecond)
+}

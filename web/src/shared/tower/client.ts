@@ -243,6 +243,20 @@ export async function runDeviceService(deviceId: string, unit: string, op: HostT
   )
 }
 
+/** The agent user's own systemd units (systemctl --user), failed and inactive first. */
+export async function listDeviceUserServices(deviceId: string): Promise<SystemdUnit[]> {
+  const data = await request<SystemdUnit[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/user-services`)
+  return data ?? []
+}
+
+/** Start, stop or restart one of the agent user's systemd units. */
+export async function runDeviceUserService(deviceId: string, unit: string, op: HostToolOp): Promise<unknown> {
+  return request<unknown>(
+    `/api/devices/${encodeURIComponent(deviceId)}/api/user-services/${encodeURIComponent(unit)}/${op}`,
+    { ...slow, method: 'POST' }
+  )
+}
+
 /** Containers on a device, stopped first. Uses the device's podman CLI. */
 export async function listDeviceContainers(deviceId: string): Promise<ContainerInfo[]> {
   const data = await request<ContainerInfo[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/containers`)

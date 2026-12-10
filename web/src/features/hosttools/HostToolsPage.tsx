@@ -3,8 +3,10 @@ import { useDevice } from '@/shared/context'
 import {
   listDeviceContainers,
   listDeviceServices,
+  listDeviceUserServices,
   runDeviceContainer,
   runDeviceService,
+  runDeviceUserService,
   useTower,
   type ContainerInfo,
   type HostToolOp,
@@ -13,6 +15,7 @@ import {
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
+import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs'
 import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -79,6 +82,11 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
   )
 
   useEffect(() => {
+    // A new load identity (switching device or System/User scope) must not
+    // keep showing the previous list: its rows would act on the wrong units.
+    setItems([])
+    setError('')
+    setBusyKey('')
     void refresh(true)
   }, [refresh])
 
@@ -117,8 +125,15 @@ function Unavailable({ reason, kind }: { reason: string; kind: string }) {
  * and many hosts have no Podman. That is a fact about the device, not a failure, so it is
  * shown as a plain note instead of a red error.
  */
-function missingTool(error: string): { title: string; detail: string } | null {
+function missingTool(error: string, scope: 'system' | 'user' = 'system'): { title: string; detail: string } | null {
   const lower = error.toLowerCase()
+  if (scope === 'user' && (lower.includes('failed to connect to bus') || lower.includes('--user'))) {
+    return {
+      title: 'No systemd user manager here',
+      detail:
+        "The agent's user has no running systemd user session on this device, so there are no user units to manage. System units are under the System scope.",
+    }
+  }
   if (
     lower.includes('not been booted with systemd') ||
     (lower.includes('systemctl') && toolNotFound(lower))
@@ -162,14 +177,22 @@ export function ServicesPage() {
   const { mode, devices } = useTower()
   const device = devices.find((d) => d.id === deviceId)
   const enabled = mode === 'tower' && device?.status === 'online'
-  const load = useCallback(() => listDeviceServices(deviceId ?? ''), [deviceId])
+  const [scope, setScope] = useState<'system' | 'user'>('system')
+  const load = useCallback(
+    () => (scope === 'user' ? listDeviceUserServices(deviceId ?? '') : listDeviceServices(deviceId ?? '')),
+    [deviceId, scope]
+  )
   const { items, loading, error, busyKey, refresh, run } = useHostTools<SystemdUnit>(load, enabled)
-  const missing = error ? missingTool(error) : null
+  const missing = error ? missingTool(error, scope) : null
 
   return (
     <PageLayout
       title="Services"
-      description="Systemd units on this device — failed and inactive first"
+      description={
+        scope === 'user'
+          ? "The agent user's systemd units on this device — failed and inactive first"
+          : 'Systemd units on this device — failed and inactive first'
+      }
       actions={
         <Button variant="outline" size="sm" onClick={() => void refresh(true)} disabled={!enabled}>
           <RefreshCw className="mr-2 h-4 w-4" />
@@ -177,6 +200,12 @@ export function ServicesPage() {
         </Button>
       }
     >
+      <Tabs value={scope} onValueChange={(v) => setScope(v as 'system' | 'user')} className="mb-4">
+        <TabsList>
+          <TabsTrigger value="system">System</TabsTrigger>
+          <TabsTrigger value="user">User</TabsTrigger>
+        </TabsList>
+      </Tabs>
       {error && !missing && (
         <Card className="mb-4 border-destructive/40 p-3 text-sm text-destructive">
           <span className="inline-flex items-center gap-2">
@@ -185,13 +214,17 @@ export function ServicesPage() {
         </Card>
       )}
       {mode === 'tower' && device && !enabled ? (
-        <Unavailable reason={offlineReason(device)} kind="Systemd units" />
+        <Unavailable reason={offlineReason(device)} kind={scope === 'user' ? 'User units' : 'Systemd units'} />
       ) : missing ? (
         <NotAvailable {...missing} />
       ) : error && items.length === 0 ? null : loading && items.length === 0 ? (
-        <Card className="p-6 text-sm text-muted-foreground">Loading systemd units…</Card>
+        <Card className="p-6 text-sm text-muted-foreground">
+          {scope === 'user' ? 'Loading user units…' : 'Loading systemd units…'}
+        </Card>
       ) : items.length === 0 ? (
-        <Card className="p-6 text-sm text-muted-foreground">No systemd units on this device.</Card>
+        <Card className="p-6 text-sm text-muted-foreground">
+          {scope === 'user' ? 'No user units for the agent user on this device.' : 'No systemd units on this device.'}
+        </Card>
       ) : (
         <Card className="divide-y divide-border">
           {items.map((unit) => (
@@ -207,7 +240,13 @@ export function ServicesPage() {
               </div>
               <ActionButtons
                 busy={busyKey === unit.unit}
-                onAction={(op) => void run(unit.unit, () => runDeviceService(deviceId ?? '', unit.unit, op))}
+                onAction={(op) =>
+                  void run(unit.unit, () =>
+                    scope === 'user'
+                      ? runDeviceUserService(deviceId ?? '', unit.unit, op)
+                      : runDeviceService(deviceId ?? '', unit.unit, op)
+                  )
+                }
               />
             </div>
           ))}

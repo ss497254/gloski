@@ -239,9 +239,9 @@ All routes are **auth**.
 | `DELETE` | `/api/scripts/{id}` | — | wrapped `null`; cancels any active jobs on connected targets |
 | `POST` | `/api/scripts/{id}/run` | optional `device_ids`, `command`, `cwd`, `params` | wrapped `{"results":[RunResult]}` (one per target; offline or exclusive-blocked devices return `offline` / `skipped`) |
 | `PATCH` | `/api/scripts/{id}/targets/{deviceId}` | `command_override`, `cwd_override` | wrapped `Target`; sets per-device command/cwd overrides |
-| `POST` | `/api/scripts/{id}/targets/{deviceId}/start` | — | wrapped `Target`; `502` with offline reason when device is offline |
+| `POST` | `/api/scripts/{id}/targets/{deviceId}/start` | — | wrapped `Target`; works while the device is offline too: persists `desired_state=running` and the reconciler launches the service when the agent reconnects |
 | `POST` | `/api/scripts/{id}/targets/{deviceId}/stop` | — | wrapped `Target` |
-| `POST` | `/api/scripts/{id}/targets/{deviceId}/restart` | — | wrapped `Target`; `502` with offline reason when device is offline |
+| `POST` | `/api/scripts/{id}/targets/{deviceId}/restart` | — | wrapped `Target`; works offline likewise (with an active job the target waits in `restarting` until reconnect, then the old job is cancelled and relaunched) |
 
 `verdict` counts matrix blocks as `ok`, `warning`, `critical` and `unknown`.
 These are counts, not a score; stale and never-run blocks are `unknown`.
@@ -305,6 +305,8 @@ are validated on the agent before any command runs; `start`, `stop` and
 |---|---|---|---|
 | `GET` | `/api/devices/{id}/api/services` | — | wrapped `[SystemdUnit]` (`unit`, `load`, `active`, `sub`, `description`), failed and inactive first |
 | `POST` | `/api/devices/{id}/api/services/{unit}/{op}` | — | wrapped `{"unit":...,"op":...}`; `op` is `start`, `stop` or `restart` |
+| `GET` | `/api/devices/{id}/api/user-services` | — | same `[SystemdUnit]` shape, for the agent user's units (`systemctl --user`) |
+| `POST` | `/api/devices/{id}/api/user-services/{unit}/{op}` | — | same as the services action, via `systemctl --user` |
 | `GET` | `/api/devices/{id}/api/containers` | — | wrapped `[ContainerInfo]` from `podman ps -a --format json`, stopped first |
 | `POST` | `/api/devices/{id}/api/containers/{name}/{op}` | — | wrapped `{"name":...,"op":...,"runtime":...}`; `op` is `start`, `stop` or `restart` |
 
