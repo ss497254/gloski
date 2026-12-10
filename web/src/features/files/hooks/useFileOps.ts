@@ -1,7 +1,7 @@
 import type { FileOperation } from '@/shared/api'
 import { listFileOps, useTowerOptional } from '@/shared/tower'
 import { useEffect, useRef } from 'react'
-import { isFinished, operationTouchesFolder } from '../lib/file-ops'
+import { isFinished, movedItemPaths, operationTouchesFolder } from '../lib/file-ops'
 import { useFileOpsStore } from '../stores/fileOps'
 
 /**
@@ -36,6 +36,34 @@ export function useFileOpsSync() {
       if (event.type === 'file_op.updated' && event.operation) upsert(event.operation)
     })
   }, [subscribeTopic, upsert])
+}
+
+/**
+ * When a cross-device move finishes, closes this pane's tabs for the items
+ * that actually moved away from its device (and clears their selection).
+ * Deferred to completion so a failed item keeps its tab and edits.
+ */
+export function useCleanupMovedTabs(
+  deviceId: string,
+  selectedPaths: ReadonlySet<string>,
+  discardPaths: (paths: string[]) => void,
+  clearSelection: () => void
+) {
+  const operations = useFileOpsStore((s) => s.operations)
+  const seen = useRef<Map<string, FileOperation['state']> | null>(null)
+
+  useEffect(() => {
+    const previous = seen.current
+    seen.current = new Map(operations.map((op) => [op.id, op.state]))
+    if (!previous) return
+    for (const op of operations) {
+      if (op.source_device !== deviceId || previous.get(op.id) !== 'running') continue
+      const moved = movedItemPaths(op)
+      if (moved.length === 0) continue
+      discardPaths(moved)
+      if (moved.some((path) => selectedPaths.has(path))) clearSelection()
+    }
+  }, [operations, deviceId, selectedPaths, discardPaths, clearSelection])
 }
 
 /**

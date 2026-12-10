@@ -1,8 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { FilesClipboard } from '../lib/clipboard'
-import { selectRangeFrom, toggleIn } from '../lib/selection'
-import type { SortBy, SortOrder, ViewMode } from '../lib/types'
 
 /** The main file list, or the second list of the desktop split view. */
 export type PaneId = 'main' | 'split'
@@ -13,16 +11,12 @@ export interface DragSource {
   pane: PaneId
 }
 
+/**
+ * State shared by both panes. Per-pane state (selection, sort, view mode,
+ * filter, focus) lives in the pane provider instead; the last folder per
+ * pane and device lives in `lib/last-folder.ts`.
+ */
 interface FilesState {
-  // Selection state (not persisted)
-  selectedPaths: Set<string>
-  lastSelectedPath: string | null
-  toggleSelection: (path: string) => void
-  selectAll: (paths: string[]) => void
-  clearSelection: () => void
-  selectRange: (allPaths: string[], targetPath: string) => void
-  isSelected: (path: string) => boolean
-
   // Clipboard (not persisted, kept across folders and after a copy-paste)
   clipboard: FilesClipboard | null
   setClipboard: (clipboard: FilesClipboard | null) => void
@@ -39,15 +33,10 @@ interface FilesState {
   // Bumped after a copy or move so both panes reload their listing.
   listingsChanged: number
   notifyListingsChanged: () => void
-
-  // View preferences (persisted locally)
-  viewMode: ViewMode
-  sortBy: SortBy
-  sortOrder: SortOrder
-  setViewMode: (mode: ViewMode) => void
-  setSortBy: (by: SortBy) => void
-  setSortOrder: (order: SortOrder) => void
-  toggleSortOrder: () => void
+  // Bumped by a pane refresh (toolbar button, listingsChanged watcher,
+  // cross-device completion) so column listings reload too.
+  refreshTick: number
+  bumpRefreshTick: () => void
 
   // Sidebar state
   sidebarOpen: boolean
@@ -57,35 +46,7 @@ interface FilesState {
 
 export const useFilesStore = create<FilesState>()(
   persist(
-    (set, get) => ({
-      // Selection state
-      selectedPaths: new Set(),
-      lastSelectedPath: null,
-
-      toggleSelection: (path) => {
-        set((state) => ({ selectedPaths: toggleIn(state.selectedPaths, path), lastSelectedPath: path }))
-      },
-
-      selectAll: (paths) => {
-        set({ selectedPaths: new Set(paths), lastSelectedPath: paths[paths.length - 1] || null })
-      },
-
-      clearSelection: () => {
-        set({ selectedPaths: new Set(), lastSelectedPath: null })
-      },
-
-      selectRange: (allPaths, targetPath) => {
-        const { lastSelectedPath, selectedPaths } = get()
-        set({
-          selectedPaths: selectRangeFrom(allPaths, lastSelectedPath, targetPath, selectedPaths),
-          lastSelectedPath: targetPath,
-        })
-      },
-
-      isSelected: (path) => {
-        return get().selectedPaths.has(path)
-      },
-
+    (set) => ({
       clipboard: null,
       setClipboard: (clipboard) => set({ clipboard }),
 
@@ -97,29 +58,18 @@ export const useFilesStore = create<FilesState>()(
       setSplitOpen: (splitOpen) => set({ splitOpen }),
       listingsChanged: 0,
       notifyListingsChanged: () => set((state) => ({ listingsChanged: state.listingsChanged + 1 })),
+      refreshTick: 0,
+      bumpRefreshTick: () => set((state) => ({ refreshTick: state.refreshTick + 1 })),
 
-      // View preferences
-      viewMode: 'list',
-      sortBy: 'name',
-      sortOrder: 'asc',
-
-      setViewMode: (mode) => set({ viewMode: mode }),
-      setSortBy: (by) => set({ sortBy: by }),
-      setSortOrder: (order) => set({ sortOrder: order }),
-      toggleSortOrder: () => set((state) => ({ sortOrder: state.sortOrder === 'asc' ? 'desc' : 'asc' })),
-
-      // Sidebar state
       sidebarOpen: true,
       setSidebarOpen: (open) => set({ sidebarOpen: open }),
       toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
     }),
     {
       name: 'gloski-files',
-      // Only persist view preferences locally, not pinned folders (those come from device)
+      // Only the split toggle and sidebar are remembered across reloads;
+      // the clipboard and drag state are session-only.
       partialize: (state) => ({
-        viewMode: state.viewMode,
-        sortBy: state.sortBy,
-        sortOrder: state.sortOrder,
         sidebarOpen: state.sidebarOpen,
         splitOpen: state.splitOpen,
       }),

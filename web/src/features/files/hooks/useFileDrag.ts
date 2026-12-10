@@ -1,7 +1,7 @@
 import type { CopyMode } from '@/shared/api'
 import { useCallback, useState, type DragEvent } from 'react'
 import { useFilesActions, useFilesDirectory } from '../context'
-import { crossPaneDragMode, dragMode, pasteBlockReason } from '../lib/clipboard'
+import { dropModeFor, pasteBlockReason } from '../lib/clipboard'
 import { useFilesStore, type DragSource, type PaneId } from '../stores/files'
 
 /** MIME type of an internal drag, so the upload drop zone can ignore it. */
@@ -41,14 +41,14 @@ interface DropTargetOptions {
   folder: string
   /** Accept only drags that started in the other pane (a list's empty area). */
   otherPaneOnly?: boolean
-  onDrop: (items: string[], folder: string, mode: CopyMode, sourceDeviceId: string) => void
+  onDrop: (items: string[], folder: string, mode: CopyMode, sourceDeviceId: string, sourcePane?: PaneId) => void
 }
 
 /**
- * Makes a folder a drop target for dragged items. Inside one pane dropping
- * moves and Ctrl/Cmd or Alt copies; from the other pane of the split view
- * dropping copies and Shift moves. dropMode says which while the pointer is
- * over the folder, for the label.
+ * Makes a folder a drop target for dragged items. Dropping moves on the
+ * same device and copies across devices, whichever pane started the drag;
+ * Ctrl/Cmd or Alt forces a copy and Shift forces a move. dropMode says
+ * which while the pointer is over the folder, for the label.
  */
 export function useDropTarget({ pane, deviceId, folder, otherPaneOnly, onDrop }: DropTargetOptions) {
   const dragItems = useFilesStore((s) => s.dragItems)
@@ -57,8 +57,8 @@ export function useDropTarget({ pane, deviceId, folder, otherPaneOnly, onDrop }:
   const [dropMode, setDropMode] = useState<CopyMode | null>(null)
 
   const modeFor = useCallback(
-    (event: DragEvent) => (dragSource && dragSource.pane !== pane ? crossPaneDragMode(event) : dragMode(event)),
-    [dragSource, pane]
+    (event: DragEvent) => dropModeFor(event, !dragSource || dragSource.deviceId === deviceId),
+    [dragSource, deviceId]
   )
 
   const accepts = useCallback(
@@ -89,11 +89,13 @@ export function useDropTarget({ pane, deviceId, folder, otherPaneOnly, onDrop }:
       const mode = modeFor(event)
       setDropMode(null)
       if (!dragItems || !dragSource || !accepts(mode)) return
+      // The destination paste asks the source pane before a move
+      // (confirmMove); its tabs are cleaned up when the move reports back.
       event.preventDefault()
       event.stopPropagation()
       // The dragged row may vanish after a move, so dragend may never fire.
       setDragItems(null)
-      onDrop(dragItems, folder, mode, dragSource.deviceId)
+      onDrop(dragItems, folder, mode, dragSource.deviceId, dragSource.pane)
     },
     [accepts, modeFor, dragItems, dragSource, onDrop, folder, setDragItems]
   )
@@ -101,9 +103,9 @@ export function useDropTarget({ pane, deviceId, folder, otherPaneOnly, onDrop }:
   return { dropMode, dropProps: { onDragOver, onDragLeave, onDrop: handleDrop } }
 }
 
-/** A folder in the main pane (a list row or a breadcrumb) as a drop target. */
+/** A folder in this pane (a list row or a breadcrumb) as a drop target. */
 export function useFolderDrop(folder: string, otherPaneOnly = false) {
-  const { deviceId } = useFilesDirectory()
+  const { deviceId, paneId } = useFilesDirectory()
   const { dropItems } = useFilesActions()
-  return useDropTarget({ pane: 'main', deviceId, folder, otherPaneOnly, onDrop: dropItems })
+  return useDropTarget({ pane: paneId, deviceId, folder, otherPaneOnly, onDrop: dropItems })
 }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import type { FileOperation } from '@/shared/api'
 import {
   mergeOperations,
+  movedItemPaths,
   operationPercent,
   operationTouchesFolder,
   runningCount,
@@ -80,6 +81,19 @@ describe('file operations', () => {
     expect(operationTouchesFolder(move, 'a', '/src')).toBe(true)
     expect(operationTouchesFolder(op('8', 'h'), 'a', '/src')).toBe(false)
     expect(operationTouchesFolder(move, 'a', '/dst')).toBe(false)
+  })
+
+  test('moved items are the finished move results that succeeded', () => {
+    const results = [
+      { path: '/src/x', status: 'ok' as const, bytes: 1 },
+      { path: '/src/y', status: 'error' as const, bytes: 0, error: 'denied' },
+      { path: '/src/z', status: 'skipped' as const, bytes: 0 },
+    ]
+    expect(movedItemPaths(op('1', 'a', { mode: 'move', state: 'done', results }))).toEqual(['/src/x'])
+    // Still running: nothing is known to have moved yet.
+    expect(movedItemPaths(op('2', 'b', { mode: 'move', results }))).toEqual([])
+    // Copies never remove source items.
+    expect(movedItemPaths(op('3', 'c', { mode: 'copy', state: 'done', results }))).toEqual([])
   })
 
   test('the store upserts and merges', () => {

@@ -8,26 +8,28 @@ GlobalRegistrator.register()
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 let latest: ReturnType<typeof usePinnedFolders> | null = null
+const latestBySlot = new Map<string, ReturnType<typeof usePinnedFolders>>()
 
-function Harness({ deviceId }: { deviceId: string }) {
+function Harness({ deviceId, slot }: { deviceId: string; slot?: string }) {
   const value = usePinnedFolders(deviceId)
   useEffect(() => {
     latest = value
-  }, [value])
+    if (slot) latestBySlot.set(slot, value)
+  }, [value, slot])
   return null
 }
 
 let root: Root | null = null
 let host: HTMLElement | null = null
 
-async function render(deviceId: string) {
+async function render(deviceId: string, node?: React.ReactNode) {
   if (!root) {
     host = document.createElement('div')
     document.body.appendChild(host)
     root = createRoot(host)
   }
   await act(async () => {
-    root?.render(<Harness deviceId={deviceId} />)
+    root?.render(node ?? <Harness deviceId={deviceId} />)
   })
 }
 
@@ -41,6 +43,7 @@ afterEach(async () => {
   host?.remove()
   host = null
   latest = null
+  latestBySlot.clear()
   localStorage.clear()
 })
 
@@ -63,6 +66,26 @@ test('pins are kept per device and survive a remount', async () => {
   // Coming back to the first device shows its pin again.
   await render('device-a')
   expect(latest?.pinnedFolders.map((item) => item.path)).toEqual(['~/projects'])
+})
+
+test('two instances for one device (both panes) stay in sync', async () => {
+  await render(
+    'device-a',
+    <>
+      <Harness deviceId="device-a" slot="main" />
+      <Harness deviceId="device-a" slot="split" />
+    </>
+  )
+  await act(async () => {
+    latestBySlot.get('main')?.pinFolder('/srv/data', 'data')
+  })
+  expect(latestBySlot.get('split')?.pinnedFolders.map((item) => item.path)).toEqual(['/srv/data'])
+
+  const data = latestBySlot.get('split')?.pinnedFolders[0]
+  await act(async () => {
+    latestBySlot.get('split')?.unpinFolder(data?.id ?? '')
+  })
+  expect(latestBySlot.get('main')?.pinnedFolders).toEqual([])
 })
 
 test('unpinning removes only that folder', async () => {

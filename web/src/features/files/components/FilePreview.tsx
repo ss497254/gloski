@@ -1,4 +1,3 @@
-import { useDevice } from '@/shared/context'
 import { cn } from '@/shared/lib/utils'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
@@ -14,14 +13,14 @@ import {
   Save,
   X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { useFilesPreview } from '../context'
+import { useEffect, useRef, useState } from 'react'
+import { useFilesDirectory, useFilesPreview } from '../context'
 import { formatFileSize, getFileType, shouldWarnLargeFile } from '../lib/file-types'
 import { formatDate, formatSize } from '../lib/file-utils'
 import { AudioPreview, BinaryPreview, ImagePreview, PdfPreview, TextPreview, VideoPreview } from './previews'
 
 export function FilePreview() {
-  const { device } = useDevice()
+  const { device } = useFilesDirectory()
   const {
     selectedFile,
     fileContent,
@@ -47,6 +46,7 @@ export function FilePreview() {
 
   const [dismissedWarning, setDismissedWarning] = useState(false)
   const [isFullScreen, setIsFullScreen] = useState(false)
+  const previewRef = useRef<HTMLDivElement>(null)
 
   // A warning accepted for one file should not silence it for the next one.
   useEffect(() => {
@@ -67,10 +67,12 @@ export function FilePreview() {
     }
   }, [isFullScreen])
 
-  // Ctrl/Cmd + S to save while editing
+  // Ctrl/Cmd + S to save while editing, only for keystrokes inside this
+  // preview: with both panes open, the other pane's editor must not save too.
   useEffect(() => {
     if (!isEditing) return
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!previewRef.current?.contains(e.target as Node)) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
         if (!saving && fileContent !== null && !fileError) void handleSave()
@@ -270,6 +272,7 @@ export function FilePreview() {
 
   const previewContent = (
     <div
+      ref={previewRef}
       data-files-fullscreen={isFullScreen ? '' : undefined}
       className={cn('flex flex-col bg-muted/20 h-full', isFullScreen && 'fixed inset-0 z-50 bg-background')}
     >

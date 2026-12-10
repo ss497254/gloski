@@ -1,2 +1,12 @@
-export { FilesProvider } from './FilesContext'
-export { useFilesActions, useFilesDirectory, useFilesPreview, useFilesUi, useSelectedFile } from './contexts'
+export { FilesPaneProvider } from './FilesContext'
+export {
+  useFilesActions,
+  useFilesDirectory,
+  useFilesPreview,
+  useFilesSplit,
+  useFilesUi,
+  useSelectedFile,
+  type FilesSplitValue,
+  type PaneRegistration,
+} from './contexts'
+export { FilesSplitContext } from './contexts'

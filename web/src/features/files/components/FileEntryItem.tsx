@@ -28,8 +28,7 @@ import { useFolderDrop, useItemDrag } from '../hooks/useFileDrag'
 import { itemsForEntry } from '../lib/clipboard'
 import { formatDate, formatSize, getParentPath } from '../lib/file-utils'
 import type { ViewMode } from '../lib/types'
-import { useFilesStore } from '../stores/files'
-import { useFilesDirectory } from '../context'
+import { useFilesDirectory, useFilesSplit, useFilesUi } from '../context'
 
 // Kept as a re-export: other features import this type through components/index.
 export type { ViewMode }
@@ -62,6 +61,10 @@ interface FileEntryItemProps {
   hasClipboard: boolean
   /** Rows can be dragged onto folders (pointer devices only). */
   draggable: boolean
+  /** Narrow columns: name only, no size/date or idle checkbox. */
+  compact?: boolean
+  /** Selection the context menu and drags act on (defaults to the pane selection; columns pass their own). */
+  actionSelection?: ReadonlySet<string>
 }
 
 export function FileEntryItem({
@@ -88,28 +91,33 @@ export function FileEntryItem({
   pasteDisabledReason,
   hasClipboard,
   draggable,
+  compact = false,
+  actionSelection,
 }: FileEntryItemProps) {
   const Icon = getFileIcon(entry.name, entry.type)
   const color = getFileColor(entry.name, entry.type)
   const itemRef = useRef<HTMLDivElement>(null)
   const isFolder = entry.type === 'directory'
-  const { deviceId } = useFilesDirectory()
-  const { onDragStart, onDragEnd } = useItemDrag({ deviceId, pane: 'main' })
+  const { deviceId, paneId } = useFilesDirectory()
+  const { selectedPaths } = useFilesUi()
+  const { onDragStart, onDragEnd } = useItemDrag({ deviceId, pane: paneId })
   const { dropMode, dropProps } = useFolderDrop(entry.path)
-  // Read at event time so rows do not re-render on every selection change.
-  const actionItems = () => itemsForEntry(entry.path, useFilesStore.getState().selectedPaths)
+  const actionItems = () => itemsForEntry(entry.path, actionSelection ?? selectedPaths)
   const pasteTarget = isFolder ? entry.path : getParentPath(entry.path)
   const pasteReason = hasClipboard ? pasteDisabledReason(pasteTarget) : null
 
+  const split = useFilesSplit()
+  const isActivePane = !split?.splitOpen || split.activePane === paneId
   useEffect(() => {
-    if (
-      isFocused &&
-      document.activeElement instanceof HTMLElement &&
-      document.activeElement.closest('[data-file-entry]')
-    ) {
+    if (!isFocused || !isActivePane) return
+    const active = document.activeElement
+    // Focus follows the cursor row when it already had focus inside the list,
+    // or when focus was lost to the body (e.g. Enter navigated and the old
+    // row unmounted) so keyboard flow continues in the new folder.
+    if (active instanceof HTMLElement && (active === document.body || active.closest('[data-file-entry]'))) {
       itemRef.current?.focus()
     }
-  }, [isFocused])
+  }, [isFocused, isActivePane])
 
   const handleClick = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('[data-checkbox]')) {
@@ -180,7 +188,9 @@ export function FileEntryItem({
                 'shrink-0 transition-opacity p-1.5 -m-1.5 rounded-md hover:bg-accent/50',
                 showCheckbox || isChecked
                   ? 'opacity-100'
-                  : 'opacity-60 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100'
+                  : compact
+                    ? 'opacity-0 group-hover:opacity-60 group-focus-within:opacity-60'
+                    : 'opacity-60 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100'
               )}
             >
               {isChecked ? (
@@ -210,13 +220,25 @@ export function FileEntryItem({
               <p className="text-xs text-muted-foreground mt-1">{formatSize(entry.size)}</p>
             )}
           </div>
-          {viewMode === 'list' && (
+          {viewMode === 'list' && !compact && (
             <>
               <span className="text-xs text-muted-foreground w-20 text-right shrink-0 hidden sm:block">
                 {entry.type === 'file' ? formatSize(entry.size) : '--'}
               </span>
               <span className="text-xs text-muted-foreground w-24 text-right shrink-0 hidden md:block">
                 {formatDate(entry.modified)}
+              </span>
+              <span
+                className="text-xs text-muted-foreground w-24 shrink-0 truncate hidden lg:block"
+                title={entry.permissions}
+              >
+                {entry.permissions}
+              </span>
+              <span
+                className="text-xs text-muted-foreground w-28 shrink-0 truncate hidden lg:block"
+                title={entry.group ? `${entry.owner ?? ''}:${entry.group}` : entry.owner}
+              >
+                {entry.owner || '--'}
               </span>
             </>
           )}

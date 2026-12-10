@@ -5,14 +5,22 @@ import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
 import { clipboardAfterPaste, describeItems, pasteBlockReason, pasteMode } from '../lib/clipboard'
 import { getParentPath, joinPath } from '../lib/file-utils'
-import { useFilesStore } from '../stores/files'
+import { useFilesStore, type PaneId } from '../stores/files'
 import { usePaste, type PasteRequest, type PendingPaste } from './usePaste'
 
 export type { PendingPaste }
 
 interface UseFileOperationsOptions {
+  paneId: PaneId
   device: DeviceClient
   currentPath: string
+  /** Tell the other pane its moved items are gone (close tabs, clear its selection). */
+  onMovedAway?: (sourcePane: PaneId, items: string[]) => void
+  /** Ask the other pane before moving its edited files away (clipboard paste). */
+  onConfirmMoveAway?: (sourcePane: PaneId, items: string[]) => boolean
+  /** Checked items in this pane. */
+  selectedPaths: Set<string>
+  clearSelection: () => void
   entries: FileEntry[]
   pinnedFolders: PinnedFolder[]
   pinFolder: (path: string, name: string) => boolean
@@ -28,8 +36,13 @@ const BULK_DELETE_CONCURRENCY = 4
 
 /** Groups file mutations, upload state and their dialogs behind one feature hook. */
 export function useFileOperations({
+  paneId,
   device,
   currentPath,
+  onMovedAway,
+  onConfirmMoveAway,
+  selectedPaths,
+  clearSelection,
   entries,
   pinnedFolders,
   pinFolder,
@@ -38,8 +51,6 @@ export function useFileOperations({
   closePaths,
   loadDirectory,
 }: UseFileOperationsOptions) {
-  const selectedPaths = useFilesStore((s) => s.selectedPaths)
-  const clearSelection = useFilesStore((s) => s.clearSelection)
   const clipboard = useFilesStore((s) => s.clipboard)
   const setClipboard = useFilesStore((s) => s.setClipboard)
   const notifyListingsChanged = useFilesStore((s) => s.notifyListingsChanged)
@@ -61,10 +72,11 @@ export function useFileOperations({
       setNewFolderDialog(false)
       setNewName('')
       void loadDirectory(currentPath)
+      notifyListingsChanged()
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to create folder'))
     }
-  }, [device, newName, currentPath, loadDirectory])
+  }, [device, newName, currentPath, loadDirectory, notifyListingsChanged])
 
   const handleCreateFile = useCallback(async () => {
     if (!newName.trim()) return
@@ -74,10 +86,11 @@ export function useFileOperations({
       setNewFileDialog(false)
       setNewName('')
       void loadDirectory(currentPath)
+      notifyListingsChanged()
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to create file'))
     }
-  }, [device, newName, currentPath, loadDirectory])
+  }, [device, newName, currentPath, loadDirectory, notifyListingsChanged])
 
   const handleDelete = useCallback(async () => {
     if (!deleteDialog || !confirmDiscard([deleteDialog.path])) return
@@ -87,10 +100,11 @@ export function useFileOperations({
       setDeleteDialog(null)
       closePaths([deleteDialog.path])
       void loadDirectory(currentPath)
+      notifyListingsChanged()
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to delete'))
     }
-  }, [device, deleteDialog, currentPath, loadDirectory, confirmDiscard, closePaths])
+  }, [device, deleteDialog, currentPath, loadDirectory, confirmDiscard, closePaths, notifyListingsChanged])
 
   const handleRename = useCallback(async () => {
     if (!renameDialog || !newName.trim()) return
@@ -104,10 +118,11 @@ export function useFileOperations({
       setNewName('')
       closePaths([renameDialog.path, newPath])
       void loadDirectory(currentPath)
+      notifyListingsChanged()
     } catch (err) {
       toast.error(errorMessage(err, 'Failed to rename'))
     }
-  }, [device, renameDialog, newName, currentPath, loadDirectory, confirmDiscard, closePaths])
+  }, [device, renameDialog, newName, currentPath, loadDirectory, confirmDiscard, closePaths, notifyListingsChanged])
 
   const handleBulkDelete = useCallback(async () => {
     if (selectedPaths.size === 0) return
@@ -140,13 +155,23 @@ export function useFileOperations({
     if (successCount > 0) {
       toast.success(`Deleted ${successCount} item(s)`)
       void loadDirectory(currentPath)
+      notifyListingsChanged()
     }
     if (failures.length > 0) {
       const preview = failures.slice(0, 2).join(', ')
       const extra = failures.length > 2 ? ` and ${failures.length - 2} more` : ''
       toast.error(`Failed to delete ${failures.length} item(s): ${preview}${extra}`)
     }
-  }, [device, selectedPaths, currentPath, loadDirectory, clearSelection, confirmDiscard, closePaths])
+  }, [
+    device,
+    selectedPaths,
+    currentPath,
+    loadDirectory,
+    clearSelection,
+    confirmDiscard,
+    closePaths,
+    notifyListingsChanged,
+  ])
 
   const handleDropUpload = useCallback(
     async (files: File[]) => {
@@ -170,12 +195,13 @@ export function useFileOperations({
       if (successCount > 0) {
         toast.success(`Uploaded ${successCount} file(s)`)
         void loadDirectory(currentPath)
+        notifyListingsChanged()
       }
       if (failures.length > 0) {
         toast.error(`Failed to upload ${failures.length} file(s): ${failures[0]}`)
       }
     },
-    [device, currentPath, loadDirectory]
+    [device, currentPath, loadDirectory, notifyListingsChanged]
   )
 
   const handleUpload = useCallback(
@@ -226,45 +252,40 @@ export function useFileOperations({
     [pinnedFolders, pinFolder, unpinFolder]
   )
 
-  const handleSidebarUnpin = useCallback(
-    (id: string) => {
-      if (unpinFolder(id)) toast.success('Folder unpinned')
-      else toast.error('Could not update Quick Access in this browser')
-    },
-    [unpinFolder]
-  )
-
   const copyItems = useCallback(
     (items: string[]) => {
       if (items.length === 0) return
-      setClipboard({ mode: 'copy', items, deviceId: device.id })
+      setClipboard({ mode: 'copy', items, deviceId: device.id, paneId })
       toast.success(`Copied ${describeItems(items)}. Paste with Ctrl+V or the Paste button.`)
     },
-    [device.id, setClipboard]
+    [device.id, setClipboard, paneId]
   )
 
   const cutItems = useCallback(
     (items: string[]) => {
       if (items.length === 0) return
-      setClipboard({ mode: 'cut', items, deviceId: device.id })
+      setClipboard({ mode: 'cut', items, deviceId: device.id, paneId })
       toast.success(`Cut ${describeItems(items)}. Paste to move.`)
     },
-    [device.id, setClipboard]
+    [device.id, setClipboard, paneId]
   )
 
   const onCopied = useCallback(
     (request: PasteRequest, result: CopyResult) => {
       if (request.mode === 'move') {
         // Only items that actually moved lose their tabs.
-        closePaths(result.results.filter((item) => item.status === 'ok').map((item) => item.path))
+        const moved = result.results.filter((item) => item.status === 'ok').map((item) => item.path)
+        closePaths(moved)
         clearSelection()
+        // Items dragged from the other pane lose their tabs and selection there too.
+        if (request.sourcePane && request.sourcePane !== paneId) onMovedAway?.(request.sourcePane, moved)
       }
       if (request.fromClipboard) setClipboard(clipboardAfterPaste(useFilesStore.getState().clipboard, result))
       // The split view's second list may show the source or the destination too.
       notifyListingsChanged()
       void loadDirectory(currentPath)
     },
-    [currentPath, loadDirectory, closePaths, clearSelection, setClipboard, notifyListingsChanged]
+    [currentPath, loadDirectory, closePaths, clearSelection, setClipboard, notifyListingsChanged, onMovedAway, paneId]
   )
 
   // A cross-device operation runs on the master; the listing refreshes when it
@@ -274,14 +295,29 @@ export function useFileOperations({
     (request: PasteRequest) => {
       if (request.fromClipboard && useFilesStore.getState().clipboard?.mode === 'cut') setClipboard(null)
       if (request.mode === 'move') clearSelection()
+      // Source-pane tab cleanup is deferred to operation completion
+      // (useCleanupMovedTabs): a failed item keeps its tab and edits.
     },
     [clearSelection, setClipboard]
   )
 
-  // Open tabs belong to this device, so only a move of its own items can lose edits.
+  // The single discard ask for a move: the source pane first (clipboard,
+  // drags and F6 all arrive here), then this pane's own tabs for same-device
+  // items. Open tabs belong to this device, so only a move of its own items
+  // can lose edits here.
   const confirmMove = useCallback(
-    (request: PasteRequest) => request.sourceDeviceId !== device.id || confirmDiscard(request.items),
-    [device.id, confirmDiscard]
+    (request: PasteRequest) => {
+      if (
+        request.sourcePane &&
+        request.sourcePane !== paneId &&
+        onConfirmMoveAway &&
+        !onConfirmMoveAway(request.sourcePane, request.items)
+      ) {
+        return false
+      }
+      return request.sourceDeviceId !== device.id || confirmDiscard(request.items)
+    },
+    [device.id, confirmDiscard, onConfirmMoveAway, paneId]
   )
 
   const { paste, conflictDialog, setConflictDialog, resolveConflict, pasting } = usePaste({
@@ -298,15 +334,16 @@ export function useFileOperations({
         destination: destination ?? currentPath,
         mode: pasteMode(clipboard),
         sourceDeviceId: clipboard.deviceId,
+        sourcePane: clipboard.paneId ?? paneId,
         fromClipboard: true,
       })
     },
-    [clipboard, currentPath, paste]
+    [clipboard, currentPath, paste, paneId]
   )
 
   const dropItems = useCallback(
-    (items: string[], destination: string, mode: CopyMode, sourceDeviceId: string = device.id) => {
-      void paste({ items, destination, mode, sourceDeviceId, fromClipboard: false })
+    (items: string[], destination: string, mode: CopyMode, sourceDeviceId: string = device.id, sourcePane?: PaneId) => {
+      void paste({ items, destination, mode, sourceDeviceId, sourcePane, fromClipboard: false })
     },
     [device.id, paste]
   )
@@ -356,12 +393,12 @@ export function useFileOperations({
     handleDownloadSelected,
     copyPath,
     handleTogglePinEntry,
-    handleSidebarUnpin,
     handleRenameEntry,
     copyItems,
     cutItems,
     pasteClipboard,
     dropItems,
+    confirmDiscard,
     resolveConflict,
     pasteDisabledReason,
     conflictDialog,

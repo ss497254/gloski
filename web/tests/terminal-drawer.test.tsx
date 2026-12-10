@@ -66,12 +66,13 @@ class FakeTerminal {
 }
 
 mock.module('@xterm/xterm', () => ({ Terminal: FakeTerminal }))
-mock.module('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
+mock.module('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    fit() {}
+  },
+}))
 mock.module('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }))
 mock.module('@xterm/xterm/css/xterm.css', () => ({}))
-mock.module('@/shared/context', () => ({
-  useDevice: () => ({ deviceId: 'alpha', device: { getClient: () => client } }),
-}))
 mock.module('@/shared/tower', () => ({
   useTower: () => ({ devices: [{ id: 'alpha', name: 'Alpha', status: 'online' }] }),
 }))
@@ -86,7 +87,14 @@ async function render(onClose: () => void) {
   document.body.appendChild(host)
   root = createRoot(host)
   await act(async () => {
-    root?.render(<TerminalDrawer cwd="/tmp/build" sessionId="temp-1" onClose={onClose} />)
+    root?.render(
+      <TerminalDrawer
+        cwd="/tmp/build"
+        sessionId="temp-1"
+        onClose={onClose}
+        device={{ id: 'alpha', getClient: () => client } as never}
+      />
+    )
   })
 }
 

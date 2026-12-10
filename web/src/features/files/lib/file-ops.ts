@@ -15,6 +15,16 @@ export function isFinished(op: FileOperation): boolean {
 }
 
 /**
+ * Top-level items a finished move actually moved; their source paths are
+ * gone, so a pane still showing them should close their tabs. Items that
+ * errored or were skipped stay on the source device.
+ */
+export function movedItemPaths(op: FileOperation): string[] {
+  if (op.mode !== 'move' || !isFinished(op)) return []
+  return op.results.filter((item) => item.status === 'ok').map((item) => item.path)
+}
+
+/**
  * Adds or replaces op in list, newest first. A late "running" update (an
  * older WebSocket event or a slow list reply) never replaces a finished one.
  */

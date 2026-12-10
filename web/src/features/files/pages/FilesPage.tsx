@@ -1,359 +1,175 @@
-import { EmptyState, FilesListSkeleton } from '@/shared/components'
+import { useDevice } from '@/shared/context'
+import { DeviceClient } from '@/shared/lib/device'
 import { useIsDesktop } from '@/shared/hooks/use-is-desktop'
-import { cn } from '@/shared/lib/utils'
-import { Button } from '@/ui/button'
-import { AlertCircle, Folder, Search, X } from 'lucide-react'
-import { useEffect, useMemo, useRef } from 'react'
-import {
-  BulkDeleteDialog,
-  ConflictDialog,
-  DeleteDialog,
-  DropZone,
-  FileEntryItem,
-  FilePreview,
-  FilesSidebar,
-  FilesToolbar,
-  NewFileDialog,
-  NewFolderDialog,
-  RenameDialog,
-  ResizablePreview,
-  SplitPane,
-  TerminalDrawer,
-  TransfersPanel,
-} from '../components'
-import { FilesProvider, useFilesActions, useFilesDirectory, useFilesUi, useSelectedFile } from '../context'
-import { useFolderDrop } from '../hooks/useFileDrag'
-import { useFileOpsSync, useRefreshOnFileOp } from '../hooks/useFileOps'
-import { useFilesKeyboard } from '../hooks/useFilesKeyboard'
-import { describeItems } from '../lib/clipboard'
-import { describeListError } from '../lib/errors'
-import { getParentPath } from '../lib/file-utils'
-import { useFilesStore } from '../stores/files'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { FilesPane, FilesSidebar, TransfersPanel } from '../components'
+import { FilesPaneProvider, FilesSplitContext, type PaneRegistration } from '../context'
+import { useFileOpsSync } from '../hooks/useFileOps'
+import { usePinnedFolders } from '../hooks/usePinnedFolders'
+import { lastFolderFor, resolveInitialPath } from '../lib/last-folder'
+import { useFilesStore, type PaneId } from '../stores/files'
 
 /**
- * Inner component that consumes the split files contexts.
- * Handles the layout and rendering of the files feature.
+ * The files page shell: owns the two panes' folders and devices in the URL
+ * (`?path=`, plus `?path2=`/`?device2=` for the split pane), which pane is
+ * active, and the sidebar, which follows the active pane. Each pane is a
+ * full explorer (`FilesPane` inside `FilesPaneProvider`); the main pane
+ * shows the device from the route, the second shows its picked device.
+ *
+ * A folder is remembered per pane and device in memory
+ * (`lib/last-folder.ts`), so switching device tabs or devices restores it
+ * even though the tab links carry no `?path=`.
  */
-function FilesPageContent() {
-  const { deviceId, currentPath, queryPath, firstLoad, error, errorCode, pinnedFolders, sortedAndFilteredEntries } =
-    useFilesDirectory()
-  const selectedFile = useSelectedFile()
-  const {
-    searchQuery,
-    focusedIndex,
-    uploading,
-    newFolderDialog,
-    newFileDialog,
-    deleteDialog,
-    renameDialog,
-    bulkDeleteDialog,
-    newName,
-    terminal,
-    conflictDialog,
-  } = useFilesUi()
-  const {
-    navigateTo,
-    refresh,
-    handleEntrySelect,
-    handleEdit,
-    handleDownload,
-    setDeleteDialog,
-    handleRenameEntry,
-    copyPath,
-    handleToggleCheck,
-    handleTogglePinEntry,
-    handleSidebarUnpin,
-    handleDropUpload,
-    setNewFolderDialog,
-    setNewFileDialog,
-    setRenameDialog,
-    setBulkDeleteDialog,
-    setNewName,
-    handleCreateFolder,
-    handleCreateFile,
-    handleDelete,
-    handleRename,
-    handleBulkDelete,
-    openTerminal,
-    closeTerminal,
-    copyItems,
-    cutItems,
-    pasteClipboard,
-    pasteDisabledReason,
-    resolveConflict,
-    setConflictDialog,
-    setFocusedIndex,
-    setSearchQuery,
-  } = useFilesActions()
-
-  const selectedPaths = useFilesStore((s) => s.selectedPaths)
-  const viewMode = useFilesStore((s) => s.viewMode)
+export function FilesPage() {
+  const { device } = useDevice()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const splitOpen = useFilesStore((s) => s.splitOpen)
+  const setSplitOpen = useFilesStore((s) => s.setSplitOpen)
   const sidebarOpen = useFilesStore((s) => s.sidebarOpen)
   const setSidebarOpen = useFilesStore((s) => s.setSidebarOpen)
-  const isSelected = useFilesStore((s) => s.isSelected)
-  const clipboard = useFilesStore((s) => s.clipboard)
-  const setClipboard = useFilesStore((s) => s.setClipboard)
-  const canDrag = useIsDesktop()
-  const splitOpen = useFilesStore((s) => s.splitOpen)
-  const listingsChanged = useFilesStore((s) => s.listingsChanged)
-  const showSplit = splitOpen && canDrag
-  const pinnedPaths = useMemo(() => new Set(pinnedFolders.map((f) => f.path)), [pinnedFolders])
+  const isDesktop = useIsDesktop()
+  const showSplit = splitOpen && isDesktop
+
+  const [activePane, setActivePane] = useState<PaneId>('main')
+  const activePaneRef = useRef(activePane)
+  useEffect(() => {
+    activePaneRef.current = activePane
+  }, [activePane])
+  // Without a split pane (closed, or a phone) the main pane is the active one.
+  const effectiveActivePane: PaneId = showSplit ? activePane : 'main'
 
   // On a phone the sidebar is a full-height drawer; never open it over the file list on arrival.
   useEffect(() => {
     if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false)
   }, [setSidebarOpen])
 
-  // Keyboard navigation
-  useFilesKeyboard()
-
-  // Cross-device operations: keep the transfers list current, and reload when
-  // one that changed this folder finishes or the split view copied something.
+  // Cross-device operations feed the transfers panel (once for the page).
   useFileOpsSync()
-  useRefreshOnFileOp(deviceId, queryPath, refresh)
-  const seenChange = useRef(listingsChanged)
-  useEffect(() => {
-    if (seenChange.current === listingsChanged) return
-    seenChange.current = listingsChanged
-    refresh()
-  }, [listingsChanged, refresh])
-  // The list's empty area takes drops from the split view's second list.
-  const listDrop = useFolderDrop(currentPath, true)
+
+  // Updates only the given URL parameters, keeping the other pane's in place.
+  const updateParams = useCallback(
+    (patch: Record<string, string>) => {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev)
+        for (const [key, value] of Object.entries(patch)) next.set(key, value)
+        return next
+      })
+    },
+    [setSearchParams]
+  )
+  const setMainPath = useCallback((path: string) => updateParams({ path }), [updateParams])
+  const setSecondPath = useCallback((path: string) => updateParams({ path2: path }), [updateParams])
+
+  const mainPath = resolveInitialPath('main', device.id, searchParams.get('path'))
+  const secondDeviceId = searchParams.get('device2') || device.id
+  const secondPath = resolveInitialPath('split', secondDeviceId, searchParams.get('path2'))
+  const setSecondDevice = useCallback(
+    (nextDeviceId: string) =>
+      updateParams({ device2: nextDeviceId, path2: lastFolderFor('split', nextDeviceId) ?? '~' }),
+    [updateParams]
+  )
+
+  const secondClient = useMemo(
+    () =>
+      new DeviceClient({
+        id: secondDeviceId,
+        name: secondDeviceId,
+        url: window.location.origin,
+        status: 'offline',
+        apiPrefix: `/api/devices/${encodeURIComponent(secondDeviceId)}/api`,
+      }),
+    [secondDeviceId]
+  )
+  useEffect(() => () => secondClient.getClient().dispose(), [secondClient])
+
+  const mainPinned = usePinnedFolders(device.id)
+  const secondPinned = usePinnedFolders(secondDeviceId)
+
+  const registrations = useRef(new Map<PaneId, PaneRegistration>())
+  const registerPane = useCallback((registration: PaneRegistration) => {
+    registrations.current.set(registration.paneId, registration)
+  }, [])
+  const unregisterPane = useCallback((paneId: PaneId) => {
+    registrations.current.delete(paneId)
+  }, [])
+  const getPane = useCallback((paneId: PaneId) => registrations.current.get(paneId) ?? null, [])
+  const getOtherPane = useCallback(
+    (paneId: PaneId) => registrations.current.get(paneId === 'main' ? 'split' : 'main') ?? null,
+    []
+  )
+  const activatePane = useCallback((paneId: PaneId) => setActivePane(paneId), [])
+  const switchPane = useCallback(() => {
+    const next: PaneId = activePaneRef.current === 'main' ? 'split' : 'main'
+    setActivePane(next)
+    // Move keyboard focus into the newly active pane so its shortcuts apply.
+    requestAnimationFrame(() => {
+      const pane = document.querySelector<HTMLElement>(`[data-files-pane="${next}"]`)
+      if (!pane) return
+      const row = pane.querySelector<HTMLElement>('[data-file-entry][tabindex="0"]')
+      if (row) row.focus()
+      else pane.focus({ preventScroll: true })
+    })
+  }, [])
+
+  const splitValue = useMemo(
+    () => ({
+      splitOpen: showSplit,
+      activePane: effectiveActivePane,
+      activatePane,
+      switchPane,
+      registerPane,
+      unregisterPane,
+      getPane,
+      getOtherPane,
+    }),
+    [showSplit, effectiveActivePane, activatePane, switchPane, registerPane, unregisterPane, getPane, getOtherPane]
+  )
+
+  const sidebarOnSplit = effectiveActivePane === 'split'
+  const sidebarPinned = sidebarOnSplit ? secondPinned : mainPinned
 
   return (
-    <div className="h-full flex">
-      {/* Sidebar */}
-      <FilesSidebar
-        currentPath={currentPath}
-        pinnedFolders={pinnedFolders}
-        onNavigate={navigateTo}
-        onUnpin={handleSidebarUnpin}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
+    <FilesSplitContext.Provider value={splitValue}>
+      <div className="h-full flex">
+        <FilesSidebar
+          currentPath={sidebarOnSplit ? secondPath : mainPath}
+          pinnedFolders={sidebarPinned.pinnedFolders}
+          onNavigate={sidebarOnSplit ? setSecondPath : setMainPath}
+          onUnpin={sidebarPinned.unpinFolder}
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+        />
 
-      {/* Main Content */}
-      <DropZone onDrop={handleDropUpload} disabled={uploading} className="flex-1 flex flex-col overflow-hidden">
-        {/* Toolbar */}
-        <FilesToolbar />
+        <FilesPaneProvider
+          paneId="main"
+          device={device}
+          path={mainPath}
+          setPath={setMainPath}
+          pinnedFolders={mainPinned.pinnedFolders}
+          pinFolder={mainPinned.pinFolder}
+          unpinFolder={mainPinned.unpinFolder}
+        >
+          <FilesPane />
+        </FilesPaneProvider>
 
-        {/* Content */}
-        <div className="flex-1 flex overflow-hidden">
-          {/* File list */}
-          <div
-            {...listDrop.dropProps}
-            className={cn(
-              'overflow-auto flex-1',
-              selectedFile && 'hidden md:block md:border-r',
-              listDrop.dropMode && 'bg-primary/10 ring-2 ring-inset ring-primary'
-            )}
-            title={listDrop.dropMode ? (listDrop.dropMode === 'copy' ? 'Copy here' : 'Move here') : undefined}
+        {showSplit && (
+          <FilesPaneProvider
+            key={secondDeviceId}
+            paneId="split"
+            device={secondClient}
+            path={secondPath}
+            setPath={setSecondPath}
+            pinnedFolders={secondPinned.pinnedFolders}
+            pinFolder={secondPinned.pinFolder}
+            unpinFolder={secondPinned.unpinFolder}
           >
-            {error ? (
-              <ListErrorState
-                code={errorCode}
-                message={error}
-                path={queryPath}
-                onRetry={refresh}
-                onNavigate={navigateTo}
-              />
-            ) : firstLoad ? (
-              <FilesListSkeleton />
-            ) : sortedAndFilteredEntries.length === 0 ? (
-              <EmptyState
-                icon={searchQuery ? Search : Folder}
-                title={searchQuery ? 'No files match the filter' : 'Empty directory'}
-                description={
-                  searchQuery
-                    ? `Nothing in this folder has "${searchQuery}" in its name.`
-                    : 'Create a new file or folder, or drop files here to upload'
-                }
-                action={searchQuery ? <Button onClick={() => setSearchQuery('')}>Clear filter</Button> : undefined}
-                className="h-full"
-              />
-            ) : (
-              <div
-                className={cn(
-                  'p-3',
-                  viewMode === 'grid' && 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2'
-                )}
-              >
-                {sortedAndFilteredEntries.map((entry, index) => (
-                  <FileEntryItem
-                    key={entry.path}
-                    entry={entry}
-                    viewMode={viewMode}
-                    isSelected={selectedFile?.path === entry.path}
-                    isChecked={isSelected(entry.path)}
-                    isFocused={index === focusedIndex}
-                    showCheckbox={selectedPaths.size > 0}
-                    isPinned={entry.type === 'directory' ? pinnedPaths.has(entry.path) : undefined}
-                    onSelect={(picked) => {
-                      // Keyboard actions (copy, delete, rename) act on the cursor
-                      // row, so a click must move the cursor to what was clicked.
-                      setFocusedIndex(index)
-                      handleEntrySelect(picked)
-                    }}
-                    onNavigate={navigateTo}
-                    onDownload={handleDownload}
-                    onDelete={setDeleteDialog}
-                    onRename={handleRenameEntry}
-                    onCopyPath={copyPath}
-                    onEdit={handleEdit}
-                    onToggleCheck={(picked, shiftKey) => {
-                      setFocusedIndex(index)
-                      handleToggleCheck(picked, shiftKey)
-                    }}
-                    onOpenTerminal={openTerminal}
-                    onTogglePin={entry.type === 'directory' ? handleTogglePinEntry : undefined}
-                    onCopy={copyItems}
-                    onCut={cutItems}
-                    onPaste={pasteClipboard}
-                    pasteDisabledReason={pasteDisabledReason}
-                    hasClipboard={!!clipboard}
-                    draggable={canDrag}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Desktop split view: a second list with its own device */}
-          {showSplit && <SplitPane initialDeviceId={deviceId} />}
-
-          {/* File preview/editor with resize handle */}
-          {selectedFile && (
-            <ResizablePreview defaultWidth={40} minWidth={30} maxWidth={70}>
-              <FilePreview />
-            </ResizablePreview>
-          )}
-        </div>
-
-        {/* Temporary terminal from the folder context menu */}
-        {terminal && (
-          <TerminalDrawer
-            key={terminal.sessionId}
-            cwd={terminal.cwd}
-            sessionId={terminal.sessionId}
-            onClose={closeTerminal}
-          />
+            <FilesPane onDeviceChange={setSecondDevice} onCloseSplit={() => setSplitOpen(false)} />
+          </FilesPaneProvider>
         )}
-
-        {/* Status bar */}
-        <div className="border-t px-4 py-2 text-xs text-muted-foreground flex items-center gap-4 bg-muted/30">
-          <span>{sortedAndFilteredEntries.length} items</span>
-          {selectedPaths.size > 0 && <span className="text-primary">{selectedPaths.size} selected</span>}
-          {clipboard && (
-            <span className="flex items-center gap-1 min-w-0">
-              <span className="truncate">
-                {clipboard.mode === 'cut' ? 'Cut' : 'Copied'} {describeItems(clipboard.items)}
-                {clipboard.deviceId !== deviceId && ' from another device'}
-              </span>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => setClipboard(null)}
-                aria-label="Clear clipboard"
-                title="Clear clipboard"
-              >
-                <X />
-              </Button>
-            </span>
-          )}
-          <span className="flex-1" />
-          <span className="truncate max-w-md hidden sm:block">{currentPath}</span>
-        </div>
-      </DropZone>
-
-      {/* Dialogs */}
-      <NewFolderDialog
-        open={newFolderDialog}
-        name={newName}
-        onOpenChange={setNewFolderDialog}
-        onNameChange={setNewName}
-        onCreate={handleCreateFolder}
-      />
-
-      <NewFileDialog
-        open={newFileDialog}
-        name={newName}
-        onOpenChange={setNewFileDialog}
-        onNameChange={setNewName}
-        onCreate={handleCreateFile}
-      />
-
-      <DeleteDialog entry={deleteDialog} onClose={() => setDeleteDialog(null)} onDelete={handleDelete} />
-
-      <RenameDialog
-        entry={renameDialog}
-        name={newName}
-        onClose={() => {
-          setRenameDialog(null)
-          setNewName('')
-        }}
-        onNameChange={setNewName}
-        onRename={handleRename}
-      />
+      </div>
 
       <TransfersPanel />
-
-      <ConflictDialog pending={conflictDialog} onClose={() => setConflictDialog(null)} onChoose={resolveConflict} />
-
-      <BulkDeleteDialog
-        count={selectedPaths.size}
-        open={bulkDeleteDialog}
-        onClose={() => setBulkDeleteDialog(false)}
-        onDelete={handleBulkDelete}
-      />
-    </div>
-  )
-}
-
-interface ListErrorStateProps {
-  code?: string
-  message: string
-  path: string
-  onRetry: () => void
-  onNavigate: (path: string) => void
-}
-
-/** A folder that failed to load: plain words for the code, and ways out. */
-function ListErrorState({ code, message, path, onRetry, onNavigate }: ListErrorStateProps) {
-  const text = describeListError(code, message)
-  const parent = getParentPath(path)
-  return (
-    <EmptyState
-      icon={AlertCircle}
-      title={text.title}
-      description={text.description}
-      action={
-        <div className="flex flex-wrap justify-center gap-2">
-          <Button onClick={onRetry}>Try again</Button>
-          {text.showParent && parent !== path && (
-            <Button variant="outline" onClick={() => onNavigate(parent)}>
-              Go to parent
-            </Button>
-          )}
-          {path !== '~' && (
-            <Button variant="outline" onClick={() => onNavigate('~')}>
-              Home
-            </Button>
-          )}
-        </div>
-      }
-      className="h-full"
-    />
-  )
-}
-
-/**
- * FilesPage wraps the content with FilesProvider.
- * This ensures all state management is handled by context.
- */
-export function FilesPage() {
-  return (
-    <FilesProvider>
-      <FilesPageContent />
-    </FilesProvider>
+    </FilesSplitContext.Provider>
   )
 }

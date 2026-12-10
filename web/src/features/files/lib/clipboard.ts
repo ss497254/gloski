@@ -1,4 +1,5 @@
 import type { CopyMode, CopyResult } from '@/shared/api'
+import type { PaneId } from '../stores/files'
 import { getParentPath } from './file-utils'
 
 /**
@@ -12,6 +13,8 @@ export interface FilesClipboard {
   items: string[]
   /** Device the items are on. Pasting on another device starts a cross-device operation on the master. */
   deviceId: string
+  /** Pane the items were copied or cut in, so a move paste can ask and tell that pane. */
+  paneId?: PaneId
 }
 
 export function pasteMode(clipboard: FilesClipboard): CopyMode {
@@ -56,14 +59,18 @@ export function pasteBlockReason(
   return null
 }
 
-/** Dragging moves; holding Ctrl (Cmd on a Mac) or Alt copies. */
-export function dragMode(event: { ctrlKey: boolean; altKey: boolean; metaKey?: boolean }): CopyMode {
-  return event.ctrlKey || event.altKey || event.metaKey ? 'copy' : 'move'
-}
-
-/** Dragging to the other pane of the split view copies; holding Shift moves. */
-export function crossPaneDragMode(event: { shiftKey: boolean }): CopyMode {
-  return event.shiftKey ? 'move' : 'copy'
+/**
+ * Mode for a drag between panes: moving on the same device, copying across
+ * devices. Holding Ctrl (Cmd on a Mac) or Alt forces a copy, Shift forces
+ * a move; the force keys win over the default.
+ */
+export function dropModeFor(
+  event: { ctrlKey: boolean; altKey: boolean; metaKey?: boolean; shiftKey?: boolean },
+  sameDevice: boolean
+): CopyMode {
+  if (event.ctrlKey || event.altKey || event.metaKey) return 'copy'
+  if (event.shiftKey) return 'move'
+  return sameDevice ? 'move' : 'copy'
 }
 
 /** The items an action on entry applies to: the selection when entry is part of it, else entry alone. */

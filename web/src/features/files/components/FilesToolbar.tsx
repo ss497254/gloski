@@ -23,8 +23,11 @@ import {
   ClipboardPaste,
   Clock,
   Columns2,
+  Columns3,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FilePlus,
   FileType,
   FolderPlus,
@@ -69,8 +72,9 @@ function FolderDropTarget({ folder, children }: { folder: string; children: Reac
 }
 
 export function FilesToolbar() {
-  const { currentPath, loading, sortedAndFilteredEntries } = useFilesDirectory()
-  const { searchQuery, uploading, pasting } = useFilesUi()
+  const { currentPath, loading, sortedAndFilteredEntries, paneId, viewMode, sortBy, sortOrder, showHidden } =
+    useFilesDirectory()
+  const { searchQuery, uploading, pasting, selectedPaths } = useFilesUi()
   const {
     fileInputRef,
     navigateTo,
@@ -87,17 +91,14 @@ export function FilesToolbar() {
     cutItems,
     pasteClipboard,
     pasteDisabledReason,
+    setViewMode,
+    setSortBy,
+    toggleSortOrder,
+    setShowHidden,
+    clearSelection,
   } = useFilesActions()
 
-  const viewMode = useFilesStore((s) => s.viewMode)
-  const sortBy = useFilesStore((s) => s.sortBy)
-  const sortOrder = useFilesStore((s) => s.sortOrder)
-  const selectedPaths = useFilesStore((s) => s.selectedPaths)
-  const setViewMode = useFilesStore((s) => s.setViewMode)
-  const setSortBy = useFilesStore((s) => s.setSortBy)
-  const toggleSortOrder = useFilesStore((s) => s.toggleSortOrder)
   const toggleSidebar = useFilesStore((s) => s.toggleSidebar)
-  const clearSelection = useFilesStore((s) => s.clearSelection)
   const clipboard = useFilesStore((s) => s.clipboard)
   const dragItems = useFilesStore((s) => s.dragItems)
   const splitOpen = useFilesStore((s) => s.splitOpen)
@@ -187,16 +188,18 @@ export function FilesToolbar() {
         <>
           {/* Navigation Bar */}
           <div className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-3">
-            {/* Sidebar toggle */}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={toggleSidebar}
-              className="shrink-0"
-              aria-label="Toggle file navigation"
-            >
-              <Menu className="h-4 w-4" />
-            </Button>
+            {/* Sidebar toggle (the sidebar is page-level and follows the active pane) */}
+            {paneId === 'main' && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={toggleSidebar}
+                className="shrink-0"
+                aria-label="Toggle file navigation"
+              >
+                <Menu className="h-4 w-4" />
+              </Button>
+            )}
 
             {/* Back button */}
             <Button
@@ -252,7 +255,7 @@ export function FilesToolbar() {
             {/* Actions */}
             <div className="flex items-center gap-1 shrink-0">
               {pasteButton}
-              <TransfersButton />
+              {paneId === 'main' && <TransfersButton />}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon" className="sm:hidden" aria-label="Create new file or folder">
@@ -305,18 +308,40 @@ export function FilesToolbar() {
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
-                title={viewMode === 'list' ? 'Grid view' : 'List view'}
-                aria-label={viewMode === 'list' ? 'Switch to grid view' : 'Switch to list view'}
+                onClick={() => setViewMode(viewMode === 'list' ? 'grid' : viewMode === 'grid' ? 'columns' : 'list')}
+                title={viewMode === 'list' ? 'Grid view' : viewMode === 'grid' ? 'Columns view' : 'List view'}
+                aria-label={
+                  viewMode === 'list'
+                    ? 'Switch to grid view'
+                    : viewMode === 'grid'
+                      ? 'Switch to columns view'
+                      : 'Switch to list view'
+                }
               >
-                {viewMode === 'list' ? <LayoutGrid className="h-4 w-4" /> : <List className="h-4 w-4" />}
+                {viewMode === 'list' ? (
+                  <LayoutGrid className="h-4 w-4" />
+                ) : viewMode === 'grid' ? (
+                  <Columns3 className="h-4 w-4" />
+                ) : (
+                  <List className="h-4 w-4" />
+                )}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setShowHidden(!showHidden)}
+                title={showHidden ? 'Hide hidden files' : 'Show hidden files'}
+                aria-label={showHidden ? 'Hide hidden files' : 'Show hidden files'}
+                aria-pressed={showHidden}
+              >
+                {showHidden ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
               </Button>
               <Button
                 variant={splitOpen ? 'secondary' : 'ghost'}
                 size="icon"
                 onClick={() => setSplitOpen(!splitOpen)}
-                title={splitOpen ? 'Close split view' : 'Split view: a second list with its own device'}
-                aria-label={splitOpen ? 'Close split view' : 'Open split view'}
+                title={paneId === 'split' || splitOpen ? 'Close split view' : 'Split view: a second explorer pane'}
+                aria-label={paneId === 'split' || splitOpen ? 'Close split view' : 'Open split view'}
                 aria-pressed={splitOpen}
                 className="hidden md:flex"
               >
@@ -328,56 +353,58 @@ export function FilesToolbar() {
             </div>
           </div>
 
-          {/* Search and Sort bar */}
-          <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 pb-3">
-            <SearchInput
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="Filter files..."
-              className="min-w-0 flex-1"
-            />
+          {/* Search and Sort bar (columns are always name-sorted and unfiltered) */}
+          {viewMode !== 'columns' && (
+            <div className="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 pb-3">
+              <SearchInput
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Filter files..."
+                className="min-w-0 flex-1"
+              />
 
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-2">
-                  {sortOrder === 'asc' ? <SortAsc className="h-4 w-4" /> : <SortDesc className="h-4 w-4" />}
-                  <span className="hidden sm:inline">Sort by</span> {sortBy}
-                  <ChevronDown className="h-3 w-3" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => setSortBy('name')}>
-                  <FileType className="h-4 w-4 mr-2" />
-                  Name
-                  {sortBy === 'name' && <span className="ml-auto">✓</span>}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setSortBy('size')}>
-                  <HardDrive className="h-4 w-4 mr-2" />
-                  Size
-                  {sortBy === 'size' && <span className="ml-auto">✓</span>}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setSortBy('modified')}>
-                  <Clock className="h-4 w-4 mr-2" />
-                  Modified
-                  {sortBy === 'modified' && <span className="ml-auto">✓</span>}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={toggleSortOrder}>
-                  {sortOrder === 'asc' ? (
-                    <>
-                      <SortDesc className="h-4 w-4 mr-2" />
-                      Descending
-                    </>
-                  ) : (
-                    <>
-                      <SortAsc className="h-4 w-4 mr-2" />
-                      Ascending
-                    </>
-                  )}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="sm" className="gap-2">
+                    {sortOrder === 'asc' ? <SortAsc className="h-4 w-4" /> : <SortDesc className="h-4 w-4" />}
+                    <span className="hidden sm:inline">Sort by</span> {sortBy}
+                    <ChevronDown className="h-3 w-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setSortBy('name')}>
+                    <FileType className="h-4 w-4 mr-2" />
+                    Name
+                    {sortBy === 'name' && <span className="ml-auto">✓</span>}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setSortBy('size')}>
+                    <HardDrive className="h-4 w-4 mr-2" />
+                    Size
+                    {sortBy === 'size' && <span className="ml-auto">✓</span>}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setSortBy('modified')}>
+                    <Clock className="h-4 w-4 mr-2" />
+                    Modified
+                    {sortBy === 'modified' && <span className="ml-auto">✓</span>}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={toggleSortOrder}>
+                    {sortOrder === 'asc' ? (
+                      <>
+                        <SortDesc className="h-4 w-4 mr-2" />
+                        Descending
+                      </>
+                    ) : (
+                      <>
+                        <SortAsc className="h-4 w-4 mr-2" />
+                        Ascending
+                      </>
+                    )}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
         </>
       )}
     </div>

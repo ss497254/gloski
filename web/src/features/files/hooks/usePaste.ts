@@ -5,6 +5,7 @@ import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { conflictNames, describeItems, pasteBlockReason, summarizePaste } from '../lib/clipboard'
 import { useFileOpsStore } from '../stores/fileOps'
+import type { PaneId } from '../stores/files'
 
 /** A paste that hit existing names and waits for the user's choice. */
 export interface PendingPaste {
@@ -12,6 +13,8 @@ export interface PendingPaste {
   destination: string
   mode: CopyMode
   sourceDeviceId: string
+  /** Pane the items were dragged or copied from, when known (split view). */
+  sourcePane?: PaneId
   fromClipboard: boolean
   conflicts: string[]
 }
@@ -102,9 +105,9 @@ export function usePaste({ device, confirmMove, onCopied, onStarted }: UsePasteO
   const resolveConflict = useCallback(
     (choice: Exclude<CopyConflict, ''>) => {
       if (!conflictDialog) return
-      const { items, destination, mode, sourceDeviceId, fromClipboard } = conflictDialog
+      const { items, destination, mode, sourceDeviceId, sourcePane, fromClipboard } = conflictDialog
       setConflictDialog(null)
-      void paste({ items, destination, mode, sourceDeviceId, fromClipboard }, choice)
+      void paste({ items, destination, mode, sourceDeviceId, sourcePane, fromClipboard }, choice)
     },
     [conflictDialog, paste]
   )

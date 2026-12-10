@@ -7,17 +7,16 @@ GlobalRegistrator.register()
 const {
   clipboardAfterPaste,
   conflictNames,
-  crossPaneDragMode,
   describeItems,
-  dragMode,
+  dropModeFor,
   isSameOrInside,
   itemsForEntry,
   pasteBlockReason,
   pasteMode,
   summarizePaste,
 } = await import('@/features/files/lib/clipboard')
-const { selectRangeFrom, toggleIn } = await import('@/features/files/lib/selection')
-const { pathUpTo } = await import('@/features/files/lib/file-utils')
+const { findByPrefix, rangeBetween, selectRangeFrom, toggleIn } = await import('@/features/files/lib/selection')
+const { columnPaths, pathUpTo } = await import('@/features/files/lib/file-utils')
 const { useFilesStore } = await import('@/features/files/stores/files')
 
 afterAll(() => {
@@ -78,22 +77,20 @@ describe('clipboard', () => {
     expect(pasteBlockReason([], 'copy', '/b', 'd1', 'd2')).toBe('Nothing to paste')
   })
 
-  test('dragging to the other pane copies; Shift moves', () => {
-    expect(crossPaneDragMode({ shiftKey: false })).toBe('copy')
-    expect(crossPaneDragMode({ shiftKey: true })).toBe('move')
-  })
-
   test('isSameOrInside does not treat a name prefix as a parent', () => {
     expect(isSameOrInside('/a/bc', '/a/b')).toBe(false)
     expect(isSameOrInside('/a/b/c', '/a/b')).toBe(true)
     expect(isSameOrInside('/a/b', '/a/b')).toBe(true)
   })
 
-  test('drag moves by default and copies with Ctrl, Cmd or Alt', () => {
-    expect(dragMode({ ctrlKey: false, altKey: false })).toBe('move')
-    expect(dragMode({ ctrlKey: true, altKey: false })).toBe('copy')
-    expect(dragMode({ ctrlKey: false, altKey: true })).toBe('copy')
-    expect(dragMode({ ctrlKey: false, altKey: false, metaKey: true })).toBe('copy')
+  test('drag moves on the same device and copies across devices; Ctrl, Cmd, Alt force copy, Shift forces move', () => {
+    const plain = { ctrlKey: false, altKey: false }
+    expect(dropModeFor(plain, true)).toBe('move')
+    expect(dropModeFor(plain, false)).toBe('copy')
+    expect(dropModeFor({ ctrlKey: true, altKey: false }, true)).toBe('copy')
+    expect(dropModeFor({ ctrlKey: false, altKey: true }, true)).toBe('copy')
+    expect(dropModeFor({ ctrlKey: false, altKey: false, metaKey: true }, true)).toBe('copy')
+    expect(dropModeFor({ ctrlKey: false, altKey: false, shiftKey: true }, false)).toBe('move')
   })
 
   test('an action on a selected entry takes the whole selection', () => {
@@ -147,28 +144,37 @@ describe('selection', () => {
     expect([...selectRangeFrom(all, '/gone', '/c', new Set(['/a']))]).toEqual(['/c'])
   })
 
+  test('rangeBetween is the replace-selection range (shrinks back toward the anchor)', () => {
+    expect(rangeBetween(all, '/b', '/d')).toEqual(['/b', '/c', '/d'])
+    // Moving the cursor back gives a smaller range: replace, not union.
+    expect(rangeBetween(all, '/b', '/c')).toEqual(['/b', '/c'])
+    expect(rangeBetween(all, '/d', '/b')).toEqual(['/b', '/c', '/d'])
+    expect(rangeBetween(all, null, '/c')).toEqual(['/c'])
+  })
+
+  test('type-ahead finds the next prefix match, wrapping around', () => {
+    const names = ['apple', 'Banana', 'band', 'cherry']
+    expect(findByPrefix(names, 'ban', 0)).toBe(1)
+    expect(findByPrefix(names, 'BAN', 2)).toBe(2)
+    expect(findByPrefix(names, 'ban', 3)).toBe(1)
+    expect(findByPrefix(names, 'c', 0)).toBe(3)
+    expect(findByPrefix(names, 'zzz', 0)).toBe(-1)
+    expect(findByPrefix(names, '', 0)).toBe(-1)
+  })
+
   test('ctrl-click toggles one path', () => {
     expect([...toggleIn(new Set(['/a']), '/b')].sort()).toEqual(['/a', '/b'])
     expect([...toggleIn(new Set(['/a', '/b']), '/a')]).toEqual(['/b'])
   })
 
-  test('the store selects, ranges and clears; the clipboard is not persisted', () => {
-    const store = useFilesStore.getState()
-    store.clearSelection()
-    store.toggleSelection('/b')
-    useFilesStore.getState().selectRange(all, '/d')
-    expect([...useFilesStore.getState().selectedPaths].sort()).toEqual(['/b', '/c', '/d'])
-    useFilesStore.getState().selectAll(all)
-    expect(useFilesStore.getState().selectedPaths.size).toBe(5)
-    useFilesStore.getState().clearSelection()
-    expect(useFilesStore.getState().selectedPaths.size).toBe(0)
-
+  test('the shared store keeps the clipboard (not persisted) across panes', () => {
     useFilesStore.getState().setClipboard({ mode: 'cut', items: ['/a'], deviceId: 'd1' })
-    // Navigating clears the selection but keeps the clipboard.
-    useFilesStore.getState().clearSelection()
     expect(useFilesStore.getState().clipboard?.items).toEqual(['/a'])
     const persisted = JSON.parse(localStorage.getItem('gloski-files') ?? '{}') as { state?: Record<string, unknown> }
     expect(persisted.state?.clipboard).toBeUndefined()
+    // Selection and view preferences are per-pane now, not in the shared store.
+    expect(useFilesStore.getState()).not.toHaveProperty('selectedPaths')
+    expect(useFilesStore.getState()).not.toHaveProperty('viewMode')
   })
 })
 
@@ -177,5 +183,12 @@ describe('breadcrumb paths', () => {
     expect(pathUpTo('/var/log/nginx', 1)).toBe('/var/log')
     expect(pathUpTo('~/projects/app', 0)).toBe('~')
     expect(pathUpTo('~/projects/app', 1)).toBe('~/projects')
+  })
+
+  test('column paths list every ancestor shallowest first', () => {
+    expect(columnPaths('/tmp/gt/a')).toEqual(['/', '/tmp', '/tmp/gt', '/tmp/gt/a'])
+    expect(columnPaths('~/projects/app')).toEqual(['~', '~/projects', '~/projects/app'])
+    expect(columnPaths('/')).toEqual(['/'])
+    expect(columnPaths('~')).toEqual(['~'])
   })
 })

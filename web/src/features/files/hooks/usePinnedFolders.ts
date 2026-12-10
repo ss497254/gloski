@@ -1,5 +1,5 @@
 import { pinnedFolderId, type PinnedFolder } from '@/shared/api'
-import { useCallback, useMemo, useReducer } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 const storageKey = (deviceId: string) => `gloski-pinned-folders:${deviceId}`
 
@@ -25,12 +25,29 @@ function writePinned(deviceId: string, folders: PinnedFolder[]): boolean {
   }
 }
 
+// Every mounted instance (one per pane) shares a version counter, so
+// pinning in one pane refreshes the other when both show the same device.
+let sharedVersion = 0
+const listeners = new Set<() => void>()
+
+function bumpAllInstances(): void {
+  sharedVersion++
+  for (const listener of listeners) listener()
+}
+
 /**
  * Pinned folders for one device. They are a per-browser convenience kept in
  * localStorage, keyed by device id, so switching devices shows that device's pins.
  */
 export function usePinnedFolders(deviceId: string) {
-  const [version, bump] = useReducer((n: number) => n + 1, 0)
+  const [version, setVersion] = useState(sharedVersion)
+  useEffect(() => {
+    const listener = () => setVersion(sharedVersion)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }, [])
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version re-reads storage after a write
   const pinnedFolders = useMemo(() => readPinned(deviceId), [deviceId, version])
 
@@ -38,12 +55,9 @@ export function usePinnedFolders(deviceId: string) {
     (path: string, name: string): boolean => {
       const current = readPinned(deviceId)
       if (current.some((item) => item.path === path)) return true
-      const next = [
-        ...current,
-        { id: pinnedFolderId(path), path, name, created_at: new Date().toISOString() },
-      ]
+      const next = [...current, { id: pinnedFolderId(path), path, name, created_at: new Date().toISOString() }]
       if (!writePinned(deviceId, next)) return false
-      bump()
+      bumpAllInstances()
       return true
     },
     [deviceId]
@@ -53,7 +67,7 @@ export function usePinnedFolders(deviceId: string) {
     (id: string): boolean => {
       const next = readPinned(deviceId).filter((item) => item.id !== id)
       if (!writePinned(deviceId, next)) return false
-      bump()
+      bumpAllInstances()
       return true
     },
     [deviceId]

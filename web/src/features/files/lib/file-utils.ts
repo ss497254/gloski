@@ -59,3 +59,15 @@ export function pathUpTo(path: string, index: number): string {
     .join('/')
   return path.startsWith('/') ? '/' + joined : joined
 }
+
+/**
+ * Every ancestor folder of a path, shallowest first, for Miller columns:
+ * "/tmp/gt/a" -> ["/", "/tmp", "/tmp/gt", "/tmp/gt/a"];
+ * "~/projects/app" -> ["~", "~/projects", "~/projects/app"].
+ */
+export function columnPaths(path: string): string[] {
+  const parts = getPathParts(path)
+  if (parts.length === 0) return ['/']
+  const columns = parts.map((_, index) => pathUpTo(path, index))
+  return path.startsWith('/') ? ['/', ...columns] : columns
+}

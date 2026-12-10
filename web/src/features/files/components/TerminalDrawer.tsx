@@ -1,6 +1,6 @@
 import type { TerminalConnection } from '@/shared/api'
 import { EmptyState, TouchKeys } from '@/shared/components'
-import { useDevice } from '@/shared/context'
+import type { DeviceClient } from '@/shared/lib/device'
 import { ctrlByte } from '@/shared/lib/ctrl-key'
 import { getTerminalConfig, getTerminalTheme } from '@/shared/lib/terminal-options'
 import { useTower } from '@/shared/tower'
@@ -19,6 +19,8 @@ interface TerminalDrawerProps {
   /** One-off session id; the PTY is ended when this drawer goes away. */
   sessionId: string
   onClose: () => void
+  /** The pane's device: the second pane's drawer must not use the main device. */
+  device: DeviceClient
 }
 
 type DrawerStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
@@ -36,8 +38,8 @@ const MIN_HEIGHT = 140
  * Terminal page, its PTY is temporary: no tab, URL or browser state is kept and
  * the session ends as soon as the drawer closes.
  */
-export function TerminalDrawer({ cwd, sessionId, onClose }: TerminalDrawerProps) {
-  const { device, deviceId } = useDevice()
+export function TerminalDrawer({ cwd, sessionId, onClose, device }: TerminalDrawerProps) {
+  const deviceId = device.id
   const { devices } = useTower()
   const client = useMemo(() => device.getClient(), [device])
   const fleetDevice = devices.find((item) => item.id === deviceId)
