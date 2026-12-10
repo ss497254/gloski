@@ -2,7 +2,7 @@
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 BUILD_TIME ?= $(shell date -u '+%Y-%m-%d_%H:%M:%S')
-LDFLAGS := -ldflags "-X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)"
+LDFLAGS := -trimpath -ldflags "-s -w -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)"
 
 # Colors for output
 GREEN := \033[0;32m
@@ -57,6 +57,8 @@ build-agents: ## Build the agents the master hands to devices (amd64, arm64, arm
 	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(AGENT_LDFLAGS) -o ../$(AGENT_BUILDS)/gloski-agent-linux-amd64 ./cmd/gloski-agent
 	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(AGENT_LDFLAGS) -o ../$(AGENT_BUILDS)/gloski-agent-linux-arm64 ./cmd/gloski-agent
 	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build $(AGENT_LDFLAGS) -o ../$(AGENT_BUILDS)/gloski-agent-linux-arm ./cmd/gloski-agent
+	@# Stored gzipped in the master binary (agentdist decompresses on install):
+	@gzip -9 -f $(AGENT_BUILDS)/gloski-agent-linux-amd64 $(AGENT_BUILDS)/gloski-agent-linux-arm64 $(AGENT_BUILDS)/gloski-agent-linux-arm
 	@echo "$(GREEN)Built agents for amd64, arm64 and arm$(NC)"
 
 build-server: build-agents ## Build master binary (agents and dashboard are embedded)
@@ -74,6 +76,8 @@ build-web: ## Build the frontend and copy it into the master for embedding
 	@mkdir -p $(WEB_EMBED)
 	@find $(WEB_EMBED) -mindepth 1 -maxdepth 1 ! -name .gitkeep -exec rm -rf {} +
 	@cp -r web/dist/. $(WEB_EMBED)/
+	@# Stored gzipped in the binary (spa.go decompresses or serves as-is):
+	@find $(WEB_EMBED)/assets -type f -size +64k -exec gzip -9 {} +
 	@echo "$(GREEN)Built web/dist and copied it into $(WEB_EMBED)$(NC)"
 
 build: build-web build-server ## Build the single master binary (dashboard + agents embedded)
