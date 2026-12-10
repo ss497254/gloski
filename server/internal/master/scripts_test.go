@@ -26,7 +26,7 @@ import (
 
 func seedOfflineDevice(t *testing.T, tower *Tower, name, reason string) *fleet.Device {
 	t.Helper()
-	resp, err := tower.fleetSvc.Register(fleet.RegisterRequest{
+	resp, err := tower.registry.Register(fleet.RegisterRequest{
 		JoinToken: tower.JoinToken(),
 		Name:      name,
 		Hostname:  name,
@@ -36,10 +36,10 @@ func seedOfflineDevice(t *testing.T, tower *Tower, name, reason string) *fleet.D
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tower.fleetSvc.SetOffline(resp.DeviceID, reason, time.Now().UTC().Add(-2*time.Minute)); err != nil {
+	if err := tower.registry.SetOffline(resp.DeviceID, reason, time.Now().UTC().Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	dev, err := tower.fleetSvc.Get(resp.DeviceID)
+	dev, err := tower.registry.Get(resp.DeviceID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestDisabledServiceAndRestartingState(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("expected disabled active service in ListServiceTargets, got %d (%v)", len(items), err)
 	}
-	tower.reconciler.reconcileTarget(time.Now().UTC(), *disabled, items[0].Target)
+	tower.reconciler.reconcileTarget(time.Now().UTC(), *disabled, items[0].Target, nil)
 
 	target, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
 	if err != nil {
@@ -366,7 +366,7 @@ func TestReconcilerMissingJobDoesNotLaunchDuplicateService(t *testing.T) {
 	}
 
 	target := scripts.Target{ScriptID: sc.ID, DeviceID: dev.ID, DesiredState: scripts.DesiredRunning, Status: scripts.TargetRunning, CurrentJobID: job.ID}
-	tower.reconciler.reconcileTarget(time.Now().UTC(), *sc, target)
+	tower.reconciler.reconcileTarget(time.Now().UTC(), *sc, target, nil)
 
 	after, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
 	if err != nil {
@@ -870,14 +870,14 @@ func TestTargetOverrideEndpointAndPaginatedJobLogs(t *testing.T) {
 	}
 
 	// Seed multi-KB job output and test tail/before/after HTTP pagination.
-	job, err := tower.agentService.Jobs().Create(dev.ID, "echo lines", "")
+	job, err := tower.agentService.Jobs().CreateRun(dev.ID, "echo lines", "", "", "adhoc")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = tower.agentService.Jobs().MarkRunning(job.ID)
 	for i := 1; i <= 60; i++ {
 		line := fmt.Sprintf("line-%02d-%s\n", i, strings.Repeat("a", 40))
-		if err := tower.agentService.Jobs().AppendLog(job.ID, uint64(i), []byte(line), false); err != nil {
+		if _, err := tower.agentService.Jobs().AppendLogDelta(job.ID, uint64(i), []byte(line), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1007,7 +1007,8 @@ func TestFleetWSSendsStatsAndScriptsOnlyWhenSubscribed(t *testing.T) {
 	}
 
 	// Subscribe to fleet:stats and scripts; client immediately gets cached device.stats
-	// and master tells the connected agent to stream stats every 2s.
+	// and master tells the connected agent to stream stats every 5s (fleet-wide
+	// cadence; per-device subscribers still get 2s).
 	if err := ws.WriteJSON(map[string]any{
 		"action": "subscribe",
 		"topics": []string{"fleet:stats", "scripts"},
@@ -1015,8 +1016,8 @@ func TestFleetWSSendsStatsAndScriptsOnlyWhenSubscribed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctrlMsg, err := stream.Recv()
-	if err != nil || ctrlMsg.GetStatsStream() == nil || ctrlMsg.GetStatsStream().GetIntervalSec() != 2 {
-		t.Fatalf("expected StatsStreamControl(2) on subscribe, got %+v (%v)", ctrlMsg, err)
+	if err != nil || ctrlMsg.GetStatsStream() == nil || ctrlMsg.GetStatsStream().GetIntervalSec() != 5 {
+		t.Fatalf("expected StatsStreamControl(5) on subscribe, got %+v (%v)", ctrlMsg, err)
 	}
 	select {
 	case cachedStats := <-events:

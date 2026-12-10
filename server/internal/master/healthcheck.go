@@ -82,8 +82,8 @@ func (r *serviceHealthRunner) tick(now time.Time) {
 	}
 }
 
-func (r *serviceHealthRunner) maybeCheck(now time.Time, sc scripts.Script, target scripts.Target) {
-	if !sc.Enabled || strings.TrimSpace(sc.HealthcheckCommand) == "" {
+func (r *serviceHealthRunner) maybeCheck(now time.Time, script scripts.Script, target scripts.Target) {
+	if !script.Enabled || strings.TrimSpace(script.HealthcheckCommand) == "" {
 		return
 	}
 	if target.DesiredState != scripts.DesiredRunning || target.Status != scripts.TargetRunning {
@@ -102,11 +102,11 @@ func (r *serviceHealthRunner) maybeCheck(now time.Time, sc scripts.Script, targe
 	if basis == nil {
 		return
 	}
-	if now.Before(basis.Add(scripts.EffectiveHealthcheckInterval(sc))) {
+	if now.Before(basis.Add(scripts.EffectiveHealthcheckInterval(script))) {
 		return
 	}
 
-	key := sc.ID + "|" + target.DeviceID
+	key := script.ID + "|" + target.DeviceID
 	r.mu.Lock()
 	if r.inflight[key] {
 		r.mu.Unlock()
@@ -121,15 +121,15 @@ func (r *serviceHealthRunner) maybeCheck(now time.Time, sc scripts.Script, targe
 			delete(r.inflight, key)
 			r.mu.Unlock()
 		}()
-		r.checkTarget(sc, target)
+		r.checkTarget(script, target)
 	})
 }
 
-func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Target) {
+func (r *serviceHealthRunner) checkTarget(script scripts.Script, target scripts.Target) {
 	ctx := context.Background()
 	result, err := r.runCheck(ctx, target.DeviceID, checks.Definition{
 		Kind:    checks.ProbeShell,
-		Target:  sc.HealthcheckCommand,
+		Target:  script.HealthcheckCommand,
 		Timeout: scripts.HealthcheckTimeout,
 	})
 	now := time.Now().UTC()
@@ -137,7 +137,7 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 	// checked. If the user stopped or restarted the service during the
 	// check, the result is stale: acting on it could resurrect a stopped
 	// service or restart a fresh instance for the old one's failures.
-	fresh, reloadErr := r.scripts.GetTarget(sc.ID, target.DeviceID)
+	fresh, reloadErr := r.scripts.GetTarget(script.ID, target.DeviceID)
 	if reloadErr == nil && (fresh.DesiredState != scripts.DesiredRunning ||
 		fresh.Status != scripts.TargetRunning ||
 		fresh.CurrentJobID != target.CurrentJobID) {
@@ -147,14 +147,14 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 		// Transport trouble (device dropped mid-check): stamp the attempt
 		// and say so, but do not count it as a health failure — the
 		// reconciler handles a dead agent's jobs.
-		logger.Warn("healthcheck: check failed to run for %s on %s: %v", sc.ID, target.DeviceID, err)
+		logger.Warn("healthcheck: check failed to run for %s on %s: %v", script.ID, target.DeviceID, err)
 		reason := "could not run healthcheck"
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{LastHealthAt: &now, HealthError: &reason})
-		r.emitChange(sc.ID)
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{LastHealthAt: &now, HealthError: &reason})
+		r.emitChange(script.ID)
 		return
 	}
 	if reloadErr != nil {
-		logger.Warn("healthcheck: reload target %s on %s: %v", sc.ID, target.DeviceID, reloadErr)
+		logger.Warn("healthcheck: reload target %s on %s: %v", script.ID, target.DeviceID, reloadErr)
 		return
 	}
 	if result.Status == checks.StatusUnknown {
@@ -163,32 +163,31 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 		// it, instead of counting a healthy service as failing. Warn once
 		// per target: an old agent only gets replaced when it is idle, so
 		// this can legitimately repeat for a long time.
-		key := sc.ID + "|" + target.DeviceID
+		key := script.ID + "|" + target.DeviceID
 		r.mu.Lock()
 		warned := r.warnedUnknown[key]
 		r.warnedUnknown[key] = true
 		r.mu.Unlock()
 		if !warned {
-			logger.Warn("healthcheck: %s on %s: %s", sc.ID, target.DeviceID, result.Summary)
+			logger.Warn("healthcheck: %s on %s: %s", script.ID, target.DeviceID, result.Summary)
 		}
 		reason := "healthcheck not supported by this agent"
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{LastHealthAt: &now, HealthError: &reason})
-		r.emitChange(sc.ID)
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{LastHealthAt: &now, HealthError: &reason})
+		r.emitChange(script.ID)
 		return
 	}
 	r.mu.Lock()
-	delete(r.warnedUnknown, sc.ID+"|"+target.DeviceID)
+	delete(r.warnedUnknown, script.ID+"|"+target.DeviceID)
 	r.mu.Unlock()
 
 	if result.Status == checks.StatusOK || result.Status == checks.StatusSkipped {
-		empty := ""
 		zero := 0
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 			LastHealthAt:   &now,
 			HealthFailures: &zero,
-			HealthError:    &empty,
+			HealthError:    scripts.StrPtr(""),
 		})
-		r.emitChange(sc.ID)
+		r.emitChange(script.ID)
 		return
 	}
 
@@ -197,34 +196,34 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 		reason = "healthcheck failed"
 	}
 	failures := fresh.HealthFailures + 1
-	_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+	_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 		LastHealthAt:   &now,
 		HealthFailures: &failures,
 		HealthError:    &reason,
 	})
-	r.emitChange(sc.ID)
+	r.emitChange(script.ID)
 
-	threshold := scripts.EffectiveHealthcheckThreshold(sc)
-	if failures < threshold || sc.RestartPolicy == scripts.RestartNever {
+	threshold := scripts.EffectiveHealthcheckThreshold(script)
+	if failures < threshold || script.RestartPolicy == scripts.RestartNever {
 		return
 	}
-	logger.Info("healthcheck: restarting %s on %s after %d failed checks: %s", sc.ID, target.DeviceID, failures, reason)
+	logger.Info("healthcheck: restarting %s on %s after %d failed checks: %s", script.ID, target.DeviceID, failures, reason)
 	if r.reconciler == nil {
-		logger.Warn("healthcheck: no reconciler to restart %s on %s", sc.ID, target.DeviceID)
+		logger.Warn("healthcheck: no reconciler to restart %s on %s", script.ID, target.DeviceID)
 		return
 	}
 	expected := fresh.CurrentJobID
-	if err := r.reconciler.restartTargetExpected(ctx, sc.ID, target.DeviceID, "healthcheck failed", &expected); err != nil {
-		logger.Warn("healthcheck: restart %s on %s: %v", sc.ID, target.DeviceID, err)
+	if err := r.reconciler.restartTargetExpected(ctx, script.ID, target.DeviceID, "healthcheck failed", &expected); err != nil {
+		logger.Warn("healthcheck: restart %s on %s: %v", script.ID, target.DeviceID, err)
 		return
 	}
 	// The restart resets the failure state (including the reason); put the
 	// reason back so the row shows why it restarted until the next check.
 	zero := 0
-	_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+	_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 		LastHealthAt:   &now,
 		HealthFailures: &zero,
 		HealthError:    &reason,
 	})
-	r.emitChange(sc.ID)
+	r.emitChange(script.ID)
 }

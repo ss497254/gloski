@@ -29,7 +29,7 @@ const (
 // applying restart policies, exponential backoff, and crash-loop protection.
 type serviceReconciler struct {
 	scripts      *scripts.Store
-	fleetSvc     *fleet.Registry
+	registry     *fleet.Registry
 	agentService *agentstream.Service
 	stop         <-chan struct{}
 	wakeCh       chan struct{}
@@ -46,10 +46,10 @@ func (r *serviceReconciler) emitChange(scriptID string) {
 	}
 }
 
-func newServiceReconciler(scriptStore *scripts.Store, fleetSvc *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *serviceReconciler {
+func newServiceReconciler(scriptStore *scripts.Store, registry *fleet.Registry, agentService *agentstream.Service, stop <-chan struct{}) *serviceReconciler {
 	return &serviceReconciler{
 		scripts:      scriptStore,
-		fleetSvc:     fleetSvc,
+		registry:     registry,
 		agentService: agentService,
 		stop:         stop,
 		wakeCh:       make(chan struct{}, 1),
@@ -57,6 +57,9 @@ func newServiceReconciler(scriptStore *scripts.Store, fleetSvc *fleet.Registry, 
 	}
 }
 
+// Wake nudges the reconciler loop to re-evaluate desired service state now
+// instead of at the next tick. It never blocks: the channel holds one token,
+// so repeated wakes coalesce into a single prompt re-check.
 func (r *serviceReconciler) Wake() {
 	select {
 	case r.wakeCh <- struct{}{}:
@@ -115,7 +118,6 @@ func (r *serviceReconciler) restartTargetExpected(ctx context.Context, scriptID,
 	}
 	connected := r.agentService.Connected(deviceID)
 
-	var nilTime *time.Time
 	activeJob := false
 	if target.CurrentJobID != "" {
 		if job, jobErr := r.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
@@ -134,14 +136,13 @@ func (r *serviceReconciler) restartTargetExpected(ctx context.Context, scriptID,
 		// Keep CurrentJobID and wait in TargetRestarting until the old job exits.
 		_ = r.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
 			Status:        scripts.TargetRestarting,
-			NextRestartAt: &nilTime,
+			NextRestartAt: scripts.ClearTime(),
 		})
 	} else {
-		emptyJob := ""
 		_ = r.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
 			Status:        scripts.TargetIdle,
-			CurrentJobID:  &emptyJob,
-			NextRestartAt: &nilTime,
+			CurrentJobID:  scripts.StrPtr(""),
+			NextRestartAt: scripts.ClearTime(),
 		})
 	}
 	r.Wake()
@@ -193,17 +194,36 @@ func (r *serviceReconciler) reconcile(now time.Time) {
 		logger.Warn("reconciler: failed to list service targets: %v", err)
 		return
 	}
+	// Fetch every target's current job in one query instead of one GetJob
+	// per target per pass.
+	var jobIDs []string
 	for _, item := range items {
-		r.reconcileTarget(now, item.Script, item.Target)
+		if item.Target.CurrentJobID != "" {
+			jobIDs = append(jobIDs, item.Target.CurrentJobID)
+		}
+	}
+	jobsByID, err := r.agentService.GetJobs(jobIDs)
+	if err != nil {
+		logger.Warn("reconciler: failed to load current jobs: %v", err)
+		return
+	}
+	for _, item := range items {
+		var currentJob *jobs.Job
+		if item.Target.CurrentJobID != "" {
+			if job, ok := jobsByID[item.Target.CurrentJobID]; ok {
+				currentJob = &job
+			}
+		}
+		r.reconcileTarget(now, item.Script, item.Target, currentJob)
 	}
 }
 
-func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, target scripts.Target) {
-	if !sc.Enabled || target.DesiredState == scripts.DesiredStopped {
-		if !sc.Enabled && target.DesiredState == scripts.DesiredRunning {
-			_ = r.scripts.SetTargetDesiredState(sc.ID, target.DeviceID, scripts.DesiredStopped, false)
+func (r *serviceReconciler) reconcileTarget(now time.Time, script scripts.Script, target scripts.Target, currentJob *jobs.Job) {
+	if !script.Enabled || target.DesiredState == scripts.DesiredStopped {
+		if !script.Enabled && target.DesiredState == scripts.DesiredRunning {
+			_ = r.scripts.SetTargetDesiredState(script.ID, target.DeviceID, scripts.DesiredStopped, false)
 		}
-		r.reconcileStopped(sc, target)
+		r.reconcileStopped(script, target)
 		return
 	}
 
@@ -212,13 +232,13 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 	}
 
 	if target.CurrentJobID != "" {
-		job, err := r.agentService.GetJob(target.CurrentJobID)
-		if err != nil {
+		job := currentJob
+		if job == nil {
 			// The target still points at a job we can no longer see. The
 			// process may be alive (its row was deleted by hand), so starting
 			// a replacement would run the service twice. Leave it alone and
 			// say why in the log; an explicit restart is the repair.
-			logger.Warn("reconciler: service %s on %s points at missing job %s: %v", sc.ID, target.DeviceID, target.CurrentJobID, err)
+			logger.Warn("reconciler: service %s on %s points at missing job %s: %v", script.ID, target.DeviceID, target.CurrentJobID, jobs.ErrJobNotFound)
 			return
 		}
 		if job.Status == jobs.JobPending || job.Status == jobs.JobRunning {
@@ -230,10 +250,9 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 				return
 			}
 			if target.Status != scripts.TargetRunning {
-				var nilTime *time.Time
-				_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+				_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 					Status:        scripts.TargetRunning,
-					NextRestartAt: &nilTime,
+					NextRestartAt: scripts.ClearTime(),
 				})
 			}
 			return
@@ -243,21 +262,21 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 		// or crashed), not by the service's own exit. Start it again at once,
 		// whatever the restart policy, without counting a failure.
 		if job.Status == jobs.JobAbandoned && target.Status == scripts.TargetRunning {
-			logger.Info("reconciler: restarting service %s on %s after its agent exited (%s)", sc.ID, target.DeviceID, job.Error)
-			r.launchService(now, sc, target)
+			logger.Info("reconciler: restarting service %s on %s after its agent exited (%s)", script.ID, target.DeviceID, job.Error)
+			r.launchService(now, script, target)
 			return
 		}
 
 		// Old job finished while waiting for a restart -> launch replacement now.
 		if target.Status == scripts.TargetRestarting {
-			r.launchService(now, sc, target)
+			r.launchService(now, script, target)
 			return
 		}
 
 		// The running job just ended; decide whether to stop, back off, or
 		// mark crash-loop before launching any replacement.
 		if target.Status == scripts.TargetRunning {
-			r.handleEndedServiceJob(now, sc, target, job)
+			r.handleEndedServiceJob(now, script, target, job)
 			return
 		}
 	}
@@ -266,10 +285,10 @@ func (r *serviceReconciler) reconcileTarget(now time.Time, sc scripts.Script, ta
 		return
 	}
 
-	r.launchService(now, sc, target)
+	r.launchService(now, script, target)
 }
 
-func (r *serviceReconciler) reconcileStopped(sc scripts.Script, target scripts.Target) {
+func (r *serviceReconciler) reconcileStopped(script scripts.Script, target scripts.Target) {
 	if target.CurrentJobID != "" {
 		if job, err := r.agentService.GetJob(target.CurrentJobID); err == nil &&
 			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) &&
@@ -279,37 +298,35 @@ func (r *serviceReconciler) reconcileStopped(sc scripts.Script, target scripts.T
 		}
 	}
 	if target.Status != scripts.TargetStopped && target.Status != scripts.TargetCrashLoop && target.Status != scripts.TargetIdle {
-		var nilTime *time.Time
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 			Status:        scripts.TargetStopped,
-			NextRestartAt: &nilTime,
+			NextRestartAt: scripts.ClearTime(),
 		})
-		r.emitChange(sc.ID)
+		r.emitChange(script.ID)
 	}
 }
 
-func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Script, target scripts.Target, job *jobs.Job) {
+func (r *serviceReconciler) handleEndedServiceJob(now time.Time, script scripts.Script, target scripts.Target, job *jobs.Job) {
 	uptime := job.FinishedAt.Sub(job.StartedAt)
 	if job.StartedAt.IsZero() || job.FinishedAt.IsZero() {
 		uptime = 0
 	}
 
 	cleanExit := job.Status == jobs.JobFinished && job.ExitCode == 0
-	shouldRestart := sc.RestartPolicy == scripts.RestartAlways ||
-		(sc.RestartPolicy == scripts.RestartOnFailure && !cleanExit)
+	shouldRestart := script.RestartPolicy == scripts.RestartAlways ||
+		(script.RestartPolicy == scripts.RestartOnFailure && !cleanExit)
 
 	if !shouldRestart {
-		_ = r.scripts.SetTargetDesiredState(sc.ID, target.DeviceID, scripts.DesiredStopped, false)
+		_ = r.scripts.SetTargetDesiredState(script.ID, target.DeviceID, scripts.DesiredStopped, false)
 		lastStatus := job.Status
 		lastErr := job.Error
-		var nilTime *time.Time
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 			Status:        scripts.TargetStopped,
-			NextRestartAt: &nilTime,
+			NextRestartAt: scripts.ClearTime(),
 			LastStatus:    &lastStatus,
 			LastError:     &lastErr,
 		})
-		r.emitChange(sc.ID)
+		r.emitChange(script.ID)
 		return
 	}
 
@@ -320,20 +337,19 @@ func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Scri
 	lastStatus := job.Status
 	lastErr := job.Error
 	if failures >= serviceCrashLoopLimit {
-		_ = r.scripts.SetTargetDesiredState(sc.ID, target.DeviceID, scripts.DesiredStopped, false)
+		_ = r.scripts.SetTargetDesiredState(script.ID, target.DeviceID, scripts.DesiredStopped, false)
 		crashMsg := "crash loop: stopped after consecutive rapid failures"
 		if job.Error != "" {
 			crashMsg += " (" + job.Error + ")"
 		}
-		var nilTime *time.Time
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 			Status:              scripts.TargetCrashLoop,
 			ConsecutiveFailures: &failures,
-			NextRestartAt:       &nilTime,
+			NextRestartAt:       scripts.ClearTime(),
 			LastStatus:          &lastStatus,
 			LastError:           &crashMsg,
 		})
-		r.emitChange(sc.ID)
+		r.emitChange(script.ID)
 		return
 	}
 
@@ -345,50 +361,46 @@ func (r *serviceReconciler) handleEndedServiceJob(now time.Time, sc scripts.Scri
 		backoff = serviceMaxBackoff
 	}
 	next := now.Add(backoff)
-	nextPtr := &next
-	_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+	_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 		Status:              scripts.TargetBackoff,
 		ConsecutiveFailures: &failures,
-		NextRestartAt:       &nextPtr,
+		NextRestartAt:       scripts.TimePtr(&next),
 		LastStatus:          &lastStatus,
 		LastError:           &lastErr,
 	})
-	r.emitChange(sc.ID)
+	r.emitChange(script.ID)
 }
 
-func (r *serviceReconciler) launchService(now time.Time, sc scripts.Script, target scripts.Target) {
-	cmd, cwd := scripts.EffectiveCommand(sc, &target)
+func (r *serviceReconciler) launchService(now time.Time, script scripts.Script, target scripts.Target) {
+	cmd, cwd := scripts.EffectiveCommand(script, &target)
 	job, err := r.agentService.RunJobWithOptions(context.Background(), target.DeviceID, cmd, cwd, agentstream.JobRunOptions{
-		ScriptID:    sc.ID,
+		ScriptID:    script.ID,
 		RunKind:     "service",
-		StopCommand: sc.StopCommand,
+		StopCommand: script.StopCommand,
 	})
 	if err != nil {
 		failures := target.ConsecutiveFailures + 1
 		next := now.Add(5 * time.Second)
-		nextPtr := &next
 		errMsg := err.Error()
-		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+		_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 			Status:              scripts.TargetBackoff,
 			ConsecutiveFailures: &failures,
-			NextRestartAt:       &nextPtr,
+			NextRestartAt:       scripts.TimePtr(&next),
 			LastError:           &errMsg,
 		})
-		r.emitChange(sc.ID)
+		r.emitChange(script.ID)
 		return
 	}
 
 	jobID := job.ID
 	lastStatus := jobs.JobRunning
-	empty := ""
-	var nilTime *time.Time
-	_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+	_ = r.scripts.UpdateTargetRuntime(script.ID, target.DeviceID, scripts.TargetPatch{
 		Status:        scripts.TargetRunning,
 		CurrentJobID:  &jobID,
-		NextRestartAt: &nilTime,
+		NextRestartAt: scripts.ClearTime(),
 		LastRunAt:     &now,
 		LastStatus:    &lastStatus,
-		LastError:     &empty,
+		LastError:     scripts.StrPtr(""),
 	})
-	r.emitChange(sc.ID)
+	r.emitChange(script.ID)
 }
