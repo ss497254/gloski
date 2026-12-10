@@ -284,7 +284,8 @@ fix High findings before committing. When a mistake recurs, add it to that
 checklist instead of relying on memory. A `pre-commit` hook in `scripts/hooks/`
 enforces this: it runs the mechanical checks and then a review with whichever
 harness is installed (OpenCode first, then Claude Code;
-`GLOSKI_REVIEWER=opencode|claude|none` picks one), and blocks on a failed check
+`GLOSKI_REVIEWER=opencode|claude|none` picks one; no model is pinned unless
+`GLOSKI_REVIEW_MODEL` is set), and blocks on a failed check
 or `VERDICT: BLOCK`. Enable it per clone with `scripts/install-git-hooks.sh`.
 
 ### Skills

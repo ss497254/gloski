@@ -34,10 +34,11 @@ Rules for this folder:
   committed command. The pre-commit hook also avoids selecting a named agent.
 - Keep a skill short. Add a step when its absence caused a real mistake.
 
-The pre-commit hook picks a reviewer with `GLOSKI_REVIEWER` and runs it with
-`GLOSKI_REVIEW_MODEL`. If that model is quota-limited, set
-`GLOSKI_REVIEW_MODEL` to one your harness can run; `GLOSKI_SKIP_REVIEW=1`
-skips only the agent, not the mechanical checks, and must be disclosed.
+The pre-commit hook picks a reviewer with `GLOSKI_REVIEWER`. It pins no
+model by default — the harness's configured default model runs. Set
+`GLOSKI_REVIEW_MODEL=provider/model` to pin a specific one, for example when
+the configured default is quota-limited. `GLOSKI_SKIP_REVIEW=1` skips only
+the agent, not the mechanical checks, and must be disclosed.
 
 ## Check the wiring
 

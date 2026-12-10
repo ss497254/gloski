@@ -42,9 +42,15 @@ none)
 	exit 0
 	;;
 opencode)
-	model=${GLOSKI_REVIEW_MODEL:-openai/gpt-5.6-luna-fast}
-	echo "pre-commit: running reviewer agent (opencode, $model)" >&2
-	output=$(opencode run --standalone --auto --model "$model" "$prompt" 2>&1) || status=$?
+	# No model is pinned by default: OpenCode's configured default model
+	# runs. Set GLOSKI_REVIEW_MODEL=provider/model to pin one.
+	if [ -n "${GLOSKI_REVIEW_MODEL:-}" ]; then
+		echo "pre-commit: running reviewer agent (opencode, $GLOSKI_REVIEW_MODEL)" >&2
+		output=$(opencode run --standalone --auto --model "$GLOSKI_REVIEW_MODEL" "$prompt" 2>&1) || status=$?
+	else
+		echo "pre-commit: running reviewer agent (opencode)" >&2
+		output=$(opencode run --standalone --auto "$prompt" 2>&1) || status=$?
+	fi
 	;;
 claude)
 	echo "pre-commit: running reviewer agent (claude)" >&2
