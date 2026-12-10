@@ -1,5 +1,5 @@
 import type { FileOperation } from '@/shared/api'
-import { getParentPath } from './file-utils'
+import { getParentPath } from './paths'
 
 /**
  * Helpers for cross-device file operations (copy or move between two

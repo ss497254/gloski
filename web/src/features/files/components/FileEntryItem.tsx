@@ -1,4 +1,4 @@
-import { cn } from '@/shared/lib/utils'
+import { cn, formatBytes, formatRelativeTime } from '@/shared/lib/utils'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -24,9 +24,9 @@ import {
   Trash2,
 } from 'lucide-react'
 import { getFileColor, getFileIcon } from '../lib/file-icons'
-import { useFolderDrop, useItemDrag } from '../hooks/useFileDrag'
+import { useFolderDrop, useItemDrag } from '../hooks/drag-and-drop'
 import { itemsForEntry } from '../lib/clipboard'
-import { formatDate, formatSize, getParentPath } from '../lib/file-utils'
+import { getParentPath } from '../lib/paths'
 import type { ViewMode } from '../lib/types'
 import { useFilesDirectory, useFilesSplit, useFilesUi } from '../context'
 
@@ -217,16 +217,16 @@ export function FileEntryItem({
               </p>
             )}
             {viewMode === 'grid' && entry.type === 'file' && (
-              <p className="text-xs text-muted-foreground mt-1">{formatSize(entry.size)}</p>
+              <p className="text-xs text-muted-foreground mt-1">{formatBytes(entry.size)}</p>
             )}
           </div>
           {viewMode === 'list' && !compact && (
             <>
               <span className="text-xs text-muted-foreground w-20 text-right shrink-0 hidden sm:block">
-                {entry.type === 'file' ? formatSize(entry.size) : '--'}
+                {entry.type === 'file' ? formatBytes(entry.size) : '--'}
               </span>
               <span className="text-xs text-muted-foreground w-24 text-right shrink-0 hidden md:block">
-                {formatDate(entry.modified)}
+                {formatRelativeTime(entry.modified)}
               </span>
               <span
                 className="text-xs text-muted-foreground w-24 shrink-0 truncate hidden lg:block"

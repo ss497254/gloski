@@ -9,7 +9,7 @@ import {
 } from '@/shared/tower'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { useJobs } from '../context'
+import { useJobsActions, useJobsData } from '../context'
 import {
   applyService,
   createScriptFromForm,
@@ -35,7 +35,8 @@ interface PendingRun {
  */
 export function useJobRunner() {
   const { deviceId } = useDevice()
-  const { startJob, selectJob, draftScript, loadScriptIntoRunner } = useJobs()
+  const { draftScript } = useJobsData()
+  const { startJob, selectJob, loadScriptIntoRunner } = useJobsActions()
 
   const { scripts: savedScripts, upsertScript } = useScriptLibrary()
   const [selectedScriptId, setSelectedScriptId] = useState<string>('')

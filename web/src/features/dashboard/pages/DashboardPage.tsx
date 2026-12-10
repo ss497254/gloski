@@ -2,12 +2,15 @@ import { devicePath } from '@/app/navigation'
 import {
   DeployDeviceDialog,
   EmptyState,
+  HealthActionButton,
   PageLayout,
   StatusBadge,
   StatusDot,
   StatusMark,
   UsageBar,
 } from '@/shared/components'
+import { DiagnoseDialog } from '@/shared/components/DiagnoseDialog'
+import { agentWantedLine } from '@/shared/lib/status'
 import { cn, formatRelativeTime, formatUptime } from '@/shared/lib/utils'
 import { useDashboardSummary, useMasterHealth, useTower } from '@/shared/tower'
 import type { FleetDevice } from '@/shared/tower/types'
@@ -26,11 +29,11 @@ import {
   Server,
   Terminal,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 
-function DeviceCard({ device }: { device: FleetDevice }) {
+function DeviceCardComponent({ device }: { device: FleetDevice }) {
   const online = device.status === 'online'
   const stopped = device.deployment?.status === 'stopped'
   const statusKey = online ? 'online' : stopped ? 'stopped' : 'offline'
@@ -60,6 +63,9 @@ function DeviceCard({ device }: { device: FleetDevice }) {
               {device.platform || device.hostname || 'Linux'} ·{' '}
               {online && stats ? `up ${formatUptime(stats.uptime)}` : stopped ? 'stopped' : 'offline'}
             </p>
+            {agentWantedLine(device) && (
+              <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{agentWantedLine(device)}</p>
+            )}
           </div>
           <ArrowUpRight className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
         </Link>
@@ -108,6 +114,9 @@ function DeviceCard({ device }: { device: FleetDevice }) {
   )
 }
 
+// Memoized: unchanged devices keep object identity across stats ticks.
+const DeviceCard = memo(DeviceCardComponent)
+
 export function DashboardPage() {
   const { mode, devices, info, subscribeTopic } = useTower()
   const { result: health, refresh: refreshHealth } = useMasterHealth()
@@ -116,6 +125,11 @@ export function DashboardPage() {
     refreshEvery: 10000,
   })
   const [deployOpen, setDeployOpen] = useState(false)
+  const [diagnoseId, setDiagnoseId] = useState<string | null>(null)
+  const reloadAll = () => {
+    void refresh(true)
+    void refreshHealth()
+  }
 
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices])
 
@@ -217,23 +231,38 @@ export function DashboardPage() {
               </Link>
             )}
             {issues.slice(0, 4).map((issue) => {
-              const target = issue.action ?? (issue.device_id ? devicePath(issue.device_id) : '/health')
+              const target =
+                issue.action?.kind === 'navigate' || issue.action?.kind === 'open_logs'
+                  ? (issue.action.target ?? '/health')
+                  : issue.device_id
+                    ? devicePath(issue.device_id)
+                    : '/health'
               const tone = issue.severity === 'error' ? 'destructive' : issue.severity === 'info' ? 'info' : 'warning'
               return (
-                <Link
+                <div
                   key={issue.id}
-                  to={target}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-muted/40 transition-colors"
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-muted/40"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <Link to={target} className="flex min-w-0 items-center gap-2.5">
                     <StatusMark tone={tone} />
                     <div className="min-w-0 sm:flex sm:items-baseline sm:gap-2">
                       <span className="block truncate font-medium text-foreground sm:shrink-0">{issue.title}</span>
                       <span className="block truncate text-muted-foreground">{issue.detail}</span>
                     </div>
-                  </div>
-                  <span className="shrink-0 text-muted-foreground">Open →</span>
-                </Link>
+                  </Link>
+                  {issue.action ? (
+                    <HealthActionButton
+                      action={issue.action}
+                      onDiagnose={setDiagnoseId}
+                      onDone={reloadAll}
+                      className="shrink-0"
+                    />
+                  ) : (
+                    <Link to={target} className="shrink-0 text-muted-foreground">
+                      Open →
+                    </Link>
+                  )}
+                </div>
               )
             })}
           </div>
@@ -313,6 +342,14 @@ export function DashboardPage() {
       )}
 
       <DeployDeviceDialog open={deployOpen} onOpenChange={setDeployOpen} onDeployed={() => void refresh()} />
+      <DiagnoseDialog
+        deviceId={diagnoseId ?? ''}
+        deviceName={devices.find((d) => d.id === diagnoseId)?.name ?? 'device'}
+        open={diagnoseId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiagnoseId(null)
+        }}
+      />
       {loading && <span className="sr-only">Loading dashboard…</span>}
     </PageLayout>
   )

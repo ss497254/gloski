@@ -1,3 +1,9 @@
+/**
+ * Drag-and-drop between file panes: dragging items out of a listing
+ * (`useItemDrag`) and dropping them on a folder or pane background
+ * (`useFolderDrop`). Same-device drops move, cross-device drops copy;
+ * modifier keys override, via `dropModeFor` in lib/clipboard.
+ */
 import type { CopyMode } from '@/shared/api'
 import { useCallback, useState, type DragEvent } from 'react'
 import { useFilesActions, useFilesDirectory } from '../context'
@@ -5,7 +11,7 @@ import { dropModeFor, pasteBlockReason } from '../lib/clipboard'
 import { useFilesStore, type DragSource, type PaneId } from '../stores/files'
 
 /** MIME type of an internal drag, so the upload drop zone can ignore it. */
-export const FILES_DRAG_TYPE = 'application/x-gloski-files'
+const FILES_DRAG_TYPE = 'application/x-gloski-files'
 
 /** True when the drag carries files from the user's computer (an upload). */
 export function isExternalFileDrag(event: DragEvent): boolean {
@@ -50,7 +56,7 @@ interface DropTargetOptions {
  * Ctrl/Cmd or Alt forces a copy and Shift forces a move. dropMode says
  * which while the pointer is over the folder, for the label.
  */
-export function useDropTarget({ pane, deviceId, folder, otherPaneOnly, onDrop }: DropTargetOptions) {
+function useDropTarget({ pane, deviceId, folder, otherPaneOnly, onDrop }: DropTargetOptions) {
   const dragItems = useFilesStore((s) => s.dragItems)
   const dragSource = useFilesStore((s) => s.dragSource)
   const setDragItems = useFilesStore((s) => s.setDragItems)

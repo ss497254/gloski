@@ -1,5 +1,5 @@
 import type { CopyConflict, CopyMode, FileEntry, ListResponse, PinnedFolder } from '@/shared/api'
-import type { DeviceClient } from '@/shared/lib/device'
+import type { DeviceClient } from '@/shared/lib/device-client'
 import { createContext, useContext, type ChangeEvent, type RefObject } from 'react'
 import type { FileTab } from '../hooks/useFilePreview'
 import type { PendingPaste } from '../hooks/useFileOperations'

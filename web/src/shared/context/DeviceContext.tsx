@@ -2,7 +2,7 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
 import { useTower } from '@/shared/tower'
-import { DeviceClient } from '@/shared/lib/device'
+import { DeviceClient } from '@/shared/lib/device-client'
 
 interface DeviceContextValue {
   device: DeviceClient
@@ -24,7 +24,6 @@ export function DeviceProvider({ children }: { children: ReactNode }) {
             id: deviceId,
             name: deviceId,
             url: window.location.origin,
-            status: 'offline',
             apiPrefix: `/api/devices/${encodeURIComponent(deviceId)}/api`,
           })
         : null,

@@ -5,13 +5,14 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+/** Human-readable byte size ("1.5 MB"); the one formatter for sizes everywhere. */
 export function formatBytes(bytes: number, decimals = 1): string {
   if (bytes === 0) return '0 B'
-  const k = 1024
-  const dm = decimals < 0 ? 0 : decimals
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
+  const base = 1024
+  const places = decimals < 0 ? 0 : decimals
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(base)), units.length - 1)
+  return parseFloat((bytes / Math.pow(base, unitIndex)).toFixed(places)) + ' ' + units[unitIndex]
 }
 
 export function formatUptime(seconds: number): string {
@@ -71,21 +72,4 @@ export function formatTimeUntil(date: string | Date): string {
   if (diffHour < 24) return `in ${diffHour}h`
   if (diffDay < 7) return `in ${diffDay}d`
   return formatDate(date)
-}
-
-export function generateId(): string {
-  return Math.random().toString(36).substring(2, 10)
-}
-
-export function truncate(str: string, length: number): string {
-  if (str.length <= length) return str
-  return str.slice(0, length) + '...'
-}
-
-export function getHostname(url: string): string {
-  try {
-    return new URL(url).hostname
-  } catch {
-    return url
-  }
 }

@@ -18,14 +18,14 @@ import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { healthStatusText, targetBadgeVariant } from '@/shared/lib/status'
-import { useJobs } from '../context'
+import { useJobsActions } from '../context'
 import { isTargetActive, needsRunDialog, reportRunResult } from '../lib/script-run'
 
 export function DeviceServicesSection() {
   const { deviceId } = useDevice()
   const { mode, devices } = useTower()
   const deviceOffline = devices.find((d) => d.id === deviceId)?.status !== 'online'
-  const { selectJob, loadScriptIntoRunner, refresh: refreshJobs } = useJobs()
+  const { selectJob, loadScriptIntoRunner, refresh: refreshJobs } = useJobsActions()
   const { scripts, refresh } = useScriptLibrary(deviceId, mode === 'tower')
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [runModalScript, setRunModalScript] = useState<Script | null>(null)

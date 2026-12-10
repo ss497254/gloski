@@ -3,6 +3,10 @@ import type { LogEntry, LogLevel } from '@/shared/tower'
 /** Lines fetched per request; a full page means older lines may exist. */
 export const LOG_PAGE_SIZE = 200
 
+/** Hard cap on retained lines: paging older stops here rather than growing
+ * the session's memory (and sort/filter cost) without bound. */
+export const MAX_LOG_ENTRIES = 5000
+
 /**
  * Puts a fresh "newest" page in front of the lines already shown. Lines are
  * ordered newest first and ids only grow, so anything above the current top id
@@ -11,12 +15,12 @@ export const LOG_PAGE_SIZE = 200
  * showing a hole.
  */
 export function mergeNewest(current: LogEntry[], fresh: LogEntry[], pageSize = LOG_PAGE_SIZE): LogEntry[] {
-  if (current.length === 0) return fresh
+  if (current.length === 0) return fresh.slice(0, MAX_LOG_ENTRIES)
   const topId = current[0].id
   const added = fresh.filter((entry) => entry.id > topId)
   if (added.length === 0) return current
-  if (added.length === fresh.length && fresh.length >= pageSize) return fresh
-  return [...added, ...current]
+  if (added.length === fresh.length && fresh.length >= pageSize) return fresh.slice(0, MAX_LOG_ENTRIES)
+  return [...added, ...current].slice(0, MAX_LOG_ENTRIES)
 }
 
 export const levelLabel: Record<LogLevel, string> = {
@@ -56,11 +60,13 @@ const hiddenInline = new Set(['req', 'res'])
 /** The `key=value` summary shown after the message on one line. */
 export function inlineAttrs(attrs: LogEntry['attrs']): string {
   if (!attrs) return ''
-  return Object.entries(attrs)
-    // An empty value (a job's blank `error`) says nothing on one line.
-    .filter(([key, value]) => !hiddenInline.has(key) && value !== '')
-    .map(([key, value]) => `${key}=${attrText(value)}`)
-    .join('  ')
+  return (
+    Object.entries(attrs)
+      // An empty value (a job's blank `error`) says nothing on one line.
+      .filter(([key, value]) => !hiddenInline.has(key) && value !== '')
+      .map(([key, value]) => `${key}=${attrText(value)}`)
+      .join('  ')
+  )
 }
 
 /** A value for the detail view: embedded JSON (the `req`/`res` bodies) is pretty-printed. */

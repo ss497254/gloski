@@ -67,7 +67,7 @@ describe('HttpClient', () => {
     globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: { id: 1 } })))
 
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
-    const result = await client.get<{ id: number }>('/test')
+    const result = await client.request<{ id: number }>('/test', { method: 'GET' })
 
     expect(result).toEqual({ id: 1 })
   })
@@ -76,7 +76,7 @@ describe('HttpClient', () => {
     globalThis.fetch = mock(() => Promise.resolve(mockResponse({ status: 'ok' })))
 
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
-    const result = await client.get<{ status: string }>('/test')
+    const result = await client.request<{ status: string }>('/test', { method: 'GET' })
 
     expect(result).toEqual({ status: 'ok' })
   })
@@ -84,7 +84,7 @@ describe('HttpClient', () => {
   test('POST sends JSON body', async () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
-    await client.post('/jobs', { command: 'ls', cwd: '/tmp' })
+    await client.request('/jobs', { method: 'POST', body: { command: 'ls', cwd: '/tmp' } })
 
     const [, options] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
     expect(options.method).toBe('POST')
@@ -94,7 +94,7 @@ describe('HttpClient', () => {
   test('DELETE request', async () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
-    await client.delete('/jobs/123')
+    await client.request('/jobs/123', { method: 'DELETE' })
 
     const [url, options] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
     expect(url).toBe('http://localhost:3000/api/jobs/123')
@@ -112,8 +112,8 @@ describe('HttpClient', () => {
 
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
-    const p1 = client.get('/test')
-    const p2 = client.get('/test')
+    const p1 = client.request('/test', { method: 'GET' })
+    const p2 = client.request('/test', { method: 'GET' })
 
     // Only one fetch call should have been made
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
@@ -129,8 +129,8 @@ describe('HttpClient', () => {
 
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
-    await client.post('/jobs', { command: 'ls' })
-    await client.post('/jobs', { command: 'ls' })
+    await client.request('/jobs', { method: 'POST', body: { command: 'ls' } })
+    await client.request('/jobs', { method: 'POST', body: { command: 'ls' } })
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(2)
   })
@@ -142,7 +142,7 @@ describe('HttpClient', () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'bad-key' }, { onUnauthorized })
 
     try {
-      await client.get('/test')
+      await client.request('/test', { method: 'GET' })
       expect(true).toBe(false) // should not reach
     } catch (e) {
       expect(e).toBeInstanceOf(GloskiError)
@@ -158,7 +158,7 @@ describe('HttpClient', () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
     try {
-      await client.get('/files/nonexistent')
+      await client.request('/files/nonexistent', { method: 'GET' })
       expect(true).toBe(false)
     } catch (e) {
       expect(e).toBeInstanceOf(GloskiError)
@@ -185,7 +185,10 @@ describe('HttpClient', () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
     try {
-      await client.post('/files/copy', { items: ['/src/a.txt'], destination: '/dst' })
+      await client.request('/files/copy', {
+        method: 'POST',
+        body: { items: ['/src/a.txt'], destination: '/dst' },
+      })
       expect(true).toBe(false)
     } catch (e) {
       expect(e).toBeInstanceOf(GloskiError)
@@ -202,12 +205,11 @@ describe('HttpClient', () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' }, { onOffline })
 
     try {
-      await client.get('/test')
+      await client.request('/test', { method: 'GET' })
       expect(true).toBe(false)
     } catch (e) {
       expect(e).toBeInstanceOf(GloskiError)
       expect((e as GloskiError).status).toBe(0)
-      expect((e as GloskiError).isNetworkError).toBe(true)
     }
 
     expect(onOffline).toHaveBeenCalledTimes(1)
@@ -221,7 +223,7 @@ describe('HttpClient', () => {
     // First request fails
     globalThis.fetch = mock(() => Promise.reject(new TypeError('Failed to fetch')))
     try {
-      await client.get('/test')
+      await client.request('/test', { method: 'GET' })
     } catch {
       // Expected to fail; we only care about the offline callback.
     }
@@ -229,14 +231,14 @@ describe('HttpClient', () => {
 
     // Second request succeeds
     globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: 'ok' })))
-    await client.get('/test')
+    await client.request('/test', { method: 'GET' })
     expect(onOnline).toHaveBeenCalledTimes(1)
   })
 
   test('custom apiPrefix', async () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', apiPrefix: '/v2' })
 
-    await client.get('/system/stats')
+    await client.request('/system/stats', { method: 'GET' })
 
     const [url] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
     expect(url).toBe('http://localhost:3000/v2/system/stats')
@@ -245,7 +247,7 @@ describe('HttpClient', () => {
   test('does not duplicate apiPrefix if already in path', async () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
-    await client.get('/api/system/stats')
+    await client.request('/api/system/stats', { method: 'GET' })
 
     const [url] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
     expect(url).toBe('http://localhost:3000/api/system/stats')
@@ -294,12 +296,12 @@ describe('HttpClient', () => {
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
 
     // Start a request that won't resolve
-    const promise = client.get('/slow')
+    const promise = client.request('/slow', { method: 'GET' })
     client.dispose()
 
     // Starting a new identical request should make a new fetch (not deduplicated)
     globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: 'fresh' })))
-    const result = await client.get('/slow')
+    const result = await client.request('/slow', { method: 'GET' })
     expect(result).toBe('fresh')
 
     // Clean up dangling promise
@@ -315,7 +317,7 @@ describe('HttpClient', () => {
       fetch: customFetch as unknown as typeof globalThis.fetch,
     })
 
-    const result = await client.get('/test')
+    const result = await client.request('/test', { method: 'GET' })
 
     expect(customFetch).toHaveBeenCalledTimes(1)
     expect(result).toBe('custom')
@@ -330,65 +332,6 @@ describe('HttpClient', () => {
     })
 
     expect(client.getFetch()).toBe(customFetch)
-  })
-
-  test('middleware intercepts requests in order', async () => {
-    const order: number[] = []
-    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
-
-    client.use(async (req, next) => {
-      order.push(1)
-      const res = await next(req)
-      order.push(3)
-      return res
-    })
-    client.use(async (req, next) => {
-      order.push(2)
-      return next(req)
-    })
-
-    await client.get('/test')
-    expect(order).toEqual([1, 2, 3])
-  })
-
-  test('middleware can modify request headers', async () => {
-    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
-
-    client.use(async (req, next) => {
-      req.headers['X-Custom'] = 'value'
-      return next(req)
-    })
-
-    await client.get('/test')
-
-    const [, options] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
-    expect((options.headers as Record<string, string>)['X-Custom']).toBe('value')
-  })
-
-  test('middleware can short-circuit without calling next', async () => {
-    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
-
-    client.use(async () => {
-      return new Response(JSON.stringify({ data: 'intercepted' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    })
-
-    const result = await client.get('/test')
-    expect(result).toBe('intercepted')
-    expect(globalThis.fetch).not.toHaveBeenCalled()
-  })
-
-  test('requestNoAuth does not include auth headers', async () => {
-    const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' })
-
-    await client.requestNoAuth('/health')
-
-    const [, options] = (globalThis.fetch as ReturnType<typeof mock>).mock.calls[0] as [string, RequestInit]
-    const headers = options.headers as Record<string, string>
-    expect(headers['X-API-Key']).toBeUndefined()
-    expect(headers['Authorization']).toBeUndefined()
   })
 
   test('dispose aborts in-flight requests without marking device offline', async () => {
@@ -406,7 +349,7 @@ describe('HttpClient', () => {
     ) as unknown as typeof globalThis.fetch
 
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key' }, { onOffline })
-    const promise = client.get('/slow')
+    const promise = client.request('/slow', { method: 'GET' })
     expect(capturedSignal?.aborted).toBe(false)
 
     client.dispose()
@@ -437,8 +380,8 @@ describe('HttpClient', () => {
     const c1 = new AbortController()
     const c2 = new AbortController()
 
-    const p1 = client.get('/test', { signal: c1.signal })
-    const p2 = client.get('/test', { signal: c2.signal })
+    const p1 = client.request('/test', { method: 'GET', signal: c1.signal })
+    const p2 = client.request('/test', { method: 'GET', signal: c2.signal })
     c1.abort()
 
     await expect(p1).rejects.toThrow('Request cancelled')
@@ -458,7 +401,7 @@ describe('HttpClient', () => {
 
     const client = new HttpClient({ url: 'http://localhost:3000', apiKey: 'key', timeout: 10 }, { onOffline })
 
-    await expect(client.get('/slow')).rejects.toThrow('Request timed out')
+    await expect(client.request('/slow', { method: 'GET' })).rejects.toThrow('Request timed out')
     expect(onOffline).not.toHaveBeenCalled()
   })
 

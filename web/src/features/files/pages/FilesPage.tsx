@@ -1,11 +1,11 @@
 import { useDevice } from '@/shared/context'
-import { DeviceClient } from '@/shared/lib/device'
+import { DeviceClient } from '@/shared/lib/device-client'
 import { useIsDesktop } from '@/shared/hooks/use-is-desktop'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { FilesPane, FilesSidebar, TransfersPanel } from '../components'
 import { FilesPaneProvider, FilesSplitContext, type PaneRegistration } from '../context'
-import { useFileOpsSync } from '../hooks/useFileOps'
+import { useFileOpsSync } from '../hooks/useFileOpSync'
 import { usePinnedFolders } from '../hooks/usePinnedFolders'
 import { lastFolderFor, resolveInitialPath } from '../lib/last-folder'
 import { useFilesStore, type PaneId } from '../stores/files'
@@ -76,7 +76,6 @@ export function FilesPage() {
         id: secondDeviceId,
         name: secondDeviceId,
         url: window.location.origin,
-        status: 'offline',
         apiPrefix: `/api/devices/${encodeURIComponent(secondDeviceId)}/api`,
       }),
     [secondDeviceId]

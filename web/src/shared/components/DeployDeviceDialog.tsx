@@ -134,7 +134,7 @@ export function DeployDeviceDialog({ open, onOpenChange, onDeployed }: DeployDev
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let attempts = 0
-    const maxAttempts = Math.ceil((deployTimeoutRef.current + POLL_GRACE_SEC) * 1000 / POLL_INTERVAL_MS)
+    const maxAttempts = Math.ceil(((deployTimeoutRef.current + POLL_GRACE_SEC) * 1000) / POLL_INTERVAL_MS)
 
     const poll = async () => {
       try {

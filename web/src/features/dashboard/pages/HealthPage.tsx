@@ -1,22 +1,26 @@
 import { PageLayout } from '@/shared/components'
+import { copyText } from '@/shared/lib/clipboard'
 import { useDashboardSummary, useMasterHealth, useTower } from '@/shared/tower'
 import { Button } from '@/ui/button'
 import { Skeleton } from '@/ui/skeleton'
 import { Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { DeviceAccess, FleetCheckMatrix, FleetHealth, MasterHealthSettings } from '../components'
+import { DeviceAccess, FleetCheckMatrix, FleetHealth, MasterHealthSettings, ProbesCard } from '../components'
+import { DiagnoseDialog } from '@/shared/components/DiagnoseDialog'
 
 export function HealthPage() {
-  const { mode, info } = useTower()
+  const { mode, info, devices } = useTower()
   const { refresh: refreshMaster } = useMasterHealth()
   const { summary, loading, error, refresh } = useDashboardSummary({ enabled: mode === 'tower' })
   const [showAllIssues, setShowAllIssues] = useState(false)
+  const [diagnoseId, setDiagnoseId] = useState<string | null>(null)
 
   const load = async () => {
     void refreshMaster()
     await refresh(true)
   }
+  const diagnoseName = devices.find((d) => d.id === diagnoseId)?.name ?? 'device'
 
   useEffect(() => {
     if (error) toast.error(error)
@@ -35,12 +39,7 @@ export function HealthPage() {
         ...(issue.advice ? [`  Advice: ${issue.advice}`] : []),
       ]),
     ]
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'))
-      toast.success('Fleet report copied')
-    } catch {
-      toast.error('Could not copy the report')
-    }
+    await copyText(lines.join('\n'), 'Fleet report copied', 'Could not copy the report')
   }
 
   return (
@@ -70,16 +69,30 @@ export function HealthPage() {
                 summary={summary}
                 expanded={showAllIssues}
                 onToggleExpanded={() => setShowAllIssues((v) => !v)}
+                onDiagnose={setDiagnoseId}
+                onDone={load}
               />
-              {summary.check_matrix && <FleetCheckMatrix matrix={summary.check_matrix} />}
+              {summary.check_matrix && (
+                <FleetCheckMatrix matrix={summary.check_matrix} onDiagnose={setDiagnoseId} onDone={load} />
+              )}
             </>
           )
         )}
 
+        <ProbesCard />
+
         <MasterHealthSettings embedded />
 
-        {mode === 'tower' && <DeviceAccess />}
+        {mode === 'tower' && <DeviceAccess onDiagnose={setDiagnoseId} />}
       </div>
+      <DiagnoseDialog
+        deviceId={diagnoseId ?? ''}
+        deviceName={diagnoseName}
+        open={diagnoseId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiagnoseId(null)
+        }}
+      />
     </PageLayout>
   )
 }

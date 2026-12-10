@@ -1,15 +1,7 @@
 import { cn } from '@/shared/lib/utils'
-import { statusTone, type StatusTone } from '@/shared/lib/status'
+import { statusTone, toneSolid, type StatusTone } from '@/shared/lib/status'
 import { Badge } from '@/ui/badge'
 import { AlertCircle, AlertTriangle, CheckCircle2, CircleDashed, XCircle } from 'lucide-react'
-
-const dotColors = {
-  success: 'bg-success',
-  warning: 'bg-warning',
-  info: 'bg-info',
-  destructive: 'bg-destructive',
-  muted: 'bg-muted-foreground/40',
-} as const
 
 const badgeVariants = {
   success: 'success',
@@ -33,7 +25,7 @@ export function StatusDot({ status, className, pulse }: StatusDotProps) {
       aria-hidden="true"
       className={cn(
         'size-2 shrink-0 rounded-full',
-        dotColors[statusTone(status)],
+        toneSolid[statusTone(status)],
         animated && 'animate-pulse',
         className
       )}

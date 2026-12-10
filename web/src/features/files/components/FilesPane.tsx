@@ -1,10 +1,8 @@
 import { EmptyState, FilesListSkeleton } from '@/shared/components'
-import { useTower } from '@/shared/tower'
 import { cn } from '@/shared/lib/utils'
 import { Button } from '@/ui/button'
-import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
-import { AlertCircle, ArrowDown, ArrowUp, Folder, Search, X } from 'lucide-react'
-import { useEffect, useRef, type MouseEvent } from 'react'
+import { Folder, Search, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, type MouseEvent } from 'react'
 import {
   useFilesActions,
   useFilesDirectory,
@@ -13,12 +11,10 @@ import {
   useFilesUi,
   useSelectedFile,
 } from '../context'
-import { useFolderDrop } from '../hooks/useFileDrag'
-import { useCleanupMovedTabs, useRefreshOnFileOp } from '../hooks/useFileOps'
+import { useFolderDrop } from '../hooks/drag-and-drop'
+import { useCleanupMovedTabs, useRefreshOnFileOp } from '../hooks/useFileOpSync'
 import { useFilesKeyboard } from '../hooks/useFilesKeyboard'
 import { describeItems } from '../lib/clipboard'
-import { describeListError } from '../lib/errors'
-import { getParentPath } from '../lib/file-utils'
 import { rememberScroll, scrollFor } from '../lib/scroll-memory'
 import type { SortBy } from '../lib/types'
 import { useFilesStore } from '../stores/files'
@@ -30,6 +26,7 @@ import {
   NewFolderDialog,
   RenameDialog,
 } from './FileDialogs'
+import { ListErrorState, ListHeaders, SplitPaneHeader } from './FilesPaneParts'
 import { DropZone } from './DropZone'
 import { FileEntryItem } from './FileEntryItem'
 import { FilePreview } from './FilePreview'
@@ -37,7 +34,9 @@ import { FilesColumns } from './FilesColumns'
 import { FilesToolbar } from './FilesToolbar'
 import { ResizablePreview } from './ResizablePreview'
 import { ShortcutsDialog } from './ShortcutsDialog'
-import { TerminalDrawer } from './TerminalDrawer'
+// Lazy: the drawer (and xterm with it) is only needed after a context-menu
+// action; a static import put xterm in the files chunk preload.
+const TerminalDrawer = lazy(() => import('./TerminalDrawer').then((m) => ({ default: m.TerminalDrawer })))
 
 interface FilesPaneProps {
   /** Second pane only: pick the device this pane shows. */
@@ -321,13 +320,15 @@ export function FilesPane({ onDeviceChange, onCloseSplit }: FilesPaneProps) {
 
         {/* Temporary terminal from the folder context menu */}
         {terminal && (
-          <TerminalDrawer
-            key={terminal.sessionId}
-            cwd={terminal.cwd}
-            sessionId={terminal.sessionId}
-            onClose={closeTerminal}
-            device={device}
-          />
+          <Suspense fallback={null}>
+            <TerminalDrawer
+              key={terminal.sessionId}
+              cwd={terminal.cwd}
+              sessionId={terminal.sessionId}
+              onClose={closeTerminal}
+              device={device}
+            />
+          </Suspense>
         )}
 
         {/* Status bar */}
@@ -397,122 +398,5 @@ export function FilesPane({ onDeviceChange, onCloseSplit }: FilesPaneProps) {
 
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
-  )
-}
-
-interface ListHeadersProps {
-  sortBy: SortBy
-  sortOrder: 'asc' | 'desc'
-  onSort: (column: SortBy) => void
-}
-
-/** Sortable column headers for list view, aligned with the row columns. */
-function ListHeaders({ sortBy, sortOrder, onSort }: ListHeadersProps) {
-  const arrow = (column: SortBy) =>
-    sortBy === column ? (
-      sortOrder === 'asc' ? (
-        <ArrowUp className="h-3 w-3 shrink-0" />
-      ) : (
-        <ArrowDown className="h-3 w-3 shrink-0" />
-      )
-    ) : null
-  const headerButton = (column: SortBy, label: string, className: string) => (
-    <button
-      type="button"
-      onClick={() => onSort(column)}
-      className={cn(
-        'flex items-center gap-1 whitespace-nowrap hover:text-foreground',
-        sortBy === column && 'text-foreground',
-        className
-      )}
-    >
-      {label}
-      {arrow(column)}
-    </button>
-  )
-  return (
-    <div className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background px-3 py-2 text-xs font-medium text-muted-foreground">
-      <span className="w-[60px] shrink-0" aria-hidden="true" />
-      {headerButton('name', 'Name', 'min-w-0 flex-1')}
-      {headerButton('size', 'Size', 'w-20 shrink-0 justify-end hidden sm:flex')}
-      {headerButton('modified', 'Modified', 'w-24 shrink-0 justify-end hidden md:flex')}
-      <span className="w-24 shrink-0 truncate hidden lg:block">Permissions</span>
-      <span className="w-28 shrink-0 truncate hidden lg:block">Owner</span>
-    </div>
-  )
-}
-
-interface SplitPaneHeaderProps {
-  deviceId: string
-  onDeviceChange?: (deviceId: string) => void
-  onCloseSplit?: () => void
-}
-
-/** Device picker and close button for the second pane; the pane's own toolbar does the rest. */
-function SplitPaneHeader({ deviceId, onDeviceChange, onCloseSplit }: SplitPaneHeaderProps) {
-  const { devices } = useTower()
-  const deviceName = devices.find((item) => item.id === deviceId)?.name ?? deviceId
-  return (
-    <div className="flex items-center gap-1.5 border-b px-3 py-2">
-      {/* NativeSelect fills its parent; keep it narrow so the label stays visible. */}
-      <div className="w-40 shrink-0">
-        <NativeSelect
-          aria-label="Device for the second pane"
-          value={deviceId}
-          onChange={(event) => onDeviceChange?.(event.target.value)}
-        >
-          {devices.map((item) => (
-            <NativeSelectOption key={item.id} value={item.id} disabled={item.status !== 'online'}>
-              {item.name}
-              {item.status !== 'online' ? ' (offline)' : ''}
-            </NativeSelectOption>
-          ))}
-          {!devices.some((item) => item.id === deviceId) && (
-            <NativeSelectOption value={deviceId}>{deviceName}</NativeSelectOption>
-          )}
-        </NativeSelect>
-      </div>
-      <span className="flex-1" />
-      <Button variant="ghost" size="icon-sm" onClick={onCloseSplit} aria-label="Close split view">
-        <X className="h-4 w-4" />
-      </Button>
-    </div>
-  )
-}
-
-interface ListErrorStateProps {
-  code?: string
-  message: string
-  path: string
-  onRetry: () => void
-  onNavigate: (path: string) => void
-}
-
-/** A folder that failed to load: plain words for the code, and ways out. */
-function ListErrorState({ code, message, path, onRetry, onNavigate }: ListErrorStateProps) {
-  const text = describeListError(code, message)
-  const parent = getParentPath(path)
-  return (
-    <EmptyState
-      icon={AlertCircle}
-      title={text.title}
-      description={text.description}
-      action={
-        <div className="flex flex-wrap justify-center gap-2">
-          <Button onClick={onRetry}>Try again</Button>
-          {text.showParent && parent !== path && (
-            <Button variant="outline" onClick={() => onNavigate(parent)}>
-              Go to parent
-            </Button>
-          )}
-          {path !== '~' && (
-            <Button variant="outline" onClick={() => onNavigate('~')}>
-              Home
-            </Button>
-          )}
-        </div>
-      }
-      className="h-full"
-    />
   )
 }

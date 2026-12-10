@@ -1,5 +1,6 @@
 import { devicePath } from '@/app/navigation'
-import { StatusMark } from '@/shared/components'
+import { HealthActionButton, StatusMark } from '@/shared/components'
+import { copyText } from '@/shared/lib/clipboard'
 import { toneSolid } from '@/shared/lib/status'
 import { cn, formatRelativeTime } from '@/shared/lib/utils'
 import type { DashboardIssue, DashboardSummary } from '@/shared/tower/types'
@@ -8,7 +9,6 @@ import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { ArrowUpRight, CheckCircle2, Copy } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { toast } from 'sonner'
 import { verdictCopy } from './fleet-health-utils'
 
 function extraLine(label: string, value?: string): string {
@@ -23,19 +23,18 @@ async function copyIssue(issue: DashboardIssue) {
         extraLine('Agent dial error', issue.evidence.dial_error),
         extraLine('Collection error', issue.evidence.collect_error),
         issue.evidence.log_tail ? `Agent log tail:\n${issue.evidence.log_tail}` : '',
-      ].filter(Boolean).join('\n')
+      ]
+        .filter(Boolean)
+        .join('\n')
     : ''
-  const text = [issue.title, issue.detail, issue.advice ? `Advice: ${issue.advice}` : '', extra].filter(Boolean).join('\n\n')
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success('Item copied')
-  } catch {
-    toast.error('Could not copy the item')
-  }
+  const text = [issue.title, issue.detail, issue.advice ? `Advice: ${issue.advice}` : '', extra]
+    .filter(Boolean)
+    .join('\n\n')
+  await copyText(text, 'Item copied', 'Could not copy the item')
 }
 
 /** Unified fleet verdict & issues card. */
-export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealthProps) {
+export function FleetHealth({ summary, expanded, onToggleExpanded, onDiagnose, onDone }: FleetHealthProps) {
   const issues = summary.issues
   const visible = expanded ? issues : issues.slice(0, 8)
   const copy = verdictCopy(summary.verdict)
@@ -85,7 +84,12 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
           </div>
         ) : (
           visible.map((issue) => {
-            const target = issue.action ?? (issue.device_id ? devicePath(issue.device_id) : '/devices')
+            const target =
+              issue.action?.kind === 'navigate' || issue.action?.kind === 'open_logs'
+                ? (issue.action.target ?? '/devices')
+                : issue.device_id
+                  ? devicePath(issue.device_id)
+                  : '/devices'
             const tone = issue.severity === 'error' ? 'destructive' : issue.severity === 'info' ? 'info' : 'warning'
             return (
               <div
@@ -102,6 +106,13 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
                     >
                       <p className="font-medium text-foreground">{issue.title}</p>
                       <p className="truncate text-xs text-muted-foreground">{issue.detail}</p>
+                      {(issue.reason || issue.since) && (
+                        <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                          {issue.reason}
+                          {issue.reason && issue.since ? ' · ' : ''}
+                          {issue.since ? `since ${formatRelativeTime(issue.since)}` : ''}
+                        </p>
+                      )}
                       {issue.advice && <p className="mt-1 text-xs text-foreground/80">→ {issue.advice}</p>}
                     </Link>
                     <div className="flex shrink-0 items-center gap-2">
@@ -114,22 +125,24 @@ export function FleetHealth({ summary, expanded, onToggleExpanded }: FleetHealth
                       >
                         <Copy className="size-3.5" />
                       </button>
-                      <Link
-                        to={target}
-                        className="flex items-center gap-1 text-xs text-muted-foreground transition-colors group-hover:text-primary"
-                      >
-                        {issue.action?.includes('/jobs') ? 'View task' : 'Open'}
-                        <ArrowUpRight className="size-3.5" />
-                      </Link>
+                      {issue.action ? (
+                        <HealthActionButton action={issue.action} onDiagnose={onDiagnose} onDone={onDone} />
+                      ) : (
+                        <Link
+                          to={target}
+                          className="flex items-center gap-1 text-xs text-muted-foreground transition-colors group-hover:text-primary"
+                        >
+                          Open
+                          <ArrowUpRight className="size-3.5" />
+                        </Link>
+                      )}
                     </div>
                   </div>
                   {issue.evidence && (
                     <details className="mt-1 text-xs text-muted-foreground">
                       <summary className="cursor-pointer select-none text-foreground/80">Agent's own error</summary>
                       <div className="mt-1 space-y-1">
-                        {issue.evidence.master_url && (
-                          <p>Agent configured master URL: {issue.evidence.master_url}</p>
-                        )}
+                        {issue.evidence.master_url && <p>Agent configured master URL: {issue.evidence.master_url}</p>}
                         {issue.evidence.agent_alive !== undefined && (
                           <p>Agent process alive: {String(issue.evidence.agent_alive)}</p>
                         )}
@@ -167,4 +180,6 @@ interface FleetHealthProps {
   summary: DashboardSummary
   expanded: boolean
   onToggleExpanded: () => void
+  onDiagnose?: (deviceId: string) => void
+  onDone?: () => void | Promise<void>
 }

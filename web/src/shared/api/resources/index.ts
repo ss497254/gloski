@@ -1,6 +1,5 @@
 export { WebSocketConnection, type WebSocketConnectionEvents } from './base-ws'
 export { FilesResource, type TransferProgressCallback } from './files'
 export { JobsResource } from './jobs'
-export { StatsConnection } from './stats-ws'
 export { SystemResource } from './system'
 export { TerminalConnection, TerminalResource } from './terminal'

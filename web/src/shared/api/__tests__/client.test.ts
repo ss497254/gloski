@@ -91,18 +91,6 @@ describe('GloskiClient resources', () => {
     expect(result.error).toBeNull()
   })
 
-  test('system.getProcesses() calls /system/processes with limit', async () => {
-    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: [{ pid: 1 }] })))
-    const client = setupClient()
-
-    const result = await client.system.getProcesses(50)
-
-    const [url] = getLastFetchCall()
-    expect(url).toContain('limit=50')
-    expect(result.data).toEqual([{ pid: 1 }])
-    expect(result.error).toBeNull()
-  })
-
   // ─── Jobs ─────────────────────────────────────────────────────────────
 
   test('jobs.list() calls /jobs and unwraps .jobs', async () => {
@@ -158,7 +146,7 @@ describe('GloskiClient resources', () => {
     expect(result.error).toBeNull()
   })
 
-  test('jobs.getLogPage() passes mode/offset/limit and jobs.getLogs() splits text lines', async () => {
+  test('jobs.getLogPage() passes mode/offset/limit', async () => {
     globalThis.fetch = mock(() =>
       Promise.resolve(
         mockResponse({
@@ -181,75 +169,6 @@ describe('GloskiClient resources', () => {
     expect(pageUrl).toContain('/api/jobs/abc/logs?mode=before&offset=10&limit=2048')
     expect(pageRes.data?.has_more_before).toBe(true)
     expect(pageRes.data?.end_offset).toBe(23)
-
-    const linesRes = await client.jobs.getLogs(jobId('abc'))
-    expect(linesRes.data).toEqual(['first', 'second'])
-  })
-
-  test('jobs.streamLogs() yields new log lines and stops on terminal status', async () => {
-    let callCount = 0
-    globalThis.fetch = mock(() => {
-      callCount++
-      // Calls alternate: getLogs, get (job status), getLogs, get, getLogs (final)
-      if (callCount === 1) {
-        // First getLogs: 2 lines
-        return Promise.resolve(mockResponse({ success: true, data: { logs: ['line1', 'line2'] } }))
-      }
-      if (callCount === 2) {
-        // First get: still running
-        return Promise.resolve(mockResponse({ success: true, data: { id: '1', status: 'running' } }))
-      }
-      if (callCount === 3) {
-        // Second getLogs: 1 new line
-        return Promise.resolve(mockResponse({ success: true, data: { logs: ['line1', 'line2', 'line3'] } }))
-      }
-      if (callCount === 4) {
-        // Second get: finished
-        return Promise.resolve(mockResponse({ success: true, data: { id: '1', status: 'finished' } }))
-      }
-      // Final getLogs check
-      return Promise.resolve(mockResponse({ success: true, data: { logs: ['line1', 'line2', 'line3', 'line4'] } }))
-    })
-    const client = setupClient()
-
-    const allLines: string[][] = []
-    for await (const lines of client.jobs.streamLogs(jobId('1'), { interval: 1 })) {
-      allLines.push(lines)
-    }
-
-    expect(allLines).toEqual([['line1', 'line2'], ['line3'], ['line4']])
-  })
-
-  // ─── Batch Operations ───────────────────────────────────────────────
-
-  test('files.deleteMany() deletes multiple paths', async () => {
-    globalThis.fetch = mock(() => Promise.resolve(mockResponse({ success: true, data: {} })))
-    const client = setupClient()
-
-    const results = await client.files.deleteMany(['/tmp/a', '/tmp/b', '/tmp/c'])
-
-    expect(results).toHaveLength(3)
-    expect(results.every((result) => result.error === null)).toBe(true)
-    expect(globalThis.fetch).toHaveBeenCalledTimes(3)
-  })
-
-  test('batch operations return per-item errors', async () => {
-    let callCount = 0
-    globalThis.fetch = mock(() => {
-      callCount++
-      if (callCount === 2) {
-        return Promise.resolve(mockResponse({ error: 'Not found' }, 404))
-      }
-      return Promise.resolve(mockResponse({ success: true, data: {} }))
-    })
-    const client = setupClient()
-
-    const results = await client.files.deleteMany(['/tmp/a', '/tmp/b', '/tmp/c'])
-
-    expect(results[0].error).toBeNull()
-    expect(results[1].error).not.toBeNull()
-    expect(results[1].error!.status).toBe(404)
-    expect(results[2].error).toBeNull()
   })
 
   // ─── Error handling ───────────────────────────────────────────────────
@@ -258,7 +177,7 @@ describe('GloskiClient resources', () => {
     globalThis.fetch = mock(() => Promise.resolve(mockResponse({ error: 'Not found' }, 404)))
     const client = setupClient()
 
-    const result = await client.jobs.get(jobId('nonexistent'))
+    const result = await client.jobs.list()
 
     expect(result.data).toBeNull()
     expect(result.error).not.toBeNull()

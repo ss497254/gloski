@@ -19,11 +19,9 @@ describe('parseConnectEvidence', () => {
 
 describe('connectEvidenceLines', () => {
   test('keeps only the fields that were collected', () => {
-    expect(connectEvidenceLines({ master_url: 'http://m:9090', agent_alive: true, collect_error: 'ssh down' })).toEqual([
-      'Agent configured master URL: http://m:9090',
-      'Agent process alive: true',
-      'Collection error: ssh down',
-    ])
+    expect(connectEvidenceLines({ master_url: 'http://m:9090', agent_alive: true, collect_error: 'ssh down' })).toEqual(
+      ['Agent configured master URL: http://m:9090', 'Agent process alive: true', 'Collection error: ssh down']
+    )
     expect(connectEvidenceLines({ dial_error: 'connection refused' })).toEqual(['Agent dial error: connection refused'])
   })
 })

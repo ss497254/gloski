@@ -36,6 +36,12 @@ test('mobile viewports use CodeMirror and never load Monaco', async () => {
     root.render(<TextPreview content="print('hello')" filename="main.py" />)
   })
 
+  // CodeEditor is lazy now; give the dynamic import a few ticks to land.
+  for (let i = 0; i < 50 && !host.querySelector('.cm-editor'); i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+  }
   expect(host.querySelector('.cm-editor')).not.toBeNull()
   await act(async () => {
     root.unmount()

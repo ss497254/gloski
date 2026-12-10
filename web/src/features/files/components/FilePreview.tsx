@@ -1,4 +1,4 @@
-import { cn } from '@/shared/lib/utils'
+import { cn, formatBytes, formatRelativeTime } from '@/shared/lib/utils'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import {
@@ -15,8 +15,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useFilesDirectory, useFilesPreview } from '../context'
-import { formatFileSize, getFileType, shouldWarnLargeFile } from '../lib/file-types'
-import { formatDate, formatSize } from '../lib/file-utils'
+import { getFileType, shouldWarnLargeFile } from '../lib/file-types'
 import { AudioPreview, BinaryPreview, ImagePreview, PdfPreview, TextPreview, VideoPreview } from './previews'
 
 export function FilePreview() {
@@ -189,7 +188,7 @@ export function FilePreview() {
           <div className="space-y-1">
             <h3 className="font-medium">Large File Warning</h3>
             <p className="text-sm text-muted-foreground">
-              This file is {formatFileSize(selectedFile.size)}. Opening large files may slow down your browser.
+              This file is {formatBytes(selectedFile.size)}. Opening large files may slow down your browser.
             </p>
           </div>
           <div className="flex gap-2">
@@ -297,7 +296,7 @@ export function FilePreview() {
             )}
           </div>
           <p className="text-xs text-muted-foreground truncate">
-            {formatSize(selectedFile.size)} &bull; {formatDate(selectedFile.modified)}
+            {formatBytes(selectedFile.size)} &bull; {formatRelativeTime(selectedFile.modified)}
             {isEditing && <span className="hidden sm:inline"> · Ctrl/Cmd+S to save · Ctrl/Cmd+F to find</span>}
           </p>
         </div>

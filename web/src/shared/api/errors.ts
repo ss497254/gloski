@@ -1,6 +1,4 @@
-/**
- * Error thrown by Gloski SDK for API errors
- */
+/** An API failure: HTTP status (0 for network errors), the master's error code, and any detail payload. */
 export class GloskiError extends Error {
   /** HTTP status code (0 for network errors) */
   readonly status: number
@@ -23,36 +21,6 @@ export class GloskiError extends Error {
     ErrorWithCapture.captureStackTrace?.(this, GloskiError)
   }
 
-  /** Returns true if the error is a 401 Unauthorized */
-  get isUnauthorized(): boolean {
-    return this.status === 401
-  }
-
-  /** Returns true if the error is a 403 Forbidden */
-  get isForbidden(): boolean {
-    return this.status === 403
-  }
-
-  /** Returns true if the error is a 404 Not Found */
-  get isNotFound(): boolean {
-    return this.status === 404
-  }
-
-  /** Returns true if the error is a network error (status 0) */
-  get isNetworkError(): boolean {
-    return this.status === 0
-  }
-
-  /** Returns true if the error is a device error (5xx) */
-  get isServerError(): boolean {
-    return this.status >= 500 && this.status < 600
-  }
-
-  /** Returns true if the error is a client error (4xx) */
-  get isClientError(): boolean {
-    return this.status >= 400 && this.status < 500
-  }
-
   /** Serialize to a plain object (used by JSON.stringify) */
   toJSON(): { name: string; status: number; message: string; code?: string } {
     return {
@@ -64,9 +32,7 @@ export class GloskiError extends Error {
   }
 }
 
-/**
- * Wraps a promise into a Result, catching errors into a discriminated union
- */
+/** Await a promise into a Result instead of throwing; device resources return this shape. */
 export async function safe<T>(promise: Promise<T>): Promise<import('./types').Result<T>> {
   try {
     return { data: await promise, error: null }
@@ -76,50 +42,13 @@ export async function safe<T>(promise: Promise<T>): Promise<import('./types').Re
   }
 }
 
-/**
- * Unwrap a Result, returning the data or throwing the error.
- * Useful in the web app where errors are handled by try/catch.
- */
+/** Take the data out of a Result, rethrowing its error for try/catch call sites. */
 export function unwrap<T>(result: import('./types').Result<T>): T {
   if (result.error) throw result.error
   return result.data
 }
 
-/**
- * Well-known HTTP error status codes for use with GloskiError.status
- */
-export const ErrorCode = {
-  NETWORK_ERROR: 0,
-  UNAUTHORIZED: 401,
-  FORBIDDEN: 403,
-  NOT_FOUND: 404,
-  CONFLICT: 409,
-  RATE_LIMITED: 429,
-  SERVER_ERROR: 500,
-  BAD_GATEWAY: 502,
-  SERVICE_UNAVAILABLE: 503,
-  GATEWAY_TIMEOUT: 504,
-} as const
-
-export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode]
-
-/**
- * Type guard: checks if an unknown error is a GloskiError
- */
-export function isGloskiError(error: unknown): error is GloskiError {
-  return error instanceof GloskiError
-}
-
-/**
- * Type guard: checks if an unknown error is a GloskiError caused by a network failure (status 0)
- */
-export function isNetworkError(error: unknown): error is GloskiError {
-  return error instanceof GloskiError && error.status === 0
-}
-
-/**
- * Get a user-friendly error message from various error types
- */
+/** User-facing message for an unknown thrown value, with the reach-the-master hint for fetch failures. */
 export function getErrorMessage(error: unknown): string {
   if (error instanceof TypeError) {
     // Network errors (CORS, DNS, connection refused, etc.)

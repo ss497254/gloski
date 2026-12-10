@@ -53,6 +53,38 @@ export interface ProbeDefinition {
   skip_verify?: boolean
 }
 
+/** One device's latest result for a configured probe. */
+export interface ProbeDeviceResult {
+  device_id: string
+  device_name: string
+  online: boolean
+  status?: string
+  summary?: string
+  ran_at?: string
+  duration_ms?: number
+  stale?: boolean
+}
+
+/** One configured probe with every device's latest result. */
+export interface ProbeSummary {
+  id: string
+  kind: string
+  target: string
+  interval: string
+  timeout: string
+  accepted?: number[]
+  skip_verify?: boolean
+  devices: ProbeDeviceResult[]
+}
+
+/** One device's outcome from a run-now request. */
+export interface ProbeRunResult {
+  device_id: string
+  status?: string
+  summary?: string
+  error?: string
+}
+
 export interface TowerSettingsPatch {
   log_level?: TowerLogLevel
   observability_level?: 'full' | 'normal' | 'lean'
@@ -87,6 +119,28 @@ export interface Deployment {
 
 export type DiagnosisStatus = 'ok' | 'warning' | 'critical' | 'skipped'
 
+/**
+ * The one fix a health row offers, executed in place by HealthActionButton.
+ * `target` carries the route, setting key, command or check id the kind
+ * needs; `probe_run` uses device_id + target=check_id.
+ */
+export interface HealthAction {
+  label: string
+  kind:
+    | 'navigate'
+    | 'device_start'
+    | 'device_restart'
+    | 'device_trust'
+    | 'device_diagnose'
+    | 'setting_edit'
+    | 'maintenance_run'
+    | 'copy_command'
+    | 'open_logs'
+    | 'probe_run'
+  device_id?: string
+  target?: string
+}
+
 export interface DiagnosisStep {
   key: string
   title: string
@@ -94,6 +148,7 @@ export interface DiagnosisStep {
   summary: string
   detail?: string
   advice?: string
+  action?: HealthAction
 }
 
 export interface Diagnosis {
@@ -136,6 +191,8 @@ export interface SelfTestLine {
   depends_on?: string
   /** Set when a failed parent explains this failure; the line does not count. */
   hidden_by?: string
+  /** The fix for a failing line, when the dashboard can do it. */
+  action?: HealthAction
 }
 
 /** The master's SSH access to one device, from the last access check. */
@@ -145,6 +202,42 @@ export interface DeviceAccess {
   status: DiagnosisStatus
   checks: SelfTestLine[]
   checked_at?: string
+}
+
+/** One named observation about a device, shaped like a Kubernetes condition. */
+export interface DeviceCondition {
+  type: string
+  status: 'true' | 'false' | 'unknown'
+  reason: string
+  message: string
+  last_transition?: string
+  last_probe?: string
+  action?: HealthAction
+}
+
+/** One aggregated entry on a device's timeline, shaped like a Kubernetes Event. */
+export interface DeviceEvent {
+  type: 'Normal' | 'Warning'
+  reason: string
+  message: string
+  source: string
+  first_at: string
+  last_at: string
+  count: number
+  action?: HealthAction
+}
+
+/** One process on a device, from the agent's process list. */
+export interface DeviceProcess {
+  pid: number
+  name: string
+  state: string
+  user: string
+  cpu: number
+  memory: number
+  vsz: number
+  rss: number
+  command: string
 }
 
 export interface AccessReport {
@@ -208,12 +301,20 @@ export type ContainerInfo = Record<string, unknown> & {
 
 export type HostToolOp = 'start' | 'stop' | 'restart'
 
+/** Tail snapshot of a unit's journal or a container's log, newest lines last. */
+export interface HostToolLogs {
+  name: string
+  op: string
+  lines: string[]
+}
+
 export interface ScriptTarget {
   script_id: string
   device_id: string
   desired_state: 'running' | 'stopped'
   status: 'idle' | 'running' | 'restarting' | 'stopped' | 'backoff' | 'crash_loop' | 'skipped'
   current_job_id?: string
+  last_job_id?: string
   command_override?: string
   cwd_override?: string
   consecutive_failures: number
@@ -321,9 +422,13 @@ export interface DashboardIssue {
   title: string
   detail: string
   advice?: string
-  action?: string
+  /** Stable snake_case reason, e.g. agent_offline or high_cpu. */
+  reason?: string
+  action?: HealthAction
   device_id?: string
   evidence?: ConnectEvidence
+  /** When the underlying fact first held, e.g. offline since. */
+  since?: string
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'critical' | 'skipped' | 'unknown'
@@ -332,6 +437,8 @@ export interface CheckBlock {
   check_id: string
   status: CheckStatus
   summary: string
+  reason?: string
+  action?: HealthAction
   stale: boolean
   ran_at: string
   details?: Array<{ key: string; value: string }>
@@ -442,5 +549,7 @@ export interface LogQuery {
   q?: string
   /** Return lines older than this id. */
   before?: number
+  /** Return lines newer than this id, oldest first (live refresh). */
+  after?: number
   limit?: number
 }

@@ -1,5 +1,5 @@
 import type { CopyConflict, CopyMode, CopyResult, FileOperation } from '@/shared/api'
-import type { DeviceClient } from '@/shared/lib/device'
+import type { DeviceClient } from '@/shared/lib/device-client'
 import { errorMessage } from '@/shared/lib/errors'
 import { useCallback, useState } from 'react'
 import { toast } from 'sonner'

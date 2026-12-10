@@ -1,50 +1,21 @@
 /**
- * Format file size in human-readable format
+ * Path helpers for device file paths: slash-joined strings that may be
+ * absolute ("/tmp/x") or home-relative ("~/x") exactly as the agent
+ * reports them. Byte sizes and dates use the shared formatters in
+ * `@/shared/lib/utils` (`formatBytes`, `formatRelativeTime`).
  */
-export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
-}
 
-/**
- * Format date in relative or absolute format
- */
-export function formatDate(dateStr: string): string {
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diff = now.getTime() - date.getTime()
-
-  if (diff < 60000) return 'Just now'
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`
-  if (diff < 604800000) return `${Math.floor(diff / 86400000)}d ago`
-
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
-  })
-}
-
-/**
- * Join path segments, handling multiple slashes
- */
+/** Join path segments, collapsing repeated slashes. */
 export function joinPath(...segments: string[]): string {
   return segments.join('/').replace(/\/+/g, '/')
 }
 
-/**
- * Get parent directory path
- */
+/** Parent directory path; the parent of a top-level path is `/` (or `~` parts joined back). */
 export function getParentPath(path: string): string {
   return path.split('/').slice(0, -1).join('/') || '/'
 }
 
-/**
- * Get path parts (for breadcrumb)
- */
+/** Non-empty path segments, for breadcrumbs. */
 export function getPathParts(path: string): string[] {
   return path.split('/').filter(Boolean)
 }

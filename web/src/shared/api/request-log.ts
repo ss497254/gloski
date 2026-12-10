@@ -3,18 +3,33 @@ const secretKey = /(token|password|secret|key|authorization|credential)/i
 /** Reads and writes of file text: their bodies are file contents and are never printed. */
 const fileContentPath = /\/files\/(read|write)(\?|$)/
 
-/** Hide credentials wherever they appear in a logged JSON value. */
-function redact(value: unknown, seen = new WeakSet<object>()): unknown {
+/**
+ * How many JSON nodes describeBody will walk before summarising the rest.
+ * The trace runs on every response — including 10k-sample history payloads
+ * on a poll tick — so describing must be cheaper than just logging the byte
+ * count: past the budget, arrays and objects collapse to a shape summary
+ * instead of a full redact+stringify clone.
+ */
+const describeNodeBudget = 200
+
+function summarize(value: unknown, budget: { nodes: number }, seen = new WeakSet<object>()): unknown {
+  if (budget.nodes-- <= 0) return '…'
   if (Array.isArray(value)) {
     if (seen.has(value)) return '[circular]'
     seen.add(value)
-    return value.map((item) => redact(item, seen))
+    if (value.length > 50) return `[${value.length} items]`
+    return value.map((item) => summarize(item, budget, seen))
   }
   if (value !== null && typeof value === 'object') {
     if (seen.has(value)) return '[circular]'
     seen.add(value)
+    const entries = Object.entries(value)
+    if (entries.length > 50) return `{${entries.length} fields}`
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, secretKey.test(key) ? '[redacted]' : redact(item, seen)])
+      entries.map(([key, item]) => [
+        key,
+        secretKey.test(key) ? '[redacted]' : summarize(item, budget, seen),
+      ])
     )
   }
   return value
@@ -27,6 +42,9 @@ export function describeBody(body: unknown): string {
   if (body instanceof Blob || body instanceof ArrayBuffer) return '<binary>'
   let value = body
   if (typeof body === 'string') {
+    // Long strings are sliced without parsing: re-stringifying a parsed
+    // copy only to truncate it was the expensive path.
+    if (body.length > logLimit) return `${body.slice(0, logLimit)}…`
     try {
       value = JSON.parse(body)
     } catch {
@@ -35,7 +53,7 @@ export function describeBody(body: unknown): string {
   }
   let text: string
   try {
-    text = JSON.stringify(redact(value))
+    text = JSON.stringify(summarize(value, { nodes: describeNodeBudget }))
   } catch {
     text = '<unserializable>'
   }

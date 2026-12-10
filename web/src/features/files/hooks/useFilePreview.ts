@@ -1,5 +1,5 @@
 import { unwrap, type FileEntry } from '@/shared/api'
-import type { DeviceClient } from '@/shared/lib/device'
+import type { DeviceClient } from '@/shared/lib/device-client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { getFileType, shouldWarnLargeFile } from '../lib/file-types'

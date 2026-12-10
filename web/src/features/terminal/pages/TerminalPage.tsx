@@ -2,6 +2,7 @@ import type { TerminalConnection, TerminalInfo } from '@/shared/api'
 import { EmptyState, StatusDot, TouchKeys } from '@/shared/components'
 import { useDevice } from '@/shared/context'
 import { ctrlByte } from '@/shared/lib/ctrl-key'
+import { ensureNerdFontStylesheet } from '@/shared/lib/nerd-font'
 import { getTerminalConfig, getTerminalTheme } from '@/shared/lib/terminal-options'
 import { cn } from '@/shared/lib/utils'
 import { useTower } from '@/shared/tower'
@@ -33,6 +34,7 @@ type TabStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 
 const SESSION_REFRESH_MS = 5000
 
 export function TerminalPage() {
+  ensureNerdFontStylesheet()
   const { device, deviceId } = useDevice()
   const { mode, devices } = useTower()
   const fleetDevice = devices.find((d) => d.id === deviceId)
@@ -65,6 +67,9 @@ export function TerminalPage() {
   const endedSessionIdsRef = useRef<Set<string>>(new Set())
   const listErrorRef = useRef('')
   const refreshBusyRef = useRef(false)
+  // Last tab we fit+focused for: the sessions poll can change `tabs` identity
+  // without the active tab changing, and re-fitting steals focus every tick.
+  const lastFitTabRef = useRef('')
 
   useEffect(() => {
     tabsRef.current = tabs
@@ -114,8 +119,19 @@ export function TerminalPage() {
         next = [{ id: crypto.randomUUID(), title: 'Terminal 1', cwd: initialCwd }]
       }
       sessionsInitializedRef.current = true
-      tabsRef.current = next
-      setTabs(next)
+      // The 5s poll rebuilds this list every time; when nothing actually
+      // changed, skip the state update so the page does not re-render (and
+      // re-fit/re-focus the terminal) on every tick.
+      const unchanged =
+        next.length === tabsRef.current.length &&
+        next.every((tab, i) => {
+          const cur = tabsRef.current[i]
+          return cur.id === tab.id && cur.title === tab.title && cur.cwd === tab.cwd
+        })
+      if (!unchanged) {
+        tabsRef.current = next
+        setTabs(next)
+      }
       setActiveTab((current) => (next.some((tab) => tab.id === current) ? current : (next[0]?.id ?? '')))
     },
     [initialCwd]
@@ -288,8 +304,11 @@ export function TerminalPage() {
     if (!container) return
     const instance = instancesRef.current.get(activeTab)
     if (instance) {
-      instance.fitAddon.fit()
-      instance.terminal.focus()
+      if (lastFitTabRef.current !== activeTab) {
+        lastFitTabRef.current = activeTab
+        instance.fitAddon.fit()
+        instance.terminal.focus()
+      }
       return
     }
     const tab = tabs.find((item) => item.id === activeTab)
@@ -297,20 +316,34 @@ export function TerminalPage() {
   }, [activeTab, tabs, isOnline, createTerminalInstance])
 
   useEffect(() => {
-    const handleResize = () => {
+    // Both the window resize and the viewport observer fire during a drag;
+    // coalesce into one fit per frame, and only tell the agent when the
+    // size actually changed.
+    let frame = 0
+    let lastCols = -1
+    let lastRows = -1
+    const fit = () => {
+      frame = 0
       const instance = instancesRef.current.get(activeTab)
-      if (instance) {
-        instance.fitAddon.fit()
-        instance.connection?.resize(instance.terminal.cols, instance.terminal.rows)
+      if (!instance) return
+      instance.fitAddon.fit()
+      if (instance.terminal.cols !== lastCols || instance.terminal.rows !== lastRows) {
+        lastCols = instance.terminal.cols
+        lastRows = instance.terminal.rows
+        instance.connection?.resize(lastCols, lastRows)
       }
     }
-    window.addEventListener('resize', handleResize)
+    const schedule = () => {
+      if (frame === 0) frame = requestAnimationFrame(fit)
+    }
+    window.addEventListener('resize', schedule)
     const viewport = viewportRef.current
-    const observer = viewport && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null
+    const observer = viewport && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     if (viewport && observer) observer.observe(viewport)
     return () => {
-      window.removeEventListener('resize', handleResize)
+      window.removeEventListener('resize', schedule)
       observer?.disconnect()
+      if (frame !== 0) cancelAnimationFrame(frame)
     }
   }, [activeTab])
 

@@ -16,7 +16,7 @@ const {
   summarizePaste,
 } = await import('@/features/files/lib/clipboard')
 const { findByPrefix, rangeBetween, selectRangeFrom, toggleIn } = await import('@/features/files/lib/selection')
-const { columnPaths, pathUpTo } = await import('@/features/files/lib/file-utils')
+const { columnPaths, pathUpTo } = await import('@/features/files/lib/paths')
 const { useFilesStore } = await import('@/features/files/stores/files')
 
 afterAll(() => {

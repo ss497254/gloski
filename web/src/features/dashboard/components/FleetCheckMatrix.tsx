@@ -1,5 +1,6 @@
 import { devicePath } from '@/app/navigation'
-import { StatusDot, StatusMark, toneSolid } from '@/shared/components'
+import { HealthActionButton, StatusDot, StatusMark, toneSolid } from '@/shared/components'
+import { copyText } from '@/shared/lib/clipboard'
 import { statusTone } from '@/shared/lib/status'
 import { cn, formatDateTime } from '@/shared/lib/utils'
 import type { CheckBlock, CheckMatrix, CheckMatrixRow } from '@/shared/tower'
@@ -8,7 +9,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Copy } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { toast } from 'sonner'
 
 async function copyBlock(row: CheckMatrixRow, block: CheckBlock) {
   const text = [
@@ -19,16 +19,19 @@ async function copyBlock(row: CheckMatrixRow, block: CheckBlock) {
   ]
     .filter(Boolean)
     .join('\n')
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success('Check copied')
-  } catch {
-    toast.error('Could not copy the check')
-  }
+  await copyText(text, 'Check copied', 'Could not copy the check')
 }
 
 /** One coloured strip per group; a block is one check on one device. */
-export function FleetCheckMatrix({ matrix }: { matrix: CheckMatrix }) {
+export function FleetCheckMatrix({
+  matrix,
+  onDiagnose,
+  onDone,
+}: {
+  matrix: CheckMatrix
+  onDiagnose?: (deviceId: string) => void
+  onDone?: () => void | Promise<void>
+}) {
   const [open, setOpen] = useState<string | null>(null)
   if (matrix.rows.length === 0) return null
 
@@ -71,6 +74,8 @@ export function FleetCheckMatrix({ matrix }: { matrix: CheckMatrix }) {
                   keyFor={key}
                   onToggle={(next) => setOpen((current) => (current === next ? null : next))}
                   colSpan={matrix.groups.length + 1}
+                  onDiagnose={onDiagnose}
+                  onDone={onDone}
                 />
               )
             })}
@@ -88,6 +93,8 @@ function FragmentRow({
   keyFor,
   onToggle,
   colSpan,
+  onDiagnose,
+  onDone,
 }: {
   row: CheckMatrixRow
   blocks: CheckBlock[]
@@ -95,6 +102,8 @@ function FragmentRow({
   keyFor: (row: CheckMatrixRow, block: CheckBlock) => string
   onToggle: (key: string) => void
   colSpan: number
+  onDiagnose?: (deviceId: string) => void
+  onDone?: () => void | Promise<void>
 }) {
   return (
     <>
@@ -156,6 +165,14 @@ function FragmentRow({
                     ))}
                     {block.status !== 'unknown' && (
                       <p className="text-[10px] text-muted-foreground/60">ran {formatDateTime(block.ran_at)}</p>
+                    )}
+                    {block.reason && (
+                      <p className="font-mono text-[10px] text-muted-foreground">{block.reason}</p>
+                    )}
+                    {block.action && (
+                      <div className="mt-1">
+                        <HealthActionButton action={block.action} onDiagnose={onDiagnose} onDone={onDone} />
+                      </div>
                     )}
                   </div>
                   <button

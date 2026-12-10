@@ -48,25 +48,6 @@ export interface GloskiClientConfig {
 // API Response Types
 // =============================================================================
 
-export interface HealthResponse {
-  status: string
-}
-
-// =============================================================================
-// Middleware Types
-// =============================================================================
-
-export interface MiddlewareRequest {
-  url: string
-  method: string
-  headers: Record<string, string>
-  body?: string | FormData
-  signal?: AbortSignal
-}
-
-export type MiddlewareNext = (request: MiddlewareRequest) => Promise<Response>
-export type Middleware = (request: MiddlewareRequest, next: MiddlewareNext) => Promise<Response>
-
 // =============================================================================
 // System Types
 // =============================================================================
@@ -150,18 +131,6 @@ export interface LoadAvg {
   load1: number
   load5: number
   load15: number
-}
-
-export interface ProcessInfo {
-  pid: number
-  name: string
-  state: string
-  user: string
-  cpu: number
-  memory: number
-  vsz: number
-  rss: number
-  command: string
 }
 
 // =============================================================================
@@ -317,16 +286,6 @@ export interface JobsResponse {
   jobs: Job[]
 }
 
-export interface JobLogsResponse {
-  logs?: string[]
-  text?: string
-  start_offset?: number
-  end_offset?: number
-  total_bytes?: number
-  has_more_before?: boolean
-  has_more_after?: boolean
-}
-
 export interface JobLogPage {
   text: string
   start_offset: number
@@ -396,19 +355,6 @@ export interface TerminalOptions {
 export interface TerminalEvents {
   open: []
   data: [data: string]
-  close: [event: CloseEvent]
-  error: [error: Event | Error]
-  reconnecting: [attempt: number]
-  reconnected: []
-}
-
-// =============================================================================
-// Stats WebSocket Types
-// =============================================================================
-
-export interface StatsConnectionEvents {
-  open: []
-  stats: [stats: SystemStats]
   close: [event: CloseEvent]
   error: [error: Event | Error]
   reconnecting: [attempt: number]

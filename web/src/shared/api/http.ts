@@ -1,6 +1,6 @@
 import { GloskiError, getErrorMessage } from './errors'
 import { traceRequest } from './request-log'
-import type { GloskiClientConfig, HealthResponse, Middleware, MiddlewareNext, MiddlewareRequest } from './types'
+import type { GloskiClientConfig } from './types'
 
 const DEFAULT_TIMEOUT = 30000
 const DEFAULT_API_PREFIX = '/api'
@@ -40,7 +40,6 @@ export class HttpClient {
   private activeControllers: Set<AbortController> = new Set()
   private activeXhrs: Set<XMLHttpRequest> = new Set()
   private customFetch?: typeof globalThis.fetch
-  private middlewares: Middleware[] = []
 
   constructor(config: GloskiClientConfig, callbacks: ClientCallbacks = {}) {
     this.config = config
@@ -50,22 +49,31 @@ export class HttpClient {
   }
 
   /**
-   * Add a request middleware
+   * The credential for the next call: the API key wins over a bearer token,
+   * matching the master's own precedence. Headers and download URLs carry
+   * it under different names, hence two helpers over one choice.
    */
-  use(middleware: Middleware): void {
-    this.middlewares.push(middleware)
+  private authHeader(): [string, string] | null {
+    if (this.config.apiKey) return ['X-API-Key', this.config.apiKey]
+    if (this.config.token) return ['Authorization', `Bearer ${this.config.token}`]
+    return null
   }
 
-  /**
-   * Get the fetch function (custom or globalThis.fetch)
-   */
+  private authQueryParam(): [string, string] | null {
+    if (this.config.apiKey) return ['api_key', this.config.apiKey]
+    if (this.config.token) return ['token', this.config.token]
+    return null
+  }
+
+  private applyAuth(headers: Record<string, string>): void {
+    const auth = this.authHeader()
+    if (auth) headers[auth[0]] = auth[1]
+  }
   getFetch(): typeof globalThis.fetch {
     return this.customFetch ?? globalThis.fetch
   }
 
-  /**
-   * Dispose the HTTP client, abort in-flight requests, and clear pending requests
-   */
+  /** Abort every in-flight request and forget the dedupe cache. */
   dispose(): void {
     this.pendingRequests.clear()
     for (const controller of this.activeControllers) {
@@ -78,9 +86,6 @@ export class HttpClient {
     this.activeXhrs.clear()
   }
 
-  /**
-   * Build full endpoint path with API prefix
-   */
   private buildEndpoint(path: string): string {
     // If path already starts with the prefix, don't add it again
     if (path.startsWith(this.apiPrefix)) {
@@ -89,43 +94,14 @@ export class HttpClient {
     return `${this.apiPrefix}${path}`
   }
 
-  /**
-   * Get the full URL for an endpoint
-   */
+  /** Full authenticated URL for an endpoint (downloads, beacons). */
   getFullUrl(endpoint: string): string {
     return this.buildAuthUrl(endpoint)
   }
 
   /**
-   * GET request
-   */
-  async get<T>(endpoint: string, options?: RequestOptions): Promise<T> {
-    return this.request<T>(endpoint, { ...options, method: 'GET' })
-  }
-
-  /**
-   * POST request
-   */
-  async post<T>(endpoint: string, body: unknown, options?: RequestOptions): Promise<T> {
-    return this.request<T>(endpoint, { ...options, method: 'POST', body })
-  }
-
-  /**
-   * PUT request
-   */
-  async put<T>(endpoint: string, body: unknown, options?: RequestOptions): Promise<T> {
-    return this.request<T>(endpoint, { ...options, method: 'PUT', body })
-  }
-
-  /**
-   * DELETE request
-   */
-  async delete<T>(endpoint: string, options?: RequestOptions): Promise<T> {
-    return this.request<T>(endpoint, { ...options, method: 'DELETE' })
-  }
-
-  /**
-   * Make an authenticated API request
+   * One authenticated API request. Callers state the method in `options`;
+   * there are no per-verb wrappers to drift from this path.
    */
   async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
     const fullEndpoint = this.buildEndpoint(endpoint)
@@ -134,13 +110,7 @@ export class HttpClient {
       'Content-Type': 'application/json',
       ...options.headers,
     }
-
-    // Add authentication header
-    if (this.config.apiKey) {
-      headers['X-API-Key'] = this.config.apiKey
-    } else if (this.config.token) {
-      headers['Authorization'] = `Bearer ${this.config.token}`
-    }
+    this.applyAuth(headers)
 
     return this.doRequest<T>(url, {
       ...options,
@@ -148,41 +118,12 @@ export class HttpClient {
     })
   }
 
-  /**
-   * Make an unauthenticated API request (for health check, etc.)
-   */
-  async requestNoAuth<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const fullEndpoint = this.buildEndpoint(endpoint)
-    const url = `${this.config.url}${fullEndpoint}`
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    }
-
-    return this.doRequest<T>(
-      url,
-      {
-        ...options,
-        headers,
-      },
-      false
-    )
-  }
-
-  /**
-   * Upload a file using multipart/form-data
-   */
+  /** Upload a file as multipart/form-data, with no time limit. */
   async upload<T>(endpoint: string, formData: FormData): Promise<T> {
     const fullEndpoint = this.buildEndpoint(endpoint)
     const url = `${this.config.url}${fullEndpoint}`
     const headers: Record<string, string> = {}
-
-    // Add authentication header
-    if (this.config.apiKey) {
-      headers['X-API-Key'] = this.config.apiKey
-    } else if (this.config.token) {
-      headers['Authorization'] = `Bearer ${this.config.token}`
-    }
+    this.applyAuth(headers)
 
     const lifecycleController = new AbortController()
     this.activeControllers.add(lifecycleController)
@@ -191,14 +132,13 @@ export class HttpClient {
     headers['X-Request-ID'] = trace.id
 
     try {
-      const middlewareRequest: MiddlewareRequest = {
-        url,
+      const response = await this.getFetch()(url, {
+        cache: 'no-store',
         method: 'POST',
         headers,
         body: formData,
         signal: lifecycleController.signal,
-      }
-      const response = await this.executeWithMiddleware(middlewareRequest)
+      })
 
       if (lifecycleController.signal.aborted) {
         throw new GloskiError(0, 'Request cancelled')
@@ -236,10 +176,7 @@ export class HttpClient {
     }
   }
 
-  /**
-   * Upload a file with progress tracking using XMLHttpRequest.
-   * Falls back to regular upload() if XMLHttpRequest is not available.
-   */
+  /** Upload with progress via XMLHttpRequest (fetch cannot report upload progress); falls back to upload(). */
   async uploadWithProgress<T>(
     endpoint: string,
     formData: FormData,
@@ -259,12 +196,8 @@ export class HttpClient {
       xhr.open('POST', url)
       xhr.setRequestHeader('X-Request-ID', trace.id)
 
-      // Add authentication header
-      if (this.config.apiKey) {
-        xhr.setRequestHeader('X-API-Key', this.config.apiKey)
-      } else if (this.config.token) {
-        xhr.setRequestHeader('Authorization', `Bearer ${this.config.token}`)
-      }
+      const auth = this.authHeader()
+      if (auth) xhr.setRequestHeader(auth[0], auth[1])
 
       xhr.upload.onprogress = (event) => {
         onProgress(event.loaded, event.lengthComputable ? event.total : null)
@@ -315,9 +248,7 @@ export class HttpClient {
     })
   }
 
-  /**
-   * Build an authenticated URL for downloads, WebSockets, etc.
-   */
+  /** Authenticated URL for downloads and WebSockets, which cannot set headers. */
   buildAuthUrl(endpoint: string, params: Record<string, string> = {}): string {
     const fullEndpoint = this.buildEndpoint(endpoint)
     const url = new URL(this.config.url)
@@ -326,14 +257,9 @@ export class HttpClient {
     // The URL object will automatically handle the formatting
     url.pathname = `${url.pathname}/${fullEndpoint}`.replace(/\/+/g, '/')
 
-    // Add auth param
-    if (this.config.apiKey) {
-      url.searchParams.set('api_key', this.config.apiKey)
-    } else if (this.config.token) {
-      url.searchParams.set('token', this.config.token)
-    }
+    const auth = this.authQueryParam()
+    if (auth) url.searchParams.set(auth[0], auth[1])
 
-    // Add additional params
     for (const [key, value] of Object.entries(params)) {
       url.searchParams.set(key, value)
     }
@@ -341,48 +267,12 @@ export class HttpClient {
     return url.toString()
   }
 
-  /**
-   * Build a WebSocket URL with authentication
-   */
   buildWebSocketUrl(endpoint: string, params: Record<string, string> = {}): string {
     const httpUrl = this.buildAuthUrl(endpoint, params)
     return httpUrl.replace(/^http/, 'ws')
   }
 
-  /**
-   * Build a middleware chain that ends with the given handler
-   */
-  private buildMiddlewareChain(finalHandler: MiddlewareNext): MiddlewareNext {
-    let handler = finalHandler
-    for (let i = this.middlewares.length - 1; i >= 0; i--) {
-      const mw = this.middlewares[i]
-      const next = handler
-      handler = (req) => mw(req, next)
-    }
-    return handler
-  }
-
-  /**
-   * Execute a fetch call through the middleware chain
-   */
-  private async executeWithMiddleware(request: MiddlewareRequest): Promise<Response> {
-    const fetchFn = this.getFetch()
-    const finalHandler: MiddlewareNext = (req) =>
-      fetchFn(req.url, {
-        cache: 'no-store',
-        method: req.method,
-        headers: req.headers,
-        body: req.body,
-        signal: req.signal,
-      })
-
-    const chain = this.buildMiddlewareChain(finalHandler)
-    return chain(request)
-  }
-
-  /**
-   * Generate cache key for request deduplication
-   */
+  /** Key for GET dedupe: identical concurrent reads share one request. */
   private getCacheKey(url: string, method: string, body?: unknown): string {
     const bodyStr = body ? JSON.stringify(body) : ''
     return `${method}:${url}:${bodyStr}`
@@ -412,14 +302,8 @@ export class HttpClient {
     }
   }
 
-  /**
-   * Internal request method
-   */
-  private async doRequest<T>(
-    url: string,
-    options: RequestOptions & { headers: Record<string, string> },
-    handleAuthErrors = true
-  ): Promise<T> {
+  /** Shared request path behind request(): timeout, dedupe, tracing, error mapping. */
+  private async doRequest<T>(url: string, options: RequestOptions & { headers: Record<string, string> }): Promise<T> {
     const method = options.method || 'GET'
     const cacheKey = this.getCacheKey(url, method, options.body)
     const shouldDedupe = method === 'GET' && !options.signal
@@ -452,14 +336,13 @@ export class HttpClient {
     const requestPromise = (async () => {
       const trace = traceRequest(method, url, options.body)
       try {
-        const middlewareRequest: MiddlewareRequest = {
-          url,
+        const response = await this.getFetch()(url, {
+          cache: 'no-store',
           method,
           headers: { ...options.headers, 'X-Request-ID': trace.id, 'X-Gloski-Client': clientName() },
           body: options.body ? JSON.stringify(options.body) : undefined,
           signal: combined.signal,
-        }
-        const response = await this.executeWithMiddleware(middlewareRequest)
+        })
 
         // Keep the deadline until the body has been read too: a server can
         // answer headers quickly and then stall mid-response.
@@ -468,7 +351,7 @@ export class HttpClient {
         }
         this.handleOnline()
 
-        if (response.status === 401 && handleAuthErrors) {
+        if (response.status === 401) {
           this.callbacks.onUnauthorized?.()
           // Keep the master's own reason ("authentication required") when it gives one.
           const data = await response.json().catch(() => null)
@@ -477,35 +360,35 @@ export class HttpClient {
         }
 
         if (!response.ok) {
-          let errorMessage = `HTTP ${response.status}`
+          let errorText = `HTTP ${response.status}`
           let errorBody: unknown
           let errorCode: string | undefined
           let errorDetails: unknown
           try {
             const data = await response.json()
             errorBody = data
-            errorMessage = data.error || data.message || errorMessage
+            errorText = data.error || data.message || errorText
             errorCode = typeof data.code === 'string' ? data.code : undefined
             errorDetails = data.data
           } catch {
             if (response.statusText) {
-              errorMessage = `${response.status} ${response.statusText}`
+              errorText = `${response.status} ${response.statusText}`
             }
           }
 
           // Only use generic messages as fallback if device didn't provide one
-          if (errorMessage === `HTTP ${response.status}`) {
+          if (errorText === `HTTP ${response.status}`) {
             if (response.status === 404) {
-              errorMessage = `Endpoint not found (404). Make sure you're connecting to a Gloski device.`
+              errorText = `Endpoint not found (404). Make sure you're connecting to a Gloski device.`
             } else if (response.status === 403) {
-              errorMessage = 'Access denied'
+              errorText = 'Access denied'
             } else if (response.status >= 500) {
-              errorMessage = `Server error (${response.status}). The device may be experiencing issues.`
+              errorText = `Server error (${response.status}). The device may be experiencing issues.`
             }
           }
 
           trace.done(response.status, errorBody)
-          throw new GloskiError(response.status, errorMessage, errorCode, errorDetails)
+          throw new GloskiError(response.status, errorText, errorCode, errorDetails)
         }
 
         const json = await response.json().catch(() => undefined)
@@ -554,9 +437,6 @@ export class HttpClient {
     return requestPromise as Promise<T>
   }
 
-  /**
-   * Handle device coming back online
-   */
   private handleOnline(): void {
     if (this.isDisconnected) {
       this.isDisconnected = false
@@ -564,48 +444,10 @@ export class HttpClient {
     }
   }
 
-  /**
-   * Handle device going offline
-   */
   private handleOffline(): void {
     if (!this.isDisconnected) {
       this.isDisconnected = true
       this.callbacks.onOffline?.()
     }
-  }
-}
-
-/**
- * Make a standalone health check request (no client needed)
- */
-export async function checkHealth(
-  url: string,
-  timeout = 5000,
-  apiPrefix = DEFAULT_API_PREFIX
-): Promise<HealthResponse> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), timeout)
-
-  try {
-    const response = await fetch(`${url}${apiPrefix}/health`, {
-      method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-    })
-
-    clearTimeout(timeoutId)
-
-    if (!response.ok) {
-      throw new GloskiError(response.status, `HTTP ${response.status}`)
-    }
-
-    return response.json()
-  } catch (error) {
-    clearTimeout(timeoutId)
-
-    if (error instanceof GloskiError) throw error
-
-    const message = getErrorMessage(error)
-    throw new GloskiError(0, message)
   }
 }

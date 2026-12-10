@@ -5,15 +5,25 @@ import { useTowerOptional, type Script } from '@/shared/tower'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
-interface JobsContextValue {
+/**
+ * Three contexts, split by how often each value changes: a single context
+ * meant every job.updated event re-rendered the form, the list and every
+ * row. Data changes per job event; selection only on clicks; actions are
+ * stable callbacks and never change after mount.
+ */
+interface JobsDataValue {
   jobs: Job[]
   loading: boolean
   error: string
-
-  selectedJob: string | null
   draftScript: Script | null
-  loadScriptIntoRunner: (script: Script | null) => void
+}
 
+interface JobsSelectionValue {
+  selectedJob: string | null
+}
+
+interface JobsActionsValue {
+  loadScriptIntoRunner: (script: Script | null) => void
   startJob: (command: string, cwd?: string, options?: StartJobOptions) => Promise<Job | null>
   stopJob: (id: string) => Promise<void>
   deleteJob: (id: string) => Promise<void>
@@ -22,7 +32,11 @@ interface JobsContextValue {
   refresh: () => Promise<void>
 }
 
-const JobsContext = createContext<JobsContextValue | null>(null)
+type JobsContextValue = JobsDataValue & JobsSelectionValue & JobsActionsValue
+
+const JobsDataContext = createContext<JobsDataValue | null>(null)
+const JobsSelectionContext = createContext<JobsSelectionValue | null>(null)
+const JobsActionsContext = createContext<JobsActionsValue | null>(null)
 
 interface JobsProviderProps {
   children: ReactNode
@@ -196,44 +210,44 @@ export function JobsProvider({ children }: JobsProviderProps) {
     }
   }, [deviceId, wsConnected, subscribeTopic, refresh])
 
-  const value: JobsContextValue = useMemo(
-    () => ({
-      jobs,
-      loading,
-      error,
-      selectedJob,
-      draftScript,
-      loadScriptIntoRunner,
-      startJob,
-      stopJob,
-      deleteJob,
-      selectJob,
-      clearSelectedJob,
-      refresh,
-    }),
-    [
-      jobs,
-      loading,
-      error,
-      selectedJob,
-      draftScript,
-      loadScriptIntoRunner,
-      startJob,
-      stopJob,
-      deleteJob,
-      selectJob,
-      clearSelectedJob,
-      refresh,
-    ]
+  const dataValue: JobsDataValue = useMemo(
+    () => ({ jobs, loading, error, draftScript }),
+    [jobs, loading, error, draftScript]
+  )
+  const selectionValue: JobsSelectionValue = useMemo(() => ({ selectedJob }), [selectedJob])
+  const actionsValue: JobsActionsValue = useMemo(
+    () => ({ loadScriptIntoRunner, startJob, stopJob, deleteJob, selectJob, clearSelectedJob, refresh }),
+    [loadScriptIntoRunner, startJob, stopJob, deleteJob, selectJob, clearSelectedJob, refresh]
   )
 
-  return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>
+  return (
+    <JobsDataContext.Provider value={dataValue}>
+      <JobsSelectionContext.Provider value={selectionValue}>
+        <JobsActionsContext.Provider value={actionsValue}>{children}</JobsActionsContext.Provider>
+      </JobsSelectionContext.Provider>
+    </JobsDataContext.Provider>
+  )
 }
 
-export function useJobs(): JobsContextValue {
-  const context = useContext(JobsContext)
-  if (!context) {
-    throw new Error('useJobs must be used within a JobsProvider.')
-  }
+export function useJobsData(): JobsDataValue {
+  const context = useContext(JobsDataContext)
+  if (!context) throw new Error('useJobsData must be used within a JobsProvider.')
   return context
+}
+
+export function useJobsSelection(): JobsSelectionValue {
+  const context = useContext(JobsSelectionContext)
+  if (!context) throw new Error('useJobsSelection must be used within a JobsProvider.')
+  return context
+}
+
+export function useJobsActions(): JobsActionsValue {
+  const context = useContext(JobsActionsContext)
+  if (!context) throw new Error('useJobsActions must be used within a JobsProvider.')
+  return context
+}
+
+/** Combined view for callers that genuinely need several slices at once. */
+export function useJobs(): JobsContextValue {
+  return { ...useJobsData(), ...useJobsSelection(), ...useJobsActions() }
 }

@@ -7,11 +7,13 @@ import { Card } from '@/ui/card'
 import { ArrowDownToLine, ChevronUp, Copy, Loader2, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
-import { useJobs } from '../context'
+import { useJobsActions, useJobsData, useJobsSelection } from '../context'
 
 export function JobLogs() {
   const { deviceId } = useDevice()
-  const { jobs, selectedJob, clearSelectedJob } = useJobs()
+  const { jobs } = useJobsData()
+  const { selectedJob } = useJobsSelection()
+  const { clearSelectedJob } = useJobsActions()
   const { text, totalBytes, hasMoreBefore, loading, loadingOlder, error, loadOlder, jumpToLatest } = useJobLogStream(
     deviceId,
     selectedJob

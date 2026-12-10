@@ -1,6 +1,7 @@
 import type { SystemStats } from '@/shared/api'
 import type { LiveStatsSample } from '../hooks/useDeviceStats'
-import { MetricsChart, ProgressBar, StatusDot, type StatusTone } from '@/shared/components'
+import { ProgressBar, StatusDot, type StatusTone } from '@/shared/components'
+import { MetricsChart } from '@/shared/components/MetricsChart'
 import {
   chartCeiling,
   chartTimeRange,
@@ -15,7 +16,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/ui/card'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs'
 import { Activity, Cpu, HardDrive, MemoryStick, Network, Server } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { ConditionsCard } from './ConditionsCard'
+import { EventsCard } from './EventsCard'
+import { ProcessesCard } from './ProcessesCard'
 
 const toneText: Record<StatusTone, string> = {
   success: 'text-success',
@@ -32,6 +36,7 @@ interface OverviewProps {
   connected: boolean
   history?: MetricSample[]
   historyError?: string | null
+  onDiagnose?: (deviceId: string) => void
 }
 
 const metric = {
@@ -43,15 +48,38 @@ const metric = {
   disk: (mount: string) => `disk:${mount}`,
 }
 
+const SAMPLE_INTERVAL_MS = 30 * 1000
+
+// Module-level formatters: inline closures here invalidated MetricsChart's
+// options memo on every render (i.e. every live stats tick).
+const formatTwoDecimals = (value: number) => value.toFixed(2)
+const formatBytesPerSecond = (value: number) => `${formatBytes(value)}/s`
+
 function usageTone(percent: number): StatusTone {
   if (percent > 85) return 'destructive'
   if (percent > 65) return 'warning'
   return 'success'
 }
 
-export function Overview({ device, stats, liveSamples = [], connected, history = [], historyError }: OverviewProps) {
+export function Overview({
+  device,
+  stats,
+  liveSamples = [],
+  connected,
+  history = [],
+  historyError,
+  onDiagnose,
+}: OverviewProps) {
   const [selectedMount, setSelectedMount] = useState<string>('')
   const [chartRange, setChartRange] = useState<ChartRange>('5m')
+  const [chartTab, setChartTab] = useState<'cpu' | 'memory' | 'disk' | 'load' | 'network'>('cpu')
+
+  // Health issues deep-link here (`#processes`): jump to the card.
+  useEffect(() => {
+    if (window.location.hash === '#processes') {
+      document.getElementById('processes')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [])
 
   const usableDisks = useMemo(() => {
     const list = (stats?.disks ?? []).filter((d) => d.total > 0)
@@ -82,6 +110,44 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
     return byMetric
   }, [history])
 
+  // End the window at the newest sample so a live chart advances with the
+  // stream and a cached snapshot still shows its last few minutes. Memoized
+  // with the series below: this used to re-merge, re-gap-fill and re-parse
+  // dates for all six charts on every live stats tick.
+  const anchorMs = useMemo(
+    () =>
+      liveSamples.length > 0
+        ? Date.parse(liveSamples[liveSamples.length - 1].ts)
+        : history.length > 0
+          ? Date.parse(history[history.length - 1].ts)
+          : 0,
+    [liveSamples, history]
+  )
+  const timeRange = useMemo(() => chartTimeRange(chartRange, anchorMs), [chartRange, anchorMs])
+
+  const series = useMemo(() => {
+    const build = (metricName: string, pick: (s: SystemStats) => number | null) =>
+      fillGaps(
+        mergeLivePoints(seriesByMetric.get(metricName) ?? [], liveSamples, pick, chartRange, anchorMs),
+        SAMPLE_INTERVAL_MS,
+        500
+      )
+    return {
+      cpu: build(metric.cpu, (s) => s.cpu.usage_percent),
+      memory: build(metric.memory, (s) => s.memory.used_percent),
+      load: build(metric.load, (s) => s.load_avg.load1),
+      rx: build(metric.rx, (s) => s.network.rx_rate),
+      tx: build(metric.tx, (s) => s.network.tx_rate),
+      disk: activeDisk
+        ? build(metric.disk(activeDisk.mount_point), (s) => {
+            const found = s.disks?.find((d) => d.mount_point === activeDisk.mount_point)
+            return found ? found.used_percent : null
+          })
+        : [],
+    }
+  }, [seriesByMetric, liveSamples, chartRange, anchorMs, activeDisk])
+  const { cpu: cpuHistory, memory: memoryHistory, load: loadHistory, rx: rxHistory, tx: txHistory, disk: diskHistory } = series
+
   if (!stats) {
     return (
       <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
@@ -92,72 +158,8 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
 
   const cpu = stats.cpu.usage_percent
   const memory = stats.memory.used_percent
-  const sampleInterval = 30 * 1000
   const online = device.status === 'online'
   const isLive = online && connected
-  // End the window at the newest sample so a live chart advances with the
-  // stream and a cached snapshot still shows its last few minutes.
-  const anchorMs =
-    liveSamples.length > 0
-      ? Date.parse(liveSamples[liveSamples.length - 1].ts)
-      : history.length > 0
-        ? Date.parse(history[history.length - 1].ts)
-        : 0
-  const timeRange = chartTimeRange(chartRange, anchorMs)
-
-  const cpuHistory = fillGaps(
-    mergeLivePoints(
-      seriesByMetric.get(metric.cpu) ?? [],
-      liveSamples,
-      (s) => s.cpu.usage_percent,
-      chartRange,
-      anchorMs
-    ),
-    sampleInterval,
-    500
-  )
-  const memoryHistory = fillGaps(
-    mergeLivePoints(
-      seriesByMetric.get(metric.memory) ?? [],
-      liveSamples,
-      (s) => s.memory.used_percent,
-      chartRange,
-      anchorMs
-    ),
-    sampleInterval,
-    500
-  )
-  const loadHistory = fillGaps(
-    mergeLivePoints(seriesByMetric.get(metric.load) ?? [], liveSamples, (s) => s.load_avg.load1, chartRange, anchorMs),
-    sampleInterval,
-    500
-  )
-  const rxHistory = fillGaps(
-    mergeLivePoints(seriesByMetric.get(metric.rx) ?? [], liveSamples, (s) => s.network.rx_rate, chartRange, anchorMs),
-    sampleInterval,
-    500
-  )
-  const txHistory = fillGaps(
-    mergeLivePoints(seriesByMetric.get(metric.tx) ?? [], liveSamples, (s) => s.network.tx_rate, chartRange, anchorMs),
-    sampleInterval,
-    500
-  )
-  const diskHistory = activeDisk
-    ? fillGaps(
-        mergeLivePoints(
-          seriesByMetric.get(metric.disk(activeDisk.mount_point)) ?? [],
-          liveSamples,
-          (s) => {
-            const found = s.disks?.find((d) => d.mount_point === activeDisk.mount_point)
-            return found ? found.used_percent : null
-          },
-          chartRange,
-          anchorMs
-        ),
-        sampleInterval,
-        500
-      )
-    : []
 
   const interfaces = (stats.network.interfaces ?? []).filter((iface) => iface.name !== 'lo')
   const perCore = stats.cpu.per_core ?? []
@@ -187,8 +189,30 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
         </Tabs>
       </div>
 
-      {/* Single unified view per metric: live value + details + history chart */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <ConditionsCard deviceId={device.id} deviceStatus={device.status} onDiagnose={onDiagnose} />
+
+      {/* One usage chart at a time: live value + details + history chart. */}
+      <Tabs value={chartTab} onValueChange={(v) => setChartTab(v as typeof chartTab)}>
+        <TabsList>
+          <TabsTrigger value="cpu" className="px-2.5 text-xs">
+            CPU
+          </TabsTrigger>
+          <TabsTrigger value="memory" className="px-2.5 text-xs">
+            Memory
+          </TabsTrigger>
+          <TabsTrigger value="disk" className="px-2.5 text-xs">
+            Disk
+          </TabsTrigger>
+          <TabsTrigger value="load" className="px-2.5 text-xs">
+            Load
+          </TabsTrigger>
+          <TabsTrigger value="network" className="px-2.5 text-xs">
+            Network
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {chartTab === 'cpu' && (
         <MetricsChart
           title="CPU Usage"
           icon={<Cpu className="size-3.5" />}
@@ -198,7 +222,7 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
           color="hsl(221, 83%, 53%)"
           unit="%"
           currentValue={cpu}
-          subtitle={`${stats.cpu.cores} cores · usr ${stats.cpu.user.toFixed(0)}% · sys ${stats.cpu.system.toFixed(0)}%${stats.cpu.iowait > 0.5 ? ` · io ${stats.cpu.iowait.toFixed(0)}%` : ''}`}
+          subtitle={`${stats.cpu.cores} cores · usr ${stats.cpu.user.toFixed(0)}% · sys ${stats.cpu.system.toFixed(0)}%${stats.cpu.iowait > 0.5 ? ` · io ${stats.cpu.iowait.toFixed(0)}%` : ''} · warn >85%`}
           headerExtra={
             perCore.length > 0 ? (
               <div className="flex items-end gap-0.5 h-3.5" title="Per-core utilization">
@@ -221,7 +245,9 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
             ) : undefined
           }
         />
+      )}
 
+      {chartTab === 'memory' && (
         <MetricsChart
           title="Memory Usage"
           icon={<MemoryStick className="size-3.5" />}
@@ -231,7 +257,7 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
           color="hsl(142, 71%, 45%)"
           unit="%"
           currentValue={memory}
-          subtitle={`${formatBytes(stats.memory.used)} / ${formatBytes(stats.memory.total)} · ${formatBytes(stats.memory.available)} avail`}
+          subtitle={`${formatBytes(stats.memory.used)} / ${formatBytes(stats.memory.total)} · ${formatBytes(stats.memory.available)} avail · warn >90%`}
           headerExtra={
             stats.swap.total > 0 ? (
               <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
@@ -245,7 +271,9 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
             ) : undefined
           }
         />
+      )}
 
+      {chartTab === 'disk' && (
         <MetricsChart
           title="Disk Usage"
           icon={<HardDrive className="size-3.5" />}
@@ -283,7 +311,9 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
             ) : undefined
           }
         />
+      )}
 
+      {chartTab === 'load' && (
         <MetricsChart
           title="Load Average (1m)"
           icon={<Activity className="size-3.5" />}
@@ -294,13 +324,16 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
           unit=""
           max={loadCeiling}
           currentValue={stats.load_avg.load1}
-          formatValue={(v) => v.toFixed(2)}
+          formatValue={formatTwoDecimals}
           neutralTone
           subtitle={`5m ${stats.load_avg.load5.toFixed(2)} · 15m ${stats.load_avg.load15.toFixed(2)} · ${stats.processes} procs`}
         />
+      )}
 
-        <MetricsChart
-          title="Network In"
+      {chartTab === 'network' && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <MetricsChart
+            title="Network In"
           icon={<Network className="size-3.5" />}
           data={rxHistory}
           dataKey="value"
@@ -308,7 +341,7 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
           color="hsl(199, 89%, 48%)"
           unit="B/s"
           currentValue={stats.network.rx_rate}
-          formatValue={(value) => `${formatBytes(value)}/s`}
+          formatValue={formatBytesPerSecond}
           max={chartCeiling(rxHistory, 1024)}
           neutralTone
           subtitle={`total ${formatBytes(stats.network.total_rx)}`}
@@ -323,12 +356,15 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
           color="hsl(262, 83%, 58%)"
           unit="B/s"
           currentValue={stats.network.tx_rate}
-          formatValue={(value) => `${formatBytes(value)}/s`}
+          formatValue={formatBytesPerSecond}
           max={chartCeiling(txHistory, 1024)}
           neutralTone
-          subtitle={`total ${formatBytes(stats.network.total_tx)}`}
-        />
-      </div>
+            subtitle={`total ${formatBytes(stats.network.total_tx)}`}
+          />
+        </div>
+      )}
+
+      <ProcessesCard deviceId={device.id} online={online} />
 
       {/* Dedicated Disks & Filesystems breakdown */}
       <Card className="gap-0 overflow-hidden py-0">
@@ -453,6 +489,8 @@ export function Overview({ device, stats, liveSamples = [], connected, history =
           </div>
         </Card>
       </div>
+
+      <EventsCard deviceId={device.id} deviceStatus={device.status} onDiagnose={onDiagnose} />
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import type { DeviceClient } from '@/shared/lib/device'
+import type { DeviceClient } from '@/shared/lib/device-client'
 import { GloskiError, unwrap, type ListResponse } from '@/shared/api'
 import { useCallback, useEffect, useRef, useState } from 'react'
 

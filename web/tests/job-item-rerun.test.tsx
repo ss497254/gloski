@@ -11,6 +11,13 @@ const startJob = mock(async () => null)
 const selectJob = mock(() => {})
 
 mock.module('@/features/jobs/context', () => ({
+  useJobsSelection: () => ({ selectedJob: null }),
+  useJobsActions: () => ({
+    selectJob,
+    startJob,
+    stopJob: mock(),
+    deleteJob: mock(),
+  }),
   useJobs: () => ({
     selectedJob: null,
     selectJob,

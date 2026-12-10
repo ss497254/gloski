@@ -3,13 +3,14 @@ import { Button } from '@/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/ui/tabs'
 import { RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useJobs } from '../context'
+import { useJobsActions, useJobsData } from '../context'
 import { JobItem } from './JobItem'
 
 type JobFilter = 'all' | 'running' | 'failed'
 
 export function JobList() {
-  const { jobs, loading, refresh } = useJobs()
+  const { jobs, loading } = useJobsData()
+  const { refresh } = useJobsActions()
   const [filter, setFilter] = useState<JobFilter>('all')
   const [query, setQuery] = useState('')
 

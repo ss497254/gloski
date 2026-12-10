@@ -1,5 +1,3 @@
-import { formatBytes } from '@/shared/lib/utils'
-
 export type FileType = 'image' | 'video' | 'audio' | 'code' | 'pdf' | 'text' | 'binary'
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp', 'avif'])
@@ -140,27 +138,8 @@ export function getFileType(filename: string): FileType {
 }
 
 /**
- * Check if a file can be previewed as text (code or plain text)
- */
-export function isTextFile(filename: string): boolean {
-  const type = getFileType(filename)
-  return type === 'code' || type === 'text'
-}
-
-/**
- * Check if a file can be previewed at all
- */
-export function isPreviewable(filename: string): boolean {
-  const type = getFileType(filename)
-  return type !== 'binary'
-}
-
-/**
  * Check if a file should show a large file warning
  */
 export function shouldWarnLargeFile(size: number): boolean {
   return size > LARGE_FILE_THRESHOLD
 }
-
-/** Same byte formatting as the rest of the dashboard, with one decimal. */
-export const formatFileSize = (bytes: number): string => formatBytes(bytes, 1)

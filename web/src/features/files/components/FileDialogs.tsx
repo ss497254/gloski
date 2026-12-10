@@ -15,6 +15,67 @@ import { Label } from '@/ui/label'
 import type { FileEntry } from '@/shared/api'
 import type { PendingPaste } from '../hooks/useFileOperations'
 
+interface NameDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: string
+  description: string
+  label: string
+  inputId: string
+  placeholder: string
+  name: string
+  onNameChange: (name: string) => void
+  submitLabel: string
+  onSubmit: () => void
+  submitDisabled?: boolean
+}
+
+/** One text field and Cancel/Submit, shared by create-folder, create-file and rename. Enter submits. */
+function NameDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  label,
+  inputId,
+  placeholder,
+  name,
+  onNameChange,
+  submitLabel,
+  onSubmit,
+  submitDisabled = false,
+}: NameDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <Label htmlFor={inputId} className="sr-only">
+          {label}
+        </Label>
+        <Input
+          id={inputId}
+          placeholder={placeholder}
+          value={name}
+          onChange={(e) => onNameChange(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && onSubmit()}
+          autoFocus
+        />
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button onClick={onSubmit} disabled={submitDisabled}>
+            {submitLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 interface NewFolderDialogProps {
   open: boolean
   name: string
@@ -25,31 +86,19 @@ interface NewFolderDialogProps {
 
 export function NewFolderDialog({ open, name, onOpenChange, onNameChange, onCreate }: NewFolderDialogProps) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Create New Folder</DialogTitle>
-          <DialogDescription>Enter a name for the new folder</DialogDescription>
-        </DialogHeader>
-        <Label htmlFor="new-folder-name" className="sr-only">
-          Folder name
-        </Label>
-        <Input
-          id="new-folder-name"
-          placeholder="Folder name"
-          value={name}
-          onChange={(e) => onNameChange(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && onCreate()}
-          autoFocus
-        />
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button onClick={onCreate}>Create</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <NameDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Create New Folder"
+      description="Enter a name for the new folder"
+      label="Folder name"
+      inputId="new-folder-name"
+      placeholder="Folder name"
+      name={name}
+      onNameChange={onNameChange}
+      submitLabel="Create"
+      onSubmit={onCreate}
+    />
   )
 }
 
@@ -63,31 +112,19 @@ interface NewFileDialogProps {
 
 export function NewFileDialog({ open, name, onOpenChange, onNameChange, onCreate }: NewFileDialogProps) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Create New File</DialogTitle>
-          <DialogDescription>Enter a name for the new file</DialogDescription>
-        </DialogHeader>
-        <Label htmlFor="new-file-name" className="sr-only">
-          File name
-        </Label>
-        <Input
-          id="new-file-name"
-          placeholder="File name (e.g., index.ts)"
-          value={name}
-          onChange={(e) => onNameChange(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && onCreate()}
-          autoFocus
-        />
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button onClick={onCreate}>Create</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <NameDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Create New File"
+      description="Enter a name for the new file"
+      label="File name"
+      inputId="new-file-name"
+      placeholder="File name (e.g., index.ts)"
+      name={name}
+      onNameChange={onNameChange}
+      submitLabel="Create"
+      onSubmit={onCreate}
+    />
   )
 }
 
@@ -134,33 +171,20 @@ export function RenameDialog({ entry, name, onClose, onNameChange, onRename }: R
   }
 
   return (
-    <Dialog open={!!entry} onOpenChange={() => onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Rename {entry?.type === 'directory' ? 'Folder' : 'File'}</DialogTitle>
-          <DialogDescription>Enter a new name for "{entry?.name}"</DialogDescription>
-        </DialogHeader>
-        <Label htmlFor="rename-name" className="sr-only">
-          New name
-        </Label>
-        <Input
-          id="rename-name"
-          placeholder="New name"
-          value={name}
-          onChange={(e) => onNameChange(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleRename()}
-          autoFocus
-        />
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={handleRename} disabled={!name.trim() || name === entry?.name}>
-            Rename
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <NameDialog
+      open={!!entry}
+      onOpenChange={() => onClose()}
+      title={`Rename ${entry?.type === 'directory' ? 'Folder' : 'File'}`}
+      description={`Enter a new name for "${entry?.name}"`}
+      label="New name"
+      inputId="rename-name"
+      placeholder="New name"
+      name={name}
+      onNameChange={onNameChange}
+      submitLabel="Rename"
+      onSubmit={handleRename}
+      submitDisabled={!name.trim() || name === entry?.name}
+    />
   )
 }
 

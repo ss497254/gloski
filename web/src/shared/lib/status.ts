@@ -1,4 +1,4 @@
-import type { DiagnosisStatus } from '@/shared/tower/types'
+import type { DiagnosisStatus, FleetDevice } from '@/shared/tower/types'
 import { formatRelativeTime } from './utils'
 
 export type StatusTone = 'success' | 'warning' | 'info' | 'destructive' | 'muted'
@@ -36,9 +36,7 @@ export function statusTone(status: string): StatusTone {
 }
 
 /** Badge colour for a script target's status, shared by the Scripts page and the device service list. */
-export function targetBadgeVariant(
-  status: string
-): 'success' | 'warning' | 'info' | 'destructive' | 'secondary' {
+export function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'destructive' | 'secondary' {
   switch (status) {
     case 'running':
       return 'success'
@@ -96,6 +94,32 @@ export function healthStatusText(args: {
     return { text: `health ok · checked ${formatRelativeTime(args.lastHealthAt)}`, failing: false }
   }
   return { text: 'health not checked yet', failing: false }
+}
+
+/**
+ * Desired-vs-actual for a device's agent, one line: what the master
+ * wants ("agent running") beside what is actual ("connected · vX" or
+ * "offline — <reason>"). Null when the master manages nothing here.
+ */
+export function agentWantedLine(
+  device: Pick<FleetDevice, 'status' | 'managed' | 'master' | 'version' | 'deployment' | 'offline_reason'>
+): string | null {
+  const deployStatus = device.deployment?.status
+  if (!device.master && !device.managed && !deployStatus) return null
+  const wanted = device.master
+    ? 'local agent'
+    : deployStatus === 'stopped'
+      ? 'agent stopped'
+      : deployStatus === 'pending' || deployStatus === 'uploading' || deployStatus === 'starting'
+        ? 'installing agent'
+        : deployStatus === 'failed'
+          ? 'agent running (last install failed)'
+          : 'agent running'
+  const actual =
+    device.status === 'online'
+      ? `connected${device.version ? ` · v${device.version}` : ''}`
+      : `offline${device.offline_reason ? ` — ${device.offline_reason}` : ''}`
+  return `Wanted: ${wanted} · Actual: ${actual}`
 }
 
 /** Solid fills for small status marks (matrix blocks, legend dots) that must be readable at a glance. */

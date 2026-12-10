@@ -1,10 +1,10 @@
 import { unwrap, type CopyMode, type CopyResult, type FileEntry, type PinnedFolder } from '@/shared/api'
-import type { DeviceClient } from '@/shared/lib/device'
+import type { DeviceClient } from '@/shared/lib/device-client'
 import { errorMessage } from '@/shared/lib/errors'
 import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
 import { clipboardAfterPaste, describeItems, pasteBlockReason, pasteMode } from '../lib/clipboard'
-import { getParentPath, joinPath } from '../lib/file-utils'
+import { getParentPath, joinPath } from '../lib/paths'
 import { useFilesStore, type PaneId } from '../stores/files'
 import { usePaste, type PasteRequest, type PendingPaste } from './usePaste'
 

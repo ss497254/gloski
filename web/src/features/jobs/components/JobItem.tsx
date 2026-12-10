@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { Job } from '@/shared/api'
 import { useDevice } from '@/shared/context'
 import { formatRelativeTime } from '@/shared/lib/utils'
@@ -8,7 +9,7 @@ import { Button } from '@/ui/button'
 import { Card, CardContent } from '@/ui/card'
 import { RotateCcw, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { useJobs } from '../context'
+import { useJobsActions, useJobsSelection } from '../context'
 import { reportRunResult } from '../lib/script-run'
 
 interface JobItemProps {
@@ -35,9 +36,10 @@ function jobDuration(job: Job): string {
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 }
 
-export function JobItem({ job }: JobItemProps) {
+function JobItemComponent({ job }: JobItemProps) {
   const { deviceId } = useDevice()
-  const { selectedJob, selectJob, startJob, stopJob, deleteJob } = useJobs()
+  const { selectedJob } = useJobsSelection()
+  const { selectJob, startJob, stopJob, deleteJob } = useJobsActions()
   const isRunning = job.status === 'running' || job.status === 'pending'
   const duration = jobDuration(job)
 
@@ -139,3 +141,7 @@ export function JobItem({ job }: JobItemProps) {
     </Card>
   )
 }
+
+// Memoized: the jobs array is rebuilt on every WS event, but unchanged
+// jobs keep object identity, so only the changed row re-renders.
+export const JobItem = memo(JobItemComponent)

@@ -5,7 +5,28 @@ import { Card } from '@/ui/card'
 import { timestampedChartPoints } from '@/shared/lib/chart'
 import { cn } from '@/shared/lib/utils'
 
-ChartJS.register(LinearScale, PointElement, LineElement, Filler)
+// Registration is deferred to first render (ensureChartReady below): a
+// top-level register() is a module side effect that stops Rollup from
+// tree-shaking this module out of the entry graph when eager layouts import
+// only StatusDot from the shared barrel — chart.js is ~200KB of the preload.
+let chartReady = false
+function ensureChartReady() {
+  if (chartReady) return
+  chartReady = true
+  ChartJS.register(LinearScale, PointElement, LineElement, Filler)
+  ensureThemeObserver()
+}
+
+let themeObserverStarted = false
+function ensureThemeObserver() {
+  if (themeObserverStarted || typeof document === 'undefined') return
+  themeObserverStarted = true
+  updateCachedThemeColor()
+  new MutationObserver(() => updateCachedThemeColor()).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class'],
+  })
+}
 
 // ============================================================================
 // Types
@@ -107,13 +128,6 @@ function updateCachedThemeColor() {
   const isDark = document.documentElement.classList.contains('dark')
   cachedThemeColor = isDark ? 'rgba(255, 255, 255, 0.6)' : 'rgba(0, 0, 0, 0.6)'
 }
-updateCachedThemeColor()
-if (typeof document !== 'undefined') {
-  new MutationObserver(() => updateCachedThemeColor()).observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['class'],
-  })
-}
 function getThemeAwareColor(): string {
   return cachedThemeColor
 }
@@ -163,6 +177,7 @@ export const MetricsChart = memo(function MetricsChart({
   timeRange,
   className,
 }: MetricsChartProps) {
+  ensureChartReady()
   // Calculate statistics
   const stats = useMemo(() => {
     if (data.length === 0) {

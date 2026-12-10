@@ -1,7 +1,8 @@
 import type { TerminalConnection } from '@/shared/api'
 import { EmptyState, TouchKeys } from '@/shared/components'
-import type { DeviceClient } from '@/shared/lib/device'
+import type { DeviceClient } from '@/shared/lib/device-client'
 import { ctrlByte } from '@/shared/lib/ctrl-key'
+import { ensureNerdFontStylesheet } from '@/shared/lib/nerd-font'
 import { getTerminalConfig, getTerminalTheme } from '@/shared/lib/terminal-options'
 import { useTower } from '@/shared/tower'
 import { Badge } from '@/ui/badge'
@@ -39,6 +40,7 @@ const MIN_HEIGHT = 140
  * the session ends as soon as the drawer closes.
  */
 export function TerminalDrawer({ cwd, sessionId, onClose, device }: TerminalDrawerProps) {
+  ensureNerdFontStylesheet()
   const deviceId = device.id
   const { devices } = useTower()
   const client = useMemo(() => device.getClient(), [device])
@@ -141,19 +143,33 @@ export function TerminalDrawer({ cwd, sessionId, onClose, device }: TerminalDraw
   }, [client, sessionId])
 
   useEffect(() => {
-    const handleResize = () => {
+    // Coalesced like TerminalPage: one fit per frame during a window/drag
+    // resize, and the agent is only told when the size actually changed.
+    let frame = 0
+    let lastCols = -1
+    let lastRows = -1
+    const fit = () => {
+      frame = 0
       const instance = instanceRef.current
       if (!instance) return
       instance.fitAddon.fit()
-      instance.connection.resize(instance.terminal.cols, instance.terminal.rows)
+      if (instance.terminal.cols !== lastCols || instance.terminal.rows !== lastRows) {
+        lastCols = instance.terminal.cols
+        lastRows = instance.terminal.rows
+        instance.connection.resize(lastCols, lastRows)
+      }
     }
-    window.addEventListener('resize', handleResize)
+    const schedule = () => {
+      if (frame === 0) frame = requestAnimationFrame(fit)
+    }
+    window.addEventListener('resize', schedule)
     const viewport = viewportRef.current
-    const observer = viewport && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null
+    const observer = viewport && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     if (viewport && observer) observer.observe(viewport)
     return () => {
-      window.removeEventListener('resize', handleResize)
+      window.removeEventListener('resize', schedule)
       observer?.disconnect()
+      if (frame !== 0) cancelAnimationFrame(frame)
     }
   }, [isOnline])
 

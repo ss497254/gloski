@@ -3,11 +3,12 @@ import { useTowerOptional } from '@/shared/tower'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { CircleAlert } from 'lucide-react'
 import { DeviceServicesSection, JobForm, JobList, JobLogs } from '../components'
-import { JobsProvider, useJobs } from '../context'
+import { JobsProvider, useJobsData, useJobsSelection } from '../context'
 
 function JobsContent() {
   const { deviceId } = useDevice()
-  const { error, selectedJob } = useJobs()
+  const { error } = useJobsData()
+  const { selectedJob } = useJobsSelection()
   const fleetDevice = useTowerOptional()?.devices.find((d) => d.id === deviceId)
   const offline = Boolean(fleetDevice && fleetDevice.status !== 'online')
 

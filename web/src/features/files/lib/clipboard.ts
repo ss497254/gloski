@@ -1,6 +1,6 @@
 import type { CopyMode, CopyResult } from '@/shared/api'
 import type { PaneId } from '../stores/files'
-import { getParentPath } from './file-utils'
+import { getParentPath } from './paths'
 
 /**
  * The files clipboard (pattern from @cubone/react-file-manager, MIT): Copy or

@@ -1,6 +1,6 @@
 import { listLogs, type LogEntry, type LogQuery } from '@/shared/tower'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { LOG_PAGE_SIZE, mergeNewest } from '../lib/logs'
+import { LOG_PAGE_SIZE, MAX_LOG_ENTRIES, mergeNewest } from '../lib/logs'
 
 const LIVE_REFRESH_MS = 3000
 
@@ -60,9 +60,15 @@ export function useLogs(filters: LogFilters, live: boolean) {
     busyRefresh.current = true
     const current = generation.current
     try {
-      const page = await fetchPage()
+      // Delta fetch: only lines after the newest shown come back (oldest
+      // first); reverse to the newest-first order mergeNewest expects.
+      const topId = entriesRef.current[0]?.id
+      const page = topId
+        ? await listLogs({ device, source, level, trace, q, kind, code, after: topId, limit: LOG_PAGE_SIZE })
+        : await fetchPage()
       if (current !== generation.current) return
-      setEntries((shown) => mergeNewest(shown, page))
+      const fresh = topId ? [...page].reverse() : page
+      setEntries((shown) => mergeNewest(shown, fresh))
       setError(null)
     } catch (err) {
       if (current !== generation.current) return
@@ -70,7 +76,7 @@ export function useLogs(filters: LogFilters, live: boolean) {
     } finally {
       busyRefresh.current = false
     }
-  }, [fetchPage])
+  }, [fetchPage, device, source, level, trace, q, kind, code])
 
   useEffect(() => {
     if (!live) return
@@ -87,8 +93,8 @@ export function useLogs(filters: LogFilters, live: boolean) {
     try {
       const page = await fetchPage(shown[shown.length - 1].id)
       if (current !== generation.current) return
-      setEntries((now) => [...now, ...page])
-      setHasOlder(page.length >= LOG_PAGE_SIZE)
+      setEntries((now) => [...now, ...page].slice(0, MAX_LOG_ENTRIES))
+      setHasOlder(page.length >= LOG_PAGE_SIZE && shown.length + page.length < MAX_LOG_ENTRIES)
     } catch (err) {
       if (current === generation.current) setError(err instanceof Error ? err.message : 'Failed to load older logs')
     } finally {

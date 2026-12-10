@@ -31,7 +31,13 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('monaco-editor') || id.includes('@monaco-editor')) {
+          if (id.includes('vite/preload-helper')) {
+            // The preload helper must land in vendor, not in a lazy feature
+            // chunk: the entry imports it statically, and wherever it lives
+            // gets modulepreloaded with the entry (this once dragged the
+            // whole Monaco chunk into first load).
+            return 'vendor'
+          } else if (id.includes('monaco-editor') || id.includes('@monaco-editor')) {
             // Monaco is large and desktop-only; keep it out of the shared
             // vendor chunk so the lazy editor import is the only loader.
             return 'vendor.monaco'
@@ -43,10 +49,11 @@ export default defineConfig({
             return 'vendor.lezer'
           } else if (id.includes('node_modules')) {
             return 'vendor'
-          } else if (id.includes('src/features/')) {
-            const featureName = id.split('src/features/')[1].split('/')[0] ?? '[fix-me]'
-            return 'feature_' + featureName
           }
+          // No per-feature grouping: it dragged each feature's whole chunk
+          // into the entry preload list whenever any one file in the feature
+          // was imported eagerly (layouts import devices/files pieces).
+          // Rollup's own splitting on the lazy route boundaries is smaller.
         },
       },
     },

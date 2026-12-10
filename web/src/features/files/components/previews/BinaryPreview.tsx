@@ -1,6 +1,6 @@
 import { Download, FileQuestion, FileText } from 'lucide-react'
 import { Button } from '@/ui/button'
-import { formatFileSize } from '../../lib/file-types'
+import { formatBytes } from '@/shared/lib/utils'
 
 interface BinaryPreviewProps {
   filename: string
@@ -22,7 +22,7 @@ export function BinaryPreview({ filename, size, onDownload, onOpenAsText }: Bina
       <div className="text-sm text-muted-foreground">
         <span className="font-medium">{filename}</span>
         <span className="mx-2">-</span>
-        <span>{formatFileSize(size)}</span>
+        <span>{formatBytes(size)}</span>
       </div>
 
       <div className="mt-2 flex flex-wrap justify-center gap-2">

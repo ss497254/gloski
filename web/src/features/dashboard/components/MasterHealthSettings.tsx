@@ -1,23 +1,17 @@
 import { StatusMark } from '@/shared/components'
+import { copyText } from '@/shared/lib/clipboard'
+import { diagnosisAlertClass, statusTone } from '@/shared/lib/status'
 import { cn, formatRelativeTime } from '@/shared/lib/utils'
 import { useMasterHealth } from '@/shared/tower'
-import type { DiagnosisStatus, SelfTestResult } from '@/shared/tower/types'
+import type { SelfTestResult } from '@/shared/tower/types'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
 import { Spinner } from '@/ui/spinner'
 import { ChevronDown, Copy, RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
-import { toast } from 'sonner'
-import { HealthLine, StatusIcon } from './HealthLine'
+import { HealthLine } from './HealthLine'
 import { countStatus, groupSections, sectionSummary, sectionTone } from './master-health-utils'
-
-const toneClasses: Record<DiagnosisStatus, string> = {
-  ok: 'border-success/30 bg-success/5',
-  warning: 'border-warning/30 bg-warning/5',
-  critical: 'border-destructive/30 bg-destructive/5',
-  skipped: 'border-border bg-muted/30',
-}
 
 function verdict(result: SelfTestResult): string {
   switch (result.status) {
@@ -53,12 +47,7 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
         '',
       ]),
     ]
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'))
-      toast.success('Report copied')
-    } catch {
-      toast.error('Could not copy the report')
-    }
+    await copyText(lines.join('\n'), 'Report copied', 'Could not copy the report')
   }
 
   return (
@@ -94,9 +83,9 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
         <Alert
           role={result.status === 'warning' || result.status === 'critical' ? 'alert' : 'status'}
           variant={result.status === 'critical' ? 'destructive' : result.status === 'warning' ? 'warning' : 'default'}
-          className={cn('items-start', toneClasses[result.status])}
+          className={cn('items-start', diagnosisAlertClass[result.status])}
         >
-          <StatusIcon status={result.status} />
+          <StatusMark tone={statusTone(result.status)} />
           <div className="min-w-0">
             <p className="text-sm font-medium text-foreground">{verdict(result)}</p>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -124,7 +113,7 @@ export function MasterHealthSettings({ embedded = false }: { embedded?: boolean 
                 </summary>
                 <ul className="divide-y divide-border/70 border-t border-border">
                   {section.lines.map((line) => (
-                    <HealthLine key={line.key} line={line} />
+                    <HealthLine key={line.key} line={line} onDone={() => void refresh()} />
                   ))}
                 </ul>
               </details>
