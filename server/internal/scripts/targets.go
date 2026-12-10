@@ -90,7 +90,7 @@ func (s *Store) SetTargetDesiredState(scriptID, deviceID, desiredState string, r
 		res, err := s.db.Exec(`
 			UPDATE script_targets
 			SET desired_state = ?, consecutive_failures = 0, next_restart_at = NULL, last_error = '',
-			    health_failures = 0, health_error = ''
+			    health_failures = 0, health_error = '', last_health_at = NULL
 			WHERE script_id = ? AND device_id = ?`,
 			desiredState, scriptID, deviceID)
 		if err != nil {

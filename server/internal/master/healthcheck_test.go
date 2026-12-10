@@ -92,6 +92,9 @@ func TestHealthcheckFailuresRestartAtThreshold(t *testing.T) {
 	if after2.HealthError != "port 8080 closed" {
 		t.Fatalf("last failure reason lost after restart: %+v", after2)
 	}
+	if after2.LastHealthAt == nil {
+		t.Fatalf("last health check time lost after restart: %+v", after2)
+	}
 }
 
 func TestHealthcheckNeverPolicyOnlyReports(t *testing.T) {
@@ -293,5 +296,68 @@ func TestHealthcheckStaleResultAfterJobChangeDoesNotRestart(t *testing.T) {
 	}
 	if after.HealthFailures != 1 {
 		t.Fatalf("stale result counted against the new instance: %+v", after)
+	}
+}
+
+func TestRestartTargetExpectedRejectsStaleJob(t *testing.T) {
+	tower := newRoutesTower(t)
+	sc, dev := seedHealthService(t, tower, "health-expected", scripts.RestartAlways, 2)
+	target, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := "some-other-job"
+	if err := tower.reconciler.restartTargetExpected(context.Background(), sc.ID, dev.ID, "healthcheck failed", &wrong); err == nil {
+		t.Fatal("expected stale restart to be rejected")
+	}
+	after, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != target.Status || after.CurrentJobID != target.CurrentJobID {
+		t.Fatalf("stale restart changed the target: %+v", after)
+	}
+	if err := tower.reconciler.restartTargetExpected(context.Background(), sc.ID, dev.ID, "healthcheck failed", &target.CurrentJobID); err != nil {
+		t.Fatal(err)
+	}
+	after, err = tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != scripts.TargetRestarting {
+		t.Fatalf("expected restarting with matching job, got %+v", after)
+	}
+}
+
+func TestHealthcheckTransportErrorStampsReasonWithoutCounting(t *testing.T) {
+	tower := newRoutesTower(t)
+	sc, dev := seedHealthService(t, tower, "health-transport", scripts.RestartAlways, 2)
+	failures := 1
+	if err := tower.scriptStore.UpdateTargetRuntime(sc.ID, dev.ID, scripts.TargetPatch{HealthFailures: &failures}); err != nil {
+		t.Fatal(err)
+	}
+	var changes atomic.Int32
+	runner := newServiceHealthRunner(tower.scriptStore, tower.agentService, tower.reconciler, make(chan struct{}))
+	runner.onChange = func(string) { changes.Add(1) }
+	runner.runCheck = func(_ context.Context, _ string, _ checks.Definition) (checks.Result, error) {
+		return checks.Result{}, context.DeadlineExceeded
+	}
+	target, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.checkTarget(*sc, *target)
+	after, err := tower.scriptStore.GetTarget(sc.ID, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.HealthFailures != 1 || after.Status != scripts.TargetRunning {
+		t.Fatalf("transport error counted as health failure: %+v", after)
+	}
+	if after.LastHealthAt == nil || after.HealthError != "could not run healthcheck" {
+		t.Fatalf("transport error did not stamp its reason: %+v", after)
+	}
+	if changes.Load() == 0 {
+		t.Fatal("transport error did not emit a change")
 	}
 }

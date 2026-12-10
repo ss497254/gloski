@@ -202,8 +202,8 @@ func TestHealthcheckFieldsRoundTripAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target.HealthFailures != 0 || target.HealthError != "" {
-		t.Fatalf("desired-state reset kept health failures: %+v", target)
+	if target.HealthFailures != 0 || target.HealthError != "" || target.LastHealthAt != nil {
+		t.Fatalf("desired-state reset kept health state: %+v", target)
 	}
 }
 

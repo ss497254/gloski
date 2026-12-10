@@ -150,6 +150,7 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 		logger.Warn("healthcheck: check failed to run for %s on %s: %v", sc.ID, target.DeviceID, err)
 		reason := "could not run healthcheck"
 		_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{LastHealthAt: &now, HealthError: &reason})
+		r.emitChange(sc.ID)
 		return
 	}
 	if reloadErr != nil {
@@ -212,7 +213,8 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 		logger.Warn("healthcheck: no reconciler to restart %s on %s", sc.ID, target.DeviceID)
 		return
 	}
-	if err := r.reconciler.restartTarget(ctx, sc.ID, target.DeviceID, "healthcheck failed"); err != nil {
+	expected := fresh.CurrentJobID
+	if err := r.reconciler.restartTargetExpected(ctx, sc.ID, target.DeviceID, "healthcheck failed", &expected); err != nil {
 		logger.Warn("healthcheck: restart %s on %s: %v", sc.ID, target.DeviceID, err)
 		return
 	}
@@ -220,6 +222,7 @@ func (r *serviceHealthRunner) checkTarget(sc scripts.Script, target scripts.Targ
 	// reason back so the row shows why it restarted until the next check.
 	zero := 0
 	_ = r.scripts.UpdateTargetRuntime(sc.ID, target.DeviceID, scripts.TargetPatch{
+		LastHealthAt:   &now,
 		HealthFailures: &zero,
 		HealthError:    &reason,
 	})

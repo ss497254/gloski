@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -11,6 +12,10 @@ import (
 	"github.com/ss497254/gloski/internal/master/agentstream"
 	"github.com/ss497254/gloski/internal/scripts"
 )
+
+// errStaleRestart reports that restartTargetExpected's snapshot no longer
+// matches the target (the job changed since the caller looked).
+var errStaleRestart = errors.New("target changed since the snapshot was taken")
 
 const (
 	reconcileInterval     = 5 * time.Second
@@ -93,9 +98,20 @@ func (r *serviceReconciler) cancelJobOnce(ctx context.Context, deviceID, jobID, 
 // and launches its replacement; without one it launches straight away. It
 // works while the device is offline: the cancel happens on reconnect.
 func (r *serviceReconciler) restartTarget(ctx context.Context, scriptID, deviceID, reason string) error {
+	return r.restartTargetExpected(ctx, scriptID, deviceID, reason, nil)
+}
+
+// restartTargetExpected is restartTarget with an optimistic guard for
+// callers acting on a check result (the health runner): when expectedJobID
+// is set and the target now points at a different job, the caller's
+// snapshot is stale and nothing is changed.
+func (r *serviceReconciler) restartTargetExpected(ctx context.Context, scriptID, deviceID, reason string, expectedJobID *string) error {
 	target, err := r.scripts.GetTarget(scriptID, deviceID)
 	if err != nil {
 		return err
+	}
+	if expectedJobID != nil && target.CurrentJobID != *expectedJobID {
+		return errStaleRestart
 	}
 	connected := r.agentService.Connected(deviceID)
 
