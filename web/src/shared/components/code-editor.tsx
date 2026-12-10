@@ -166,6 +166,7 @@ export interface CodeEditorProps {
   lineNumbers?: boolean
   darkMode?: boolean
   placeholder?: string
+  ariaLabel?: string
 }
 
 export function CodeEditor({
@@ -177,6 +178,7 @@ export function CodeEditor({
   lineNumbers = true,
   darkMode = true,
   placeholder,
+  ariaLabel,
 }: CodeEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -186,7 +188,7 @@ export function CodeEditor({
   const themeCompartment = useRef(new Compartment()).current
   const placeholderCompartment = useRef(new Compartment()).current
   const lineNumbersCompartment = useRef(new Compartment()).current
-  const initialConfig = useRef({ readOnly, filename, darkMode, placeholder, lineNumbers })
+  const initialConfig = useRef({ readOnly, filename, darkMode, placeholder, lineNumbers, ariaLabel })
 
   // Keep onChange ref updated
   onChangeRef.current = onChange
@@ -244,6 +246,9 @@ export function CodeEditor({
             ]
           : []
       ),
+      ...(initialConfig.current.ariaLabel
+        ? [EditorView.contentAttributes.of({ 'aria-label': initialConfig.current.ariaLabel })]
+        : []),
       lineNumbersCompartment.of(initialConfig.current.lineNumbers ? lineNumbersExtension() : []),
 
       // Update listener

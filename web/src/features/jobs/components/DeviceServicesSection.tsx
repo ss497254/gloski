@@ -17,24 +17,9 @@ import { FileText, Loader2, Pencil, Play, RotateCw, ScrollText, Square } from 'l
 import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
+import { healthStatusText, targetBadgeVariant } from '@/shared/lib/status'
 import { useJobs } from '../context'
 import { isTargetActive, needsRunDialog, reportRunResult } from '../lib/script-run'
-
-function targetBadgeVariant(status: string): 'success' | 'warning' | 'info' | 'destructive' | 'secondary' {
-  switch (status) {
-    case 'running':
-      return 'success'
-    case 'restarting':
-      return 'info'
-    case 'backoff':
-    case 'skipped':
-      return 'warning'
-    case 'crash_loop':
-      return 'destructive'
-    default:
-      return 'secondary'
-  }
-}
 
 export function DeviceServicesSection() {
   const { deviceId } = useDevice()
@@ -82,6 +67,14 @@ export function DeviceServicesSection() {
           const busy = busyKey?.startsWith(script.id) ?? false
           const hasOverride = Boolean(target.command_override || target.cwd_override)
           const effectiveCommand = target.command_override || script.command
+          const health = healthStatusText({
+            healthcheckCommand: script.healthcheck_command,
+            healthcheckFailuresThreshold: script.healthcheck_failures,
+            healthFailures: target.health_failures,
+            healthError: target.health_error,
+            lastHealthAt: target.last_health_at,
+            lastRunAt: target.last_run_at,
+          })
 
           return (
             <div
@@ -110,6 +103,7 @@ export function DeviceServicesSection() {
                       ? `${target.status === 'running' || target.status === 'restarting' ? 'started' : 'last run'} ${formatRelativeTime(target.last_run_at)}`
                       : null,
                     target.consecutive_failures > 0 ? `${target.consecutive_failures} failures` : null,
+                    health ? health.text : null,
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -118,6 +112,14 @@ export function DeviceServicesSection() {
                 {target.last_error && (
                   <p className="text-xs text-destructive truncate" title={target.last_error}>
                     {target.last_error}
+                  </p>
+                )}
+                {health && target.health_error && (
+                  <p
+                    className={`text-xs truncate ${health.failing ? 'text-warning' : 'text-muted-foreground'}`}
+                    title={target.health_error}
+                  >
+                    {target.health_error}
                   </p>
                 )}
               </div>

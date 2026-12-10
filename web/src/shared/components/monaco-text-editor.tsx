@@ -18,6 +18,7 @@ export interface MonacoTextEditorProps {
   filename?: string
   readOnly?: boolean
   className?: string
+  ariaLabel?: string
 }
 
 /** The real VS Code editor, loaded only on desktop via React.lazy. */
@@ -28,6 +29,7 @@ export function MonacoTextEditor({
   filename,
   readOnly = false,
   className,
+  ariaLabel,
 }: MonacoTextEditorProps) {
   const saveRef = useRef(onSave)
   useEffect(() => {
@@ -63,6 +65,7 @@ export function MonacoTextEditor({
           readOnly,
           tabSize: 2,
           padding: { top: 12 },
+          ariaLabel,
         }}
       />
     </div>

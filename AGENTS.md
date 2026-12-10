@@ -26,8 +26,9 @@ transfer files, and view processes and stats on every device.
 
 Deeper reading: `docs/architecture.md`, `docs/tower.md`, `docs/backend.md`,
 `docs/frontend.md`, `CONTRIBUTING.md`. Unimplemented plans, roadmaps, and
-external reference sourcebooks (e.g. SMDWin, Beszel, Termix, Gripen notes) are kept
-locally in `docs/wip/` (gitignored) so `docs/` only documents what is built.
+external reference sourcebooks (e.g. SMDWin, Beszel, Termix, Gripen notes)
+are kept locally in `docs/wip/` (gitignored) so `docs/` only documents what is
+built.
 
 ## Owner's priorities and preferences
 
@@ -221,7 +222,11 @@ crash-loop and backing-off targets. The device Services tab covers only the
 agent user's units (`systemctl --user` on the agent as host-tool kind
 `user-service`, no protocol change); the System scope and its routes were
 removed the same day (too many units to scan). Plan and live evidence
-in `docs/wip/services-improvement-plan.md`.
+in `docs/wip/services-improvement-plan.md`. Managed services can also carry
+a separate healthcheck script (exit 0 = healthy, checked on the device every
+interval; repeated failures restart the service unless its policy is
+`never`), and both scripts are edited in a proper code editor in the script
+dialog; see `docs/wip/script-health-plan.md`.
 
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
 committed:

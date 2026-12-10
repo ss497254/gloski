@@ -11,6 +11,7 @@ import {
   useTower,
   type Script,
 } from '@/shared/tower'
+import { healthStatusText, targetBadgeVariant } from '@/shared/lib/status'
 import { Alert, AlertDescription } from '@/ui/alert'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
@@ -36,22 +37,6 @@ import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { ScriptFormDialog } from '../components/ScriptFormDialog'
 import { ScriptLogsDialog } from '../components/ScriptLogsDialog'
-
-function statusVariant(status: string): 'success' | 'warning' | 'info' | 'destructive' | 'secondary' {
-  switch (status) {
-    case 'running':
-      return 'success'
-    case 'restarting':
-      return 'info'
-    case 'backoff':
-    case 'skipped':
-      return 'warning'
-    case 'crash_loop':
-      return 'destructive'
-    default:
-      return 'secondary'
-  }
-}
 
 export function ScriptsPage() {
   const { devices } = useTower()
@@ -399,6 +384,14 @@ export function ScriptsPage() {
                       const running =
                         target.status === 'running' || target.status === 'restarting' || target.status === 'backoff'
                       const actionBusy = busyKey?.startsWith(`${script.id}-${target.device_id}`) ?? false
+                      const health = healthStatusText({
+                        healthcheckCommand: script.healthcheck_command,
+                        healthcheckFailuresThreshold: script.healthcheck_failures,
+                        healthFailures: target.health_failures,
+                        healthError: target.health_error,
+                        lastHealthAt: target.last_health_at,
+                        lastRunAt: target.last_run_at,
+                      })
 
                       return (
                         <div
@@ -410,7 +403,7 @@ export function ScriptsPage() {
                               <Link to={devicePath(target.device_id, 'jobs')} className="font-medium hover:underline">
                                 {deviceName}
                               </Link>
-                              <Badge variant={statusVariant(target.status)} className="text-[10px]">
+                              <Badge variant={targetBadgeVariant(target.status)} className="text-[10px]">
                                 {target.status}
                               </Badge>
                               {(target.command_override || target.cwd_override) && (
@@ -429,6 +422,14 @@ export function ScriptsPage() {
                               {target.consecutive_failures > 0 && (
                                 <span className="text-xs text-muted-foreground">
                                   {target.consecutive_failures} failure{target.consecutive_failures === 1 ? '' : 's'}
+                                </span>
+                              )}
+                              {health && (
+                                <span
+                                  className={health.failing ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}
+                                  title={target.health_error || undefined}
+                                >
+                                  {health.text}
                                 </span>
                               )}
                               {target.last_run_at && (

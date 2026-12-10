@@ -79,7 +79,7 @@ function useHostTools<T>(load: () => Promise<T[]>, enabled: boolean) {
   )
 
   useEffect(() => {
-    // A new load identity (switching device or System/User scope) must not
+    // A new load identity (switching device) must not
     // keep showing the previous list: its rows would act on the wrong units.
     setItems([])
     setError('')
@@ -122,9 +122,11 @@ function Unavailable({ reason, kind }: { reason: string; kind: string }) {
  * and many hosts have no Podman. That is a fact about the device, not a failure, so it is
  * shown as a plain note instead of a red error.
  */
-function missingTool(error: string): { title: string; detail: string } | null {
+function missingTool(error: string, userUnits = false): { title: string; detail: string } | null {
   const lower = error.toLowerCase()
-  if (lower.includes('failed to connect to bus') || lower.includes('--user')) {
+  // The bus branch is Services-only: a Podman error mentioning the bus must
+  // not render as a systemd user-manager problem on the Containers page.
+  if (userUnits && (lower.includes('failed to connect to bus') || lower.includes('--user'))) {
     return {
       title: 'No systemd user manager here',
       detail:
@@ -176,7 +178,7 @@ export function ServicesPage() {
   const enabled = mode === 'tower' && device?.status === 'online'
   const load = useCallback(() => listDeviceUserServices(deviceId ?? ''), [deviceId])
   const { items, loading, error, busyKey, refresh, run } = useHostTools<SystemdUnit>(load, enabled)
-  const missing = error ? missingTool(error) : null
+  const missing = error ? missingTool(error, true) : null
 
   return (
     <PageLayout

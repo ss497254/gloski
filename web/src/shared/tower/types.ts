@@ -221,6 +221,9 @@ export interface ScriptTarget {
   last_run_at?: string
   last_status?: string
   last_error?: string
+  last_health_at?: string
+  health_failures: number
+  health_error?: string
 }
 
 export interface Script {
@@ -237,6 +240,9 @@ export interface Script {
   confirm_before_run: boolean
   exclusive: boolean
   params: ScriptParam[]
+  healthcheck_command?: string
+  healthcheck_interval_sec: number
+  healthcheck_failures: number
   last_scheduled_at?: string
   created_at: string
   updated_at: string
@@ -257,6 +263,9 @@ export interface SaveScriptRequest {
   exclusive?: boolean
   params?: ScriptParam[]
   device_ids: string[]
+  healthcheck_command?: string
+  healthcheck_interval_sec?: number
+  healthcheck_failures?: number
 }
 
 export interface ScriptRunResult {

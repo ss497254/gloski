@@ -15,9 +15,9 @@ import { Input } from '@/ui/input'
 import { Label } from '@/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
 import { Switch } from '@/ui/switch'
-import { Textarea } from '@/ui/textarea'
 import { CircleAlert, Loader2, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
+import { ScriptCodeEditor } from './ScriptCodeEditor'
 
 interface ScriptFormDialogProps {
   open: boolean
@@ -40,6 +40,9 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
   const [confirmBeforeRun, setConfirmBeforeRun] = useState(false)
   const [exclusive, setExclusive] = useState(false)
   const [params, setParams] = useState<ScriptParam[]>([])
+  const [healthcheckCommand, setHealthcheckCommand] = useState('')
+  const [healthcheckInterval, setHealthcheckInterval] = useState('')
+  const [healthcheckFailures, setHealthcheckFailures] = useState('')
   const [selectedDevices, setSelectedDevices] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -60,6 +63,9 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setConfirmBeforeRun(Boolean(editing.confirm_before_run))
       setExclusive(Boolean(editing.exclusive))
       setParams(editing.params ? editing.params.map((p) => ({ ...p })) : [])
+      setHealthcheckCommand(editing.healthcheck_command ?? '')
+      setHealthcheckInterval(editing.healthcheck_interval_sec > 0 ? String(editing.healthcheck_interval_sec) : '')
+      setHealthcheckFailures(editing.healthcheck_failures > 0 ? String(editing.healthcheck_failures) : '')
       setSelectedDevices(editing.targets.map((t) => t.device_id))
     } else {
       setName('')
@@ -74,6 +80,9 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setConfirmBeforeRun(false)
       setExclusive(false)
       setParams([])
+      setHealthcheckCommand('')
+      setHealthcheckInterval('')
+      setHealthcheckFailures('')
       setSelectedDevices([])
     }
   }, [open, editing])
@@ -90,6 +99,28 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setError('Timeout must be 0 or a positive number of seconds.')
       return
     }
+    const parsedHealthInterval = healthcheckInterval.trim()
+      ? Number.parseInt(healthcheckInterval.trim(), 10)
+      : 0
+    const parsedHealthFailures = healthcheckFailures.trim()
+      ? Number.parseInt(healthcheckFailures.trim(), 10)
+      : 0
+    // Healthcheck numbers only matter for a service that has one; the
+    // server discards them otherwise, so do not block saving over them.
+    if (kind === 'service' && healthcheckCommand.trim() !== '') {
+      if (
+        Number.isNaN(parsedHealthInterval) ||
+        parsedHealthInterval < 0 ||
+        (parsedHealthInterval > 0 && parsedHealthInterval < 10)
+      ) {
+        setError('Healthcheck interval must be blank (60s default) or at least 10 seconds.')
+        return
+      }
+      if (Number.isNaN(parsedHealthFailures) || parsedHealthFailures < 0) {
+        setError('Healthcheck failures must be 0 or a positive number.')
+        return
+      }
+    }
     const payload: SaveScriptRequest = {
       name,
       kind,
@@ -104,6 +135,9 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       exclusive: kind === 'task' ? exclusive : false,
       params: kind === 'task' ? params.filter((p) => p.name.trim() !== '') : [],
       device_ids: selectedDevices,
+      healthcheck_command: kind === 'service' ? healthcheckCommand.trim() || undefined : undefined,
+      healthcheck_interval_sec: kind === 'service' ? parsedHealthInterval : undefined,
+      healthcheck_failures: kind === 'service' ? parsedHealthFailures : undefined,
     }
     setSaving(true)
     try {
@@ -123,7 +157,7 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{editing ? `Edit ${editing.name}` : 'New Script'}</DialogTitle>
           <DialogDescription>
@@ -168,15 +202,19 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="script-command">Shell script / command</Label>
-            <Textarea
+            <Label>Shell script / command</Label>
+            <ScriptCodeEditor
               id="script-command"
               value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              placeholder="exec ./my-server --port 8080"
-              className="font-mono text-xs min-h-24"
-              required
+              onChange={setCommand}
+              filename="script.sh"
+              ariaLabel="Shell script command"
+              className="h-72 overflow-hidden rounded-md border"
             />
+            <p className="text-xs text-muted-foreground">
+              Full shell script — set env, traps and setup here. Gloski runs it with <code className="font-mono">/bin/sh</code> and
+              streams the output.
+            </p>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -221,6 +259,51 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
                   <NativeSelectOption value="always">Always</NativeSelectOption>
                   <NativeSelectOption value="never">Never</NativeSelectOption>
                 </NativeSelect>
+              </div>
+            </div>
+          )}
+
+          {kind === 'service' && (
+            <div className="space-y-2 rounded-md border p-3">
+              <div className="space-y-1">
+                <Label>Healthcheck script (optional)</Label>
+                <p className="text-xs text-muted-foreground">
+                  A separate script run on the device while the service runs — check open ports, files, memory,
+                  anything. Exit 0 means healthy; the first output line is the reason shown. After the failure
+                  threshold it restarts the service, unless the restart policy is Never.
+                </p>
+              </div>
+              <ScriptCodeEditor
+                id="script-healthcheck"
+                value={healthcheckCommand}
+                onChange={setHealthcheckCommand}
+                filename="healthcheck.sh"
+                ariaLabel="Healthcheck script editor"
+                className="h-40 overflow-hidden rounded-md border"
+              />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="script-health-interval">Check every (seconds)</Label>
+                  <Input
+                    id="script-health-interval"
+                    type="number"
+                    min={0}
+                    value={healthcheckInterval}
+                    onChange={(e) => setHealthcheckInterval(e.target.value)}
+                    placeholder="60 (default)"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="script-health-failures">Failures before restart</Label>
+                  <Input
+                    id="script-health-failures"
+                    type="number"
+                    min={0}
+                    value={healthcheckFailures}
+                    onChange={(e) => setHealthcheckFailures(e.target.value)}
+                    placeholder="3 (default)"
+                  />
+                </div>
               </div>
             </div>
           )}
