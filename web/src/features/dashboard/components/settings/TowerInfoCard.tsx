@@ -10,7 +10,7 @@ export function TowerInfoCard({ form }: { form: SettingsForm }) {
   const { info, connected } = form
 
   return (
-    <Card>
+    <Card id="tower-info">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Server className="h-4 w-4 text-muted-foreground" />

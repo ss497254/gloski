@@ -5,7 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/ui/
 import { Loader2, Play, RotateCw, ShieldAlert, Square, Stethoscope, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { DiagnoseDialog } from '../components/DiagnoseDialog'
+import { DiagnoseDialog } from '@/shared/components/DiagnoseDialog'
 import { RecentChanges } from '../components/RecentChanges'
 import { useDeviceActions } from '../hooks/useDeviceActions'
 

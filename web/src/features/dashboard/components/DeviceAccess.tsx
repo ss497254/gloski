@@ -16,7 +16,7 @@ import { sectionSummary, sectionTone } from './master-health-utils'
  * root or not, and whether the install directory is writable. It runs only
  * when asked, because it logs in to every device; the last result is kept.
  */
-export function DeviceAccess() {
+export function DeviceAccess({ onDiagnose }: { onDiagnose?: (deviceId: string) => void }) {
   const [report, setReport] = useState<AccessReport | null>(null)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -69,7 +69,7 @@ export function DeviceAccess() {
         <Card className="gap-0 overflow-hidden py-0">
           <ul className="divide-y divide-border/70">
             {masterFailing.map((line) => (
-              <HealthLine key={line.key} line={line} />
+              <HealthLine key={line.key} line={line} onDiagnose={onDiagnose} />
             ))}
           </ul>
         </Card>
@@ -110,7 +110,7 @@ export function DeviceAccess() {
               </summary>
               <ul className="divide-y divide-border/70 border-t border-border">
                 {lines.map((line) => (
-                  <HealthLine key={line.key} line={line} />
+                  <HealthLine key={line.key} line={line} onDiagnose={onDiagnose} />
                 ))}
               </ul>
             </details>

@@ -3,7 +3,9 @@ import { useTower } from '@/shared/tower'
 import type { FleetDevice } from '@/shared/tower/types'
 import { Alert, AlertDescription, AlertTitle } from '@/ui/alert'
 import { CircleAlert } from 'lucide-react'
+import { useState } from 'react'
 import { useParams } from 'react-router-dom'
+import { DiagnoseDialog } from '@/shared/components/DiagnoseDialog'
 import { Overview } from '../components/Overview'
 import { useDeviceHistory } from '../hooks/useDeviceHistory'
 import { useDeviceStats } from '../hooks/useDeviceStats'
@@ -14,6 +16,7 @@ export function DevicePage() {
   const device = devices.find((item) => item.id === deviceId)
   const live = useDeviceStats(device?.id, device?.status === 'online')
   const history = useDeviceHistory(device?.id)
+  const [diagnoseOpen, setDiagnoseOpen] = useState(false)
 
   // DeviceProvider already renders the not-found and connecting states.
   if (!device) return null
@@ -46,6 +49,13 @@ export function DevicePage() {
           connected={live.connected}
           history={history.samples}
           historyError={history.error}
+          onDiagnose={() => setDiagnoseOpen(true)}
+        />
+        <DiagnoseDialog
+          deviceId={managedDevice.id}
+          deviceName={managedDevice.name}
+          open={diagnoseOpen}
+          onOpenChange={setDiagnoseOpen}
         />
       </div>
     </div>

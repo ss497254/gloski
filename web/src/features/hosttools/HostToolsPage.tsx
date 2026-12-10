@@ -1,21 +1,25 @@
 import { PageLayout } from '@/shared/components'
 import { useDevice } from '@/shared/context'
 import {
+  getDeviceContainerLogs,
+  getDeviceUserServiceLogs,
   listDeviceContainers,
   listDeviceUserServices,
   runDeviceContainer,
   runDeviceUserService,
   useTower,
   type ContainerInfo,
+  type HostToolLogs,
   type HostToolOp,
   type SystemdUnit,
 } from '@/shared/tower'
 import { Badge } from '@/ui/badge'
 import { Button } from '@/ui/button'
 import { Card } from '@/ui/card'
-import { AlertCircle, Info, Loader2, RefreshCw } from 'lucide-react'
+import { AlertCircle, ChevronDown, Info, Loader2, RefreshCw, ScrollText } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { HostToolLogsDialog } from './HostToolLogsDialog'
 
 function statusVariant(active: string): 'success' | 'warning' | 'destructive' | 'secondary' {
   switch (active) {
@@ -35,10 +39,32 @@ function text(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
 }
 
-function ActionButtons({ busy, onAction }: { busy: boolean; onAction: (op: HostToolOp) => void }) {
+/**
+ * Buttons follow the row's state, like a Pod's controls: a running
+ * workload offers Restart/Stop, a stopped or failed one offers Start,
+ * and transitional states offer neither (Logs always applies).
+ */
+function ActionButtons({
+  busy,
+  running,
+  transitional,
+  onAction,
+  onLogs,
+}: {
+  busy: boolean
+  running: boolean
+  transitional: boolean
+  onAction: (op: HostToolOp) => void
+  onLogs: () => void
+}) {
+  const ops: HostToolOp[] = transitional ? [] : running ? ['restart', 'stop'] : ['start']
   return (
     <div className="flex shrink-0 items-center gap-1">
-      {(['restart', 'stop', 'start'] as HostToolOp[]).map((op) => (
+      <Button size="sm" variant="ghost" disabled={busy} onClick={onLogs} title="View logs">
+        <ScrollText className="mr-1 h-3.5 w-3.5" />
+        Logs
+      </Button>
+      {ops.map((op) => (
         <Button
           key={op}
           size="sm"
@@ -51,6 +77,16 @@ function ActionButtons({ busy, onAction }: { busy: boolean; onAction: (op: HostT
           {op}
         </Button>
       ))}
+    </div>
+  )
+}
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  if (!value) return null
+  return (
+    <div className="flex gap-2 text-xs">
+      <span className="w-24 shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words font-mono text-foreground/90">{value}</span>
     </div>
   )
 }
@@ -133,10 +169,7 @@ function missingTool(error: string, userUnits = false): { title: string; detail:
         "The agent's user has no running systemd user session on this device, so there are no user units to manage here.",
     }
   }
-  if (
-    lower.includes('not been booted with systemd') ||
-    (lower.includes('systemctl') && toolNotFound(lower))
-  ) {
+  if (lower.includes('not been booted with systemd') || (lower.includes('systemctl') && toolNotFound(lower))) {
     return {
       title: 'This device does not use systemd',
       detail: 'There are no user units to manage here. Services you run through Gloski are on the Jobs tab.',
@@ -179,6 +212,12 @@ export function ServicesPage() {
   const load = useCallback(() => listDeviceUserServices(deviceId ?? ''), [deviceId])
   const { items, loading, error, busyKey, refresh, run } = useHostTools<SystemdUnit>(load, enabled)
   const missing = error ? missingTool(error, true) : null
+  const [expanded, setExpanded] = useState<string | null>(null)
+  const [logUnit, setLogUnit] = useState<string | null>(null)
+  const loadLogs: () => Promise<HostToolLogs> = useCallback(
+    () => getDeviceUserServiceLogs(deviceId ?? '', logUnit ?? ''),
+    [deviceId, logUnit]
+  )
 
   return (
     <PageLayout
@@ -209,26 +248,53 @@ export function ServicesPage() {
       ) : (
         <Card className="divide-y divide-border">
           {items.map((unit) => (
-            <div key={unit.unit} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-medium">{unit.unit}</span>
-                  <Badge variant={statusVariant(unit.active)} className="text-[10px]">
-                    {unit.active}/{unit.sub}
-                  </Badge>
-                </div>
-                <p className="truncate text-xs text-muted-foreground">{unit.description || unit.load}</p>
+            <div key={unit.unit} className="px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  aria-expanded={expanded === unit.unit}
+                  onClick={() => setExpanded((cur) => (cur === unit.unit ? null : unit.unit))}
+                >
+                  <ChevronDown
+                    className={`size-4 shrink-0 text-muted-foreground transition-transform ${expanded === unit.unit ? 'rotate-180' : ''}`}
+                  />
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-2">
+                      <span className="truncate font-medium">{unit.unit}</span>
+                      <Badge variant={statusVariant(unit.active)} className="text-[10px]">
+                        {unit.active}/{unit.sub}
+                      </Badge>
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">{unit.description || unit.load}</span>
+                  </span>
+                </button>
+                <ActionButtons
+                  busy={busyKey === unit.unit}
+                  running={unit.active === 'active'}
+                  transitional={unit.active === 'activating' || unit.active === 'deactivating'}
+                  onAction={(op) => void run(unit.unit, () => runDeviceUserService(deviceId ?? '', unit.unit, op))}
+                  onLogs={() => setLogUnit(unit.unit)}
+                />
               </div>
-              <ActionButtons
-                busy={busyKey === unit.unit}
-                onAction={(op) =>
-                  void run(unit.unit, () => runDeviceUserService(deviceId ?? '', unit.unit, op))
-                }
-              />
+              {expanded === unit.unit && (
+                <div className="mt-2 space-y-1 pl-6">
+                  <DetailRow label="Unit" value={unit.unit} />
+                  <DetailRow label="Loaded" value={unit.load} />
+                  <DetailRow label="Active" value={`${unit.active}/${unit.sub}`} />
+                  <DetailRow label="Description" value={unit.description} />
+                </div>
+              )}
             </div>
           ))}
         </Card>
       )}
+      <HostToolLogsDialog
+        open={logUnit !== null}
+        onOpenChange={(open) => !open && setLogUnit(null)}
+        title={logUnit ?? ''}
+        load={loadLogs}
+      />
     </PageLayout>
   )
 }
@@ -251,6 +317,12 @@ export function ContainersPage() {
   const load = useCallback(() => listDeviceContainers(deviceId ?? ''), [deviceId])
   const { items, loading, error, busyKey, refresh, run } = useHostTools<ContainerInfo>(load, enabled)
   const missing = error ? missingTool(error) : null
+  const [expanded, setExpanded] = useState<string | null>(null)
+  const [logName, setLogName] = useState<string | null>(null)
+  const loadLogs: () => Promise<HostToolLogs> = useCallback(
+    () => getDeviceContainerLogs(deviceId ?? '', logName ?? ''),
+    [deviceId, logName]
+  )
 
   return (
     <PageLayout
@@ -283,34 +355,63 @@ export function ContainersPage() {
           {items.map((container, index) => {
             const name = containerName(container)
             const state = text(container.State)
+            const running = state === 'running'
+            const transitional = state === 'paused' || state === 'restarting'
             return (
-              <div
-                key={`${text(container.ID)}-${index}`}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate font-medium">{name}</span>
-                    <Badge
-                      variant={state === 'running' ? 'success' : state === 'exited' ? 'warning' : 'secondary'}
-                      className="text-[10px]"
-                    >
-                      {text(container.Status) || state || 'unknown'}
-                    </Badge>
-                  </div>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {text(container.Image)} {text(container.Ports)}
-                  </p>
+              <div key={`${text(container.ID)}-${index}`} className="px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    aria-expanded={expanded === name}
+                    onClick={() => setExpanded((cur) => (cur === name ? null : name))}
+                  >
+                    <ChevronDown
+                      className={`size-4 shrink-0 text-muted-foreground transition-transform ${expanded === name ? 'rotate-180' : ''}`}
+                    />
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-2">
+                        <span className="truncate font-medium">{name}</span>
+                        <Badge
+                          variant={running ? 'success' : state === 'exited' ? 'warning' : 'secondary'}
+                          className="text-[10px]"
+                        >
+                          {text(container.Status) || state || 'unknown'}
+                        </Badge>
+                      </span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {text(container.Image)} {text(container.Ports)}
+                      </span>
+                    </span>
+                  </button>
+                  <ActionButtons
+                    busy={busyKey === name}
+                    running={running}
+                    transitional={transitional}
+                    onAction={(op) => void run(name, () => runDeviceContainer(deviceId ?? '', name, op))}
+                    onLogs={() => setLogName(name)}
+                  />
                 </div>
-                <ActionButtons
-                  busy={busyKey === name}
-                  onAction={(op) => void run(name, () => runDeviceContainer(deviceId ?? '', name, op))}
-                />
+                {expanded === name && (
+                  <div className="mt-2 space-y-1 pl-6">
+                    <DetailRow label="Container" value={name} />
+                    <DetailRow label="State" value={text(container.Status) || state} />
+                    <DetailRow label="Image" value={text(container.Image)} />
+                    <DetailRow label="Ports" value={text(container.Ports)} />
+                    <DetailRow label="ID" value={text(container.ID).slice(0, 12)} />
+                  </div>
+                )}
               </div>
             )
           })}
         </Card>
       )}
+      <HostToolLogsDialog
+        open={logName !== null}
+        onOpenChange={(open) => !open && setLogName(null)}
+        title={logName ?? ''}
+        load={loadLogs}
+      />
     </PageLayout>
   )
 }

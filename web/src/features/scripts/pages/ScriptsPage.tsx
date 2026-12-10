@@ -188,14 +188,19 @@ export function ScriptsPage() {
           <AlertDescription>
             {attentionStats.crashLoop + attentionStats.backoff} service{' '}
             {attentionStats.crashLoop + attentionStats.backoff === 1 ? 'target needs' : 'targets need'} attention
-            {attentionStats.crashLoop > 0
-              ? ` — ${attentionStats.crashLoop} crash-looping`
+            {attentionStats.crashLoop > 0 ? ` — ${attentionStats.crashLoop} crash-looping` : ''}
+            {attentionStats.backoff > 0
+              ? `${attentionStats.crashLoop > 0 ? ',' : ' —'} ${attentionStats.backoff} backing off`
               : ''}
-            {attentionStats.backoff > 0 ? `${attentionStats.crashLoop > 0 ? ',' : ' —'} ${attentionStats.backoff} backing off` : ''}.
+            .
             {filter !== 'attention' && (
               <>
                 {' '}
-                <button type="button" className="font-medium underline underline-offset-2" onClick={() => setFilter('attention')}>
+                <button
+                  type="button"
+                  className="font-medium underline underline-offset-2"
+                  onClick={() => setFilter('attention')}
+                >
                   Show them
                 </button>
               </>
@@ -304,6 +309,15 @@ export function ScriptsPage() {
               script.params?.length ? `${script.params.length} param${script.params.length === 1 ? '' : 's'}` : null,
             ].filter(Boolean)
 
+            const notDesired = script.targets.flatMap((t) => {
+              const devName = deviceById.get(t.device_id)?.name ?? t.device_id
+              if (t.status === 'crash_loop') return [`crash-looping on ${devName} (×${t.consecutive_failures} failures)`]
+              if (t.status === 'backoff') return [`backing off on ${devName}`]
+              if (t.desired_state === 'running' && deviceById.get(t.device_id)?.status !== 'online' && t.status !== 'running')
+                return [`waiting for ${devName} to reconnect`]
+              return []
+            })
+
             const triggerRun = (targetIds: string[], label: string, busyId: string) => {
               if (script.confirm_before_run || (script.params?.length ?? 0) > 0) {
                 setRunModal({ open: true, script, deviceIds: targetIds, targetLabel: label, busyId })
@@ -322,6 +336,9 @@ export function ScriptsPage() {
                         {!script.enabled && <Badge variant="secondary">disabled</Badge>}
                       </CardTitle>
                       <p className="text-xs text-muted-foreground">{metaParts.join(' · ')}</p>
+                      {script.kind === 'service' && notDesired.length > 0 && (
+                        <p className="text-xs text-warning">Not as desired: {notDesired.join(' · ')}</p>
+                      )}
                       <p className="font-mono text-xs text-foreground/80 break-all line-clamp-2">{script.command}</p>
                     </div>
 
@@ -448,7 +465,7 @@ export function ScriptsPage() {
                           </div>
 
                           <div className="flex items-center gap-1">
-                            {target.current_job_id && (
+                            {(target.current_job_id || target.last_job_id) && (
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -457,13 +474,13 @@ export function ScriptsPage() {
                                     open: true,
                                     deviceId: target.device_id,
                                     deviceName,
-                                    jobId: target.current_job_id!,
+                                    jobId: (target.current_job_id || target.last_job_id)!,
                                     title: script.name,
                                   })
                                 }
                               >
                                 <FileText className="mr-1 h-3.5 w-3.5" />
-                                Logs
+                                {target.current_job_id ? 'Logs' : 'Last logs'}
                               </Button>
                             )}
 

@@ -99,12 +99,8 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
       setError('Timeout must be 0 or a positive number of seconds.')
       return
     }
-    const parsedHealthInterval = healthcheckInterval.trim()
-      ? Number.parseInt(healthcheckInterval.trim(), 10)
-      : 0
-    const parsedHealthFailures = healthcheckFailures.trim()
-      ? Number.parseInt(healthcheckFailures.trim(), 10)
-      : 0
+    const parsedHealthInterval = healthcheckInterval.trim() ? Number.parseInt(healthcheckInterval.trim(), 10) : 0
+    const parsedHealthFailures = healthcheckFailures.trim() ? Number.parseInt(healthcheckFailures.trim(), 10) : 0
     // Healthcheck numbers only matter for a service that has one; the
     // server discards them otherwise, so do not block saving over them.
     if (kind === 'service' && healthcheckCommand.trim() !== '') {
@@ -212,8 +208,8 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
               className="h-72 overflow-hidden rounded-md border"
             />
             <p className="text-xs text-muted-foreground">
-              Full shell script — set env, traps and setup here. Gloski runs it with <code className="font-mono">/bin/sh</code> and
-              streams the output.
+              Full shell script — set env, traps and setup here. Gloski runs it with{' '}
+              <code className="font-mono">/bin/sh</code> and streams the output.
             </p>
           </div>
 
@@ -269,8 +265,8 @@ export function ScriptFormDialog({ open, onOpenChange, devices, editing, onSaved
                 <Label>Healthcheck script (optional)</Label>
                 <p className="text-xs text-muted-foreground">
                   A separate script run on the device while the service runs — check open ports, files, memory,
-                  anything. Exit 0 means healthy; the first output line is the reason shown. After the failure
-                  threshold it restarts the service, unless the restart policy is Never.
+                  anything. Exit 0 means healthy; the first output line is the reason shown. After the failure threshold
+                  it restarts the service, unless the restart policy is Never.
                 </p>
               </div>
               <ScriptCodeEditor

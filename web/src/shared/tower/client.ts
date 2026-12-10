@@ -8,10 +8,15 @@ import type {
   DeployRequest,
   Diagnosis,
   DeviceAction,
+  DeviceCondition,
+  DeviceEvent,
+  DeviceProcess,
   FleetDevice,
   LogEntry,
   LogQuery,
   MetricSample,
+  ProbeRunResult,
+  ProbeSummary,
   SaveScriptRequest,
   Script,
   ScriptRunResult,
@@ -19,6 +24,7 @@ import type {
   SelfTestResult,
   SystemdUnit,
   ContainerInfo,
+  HostToolLogs,
   HostToolOp,
   FleetEvent,
   TailnetResponse,
@@ -27,9 +33,10 @@ import type {
 } from './types'
 
 /**
- * Actions that make the master do slow work (SSH to a device, a backup, a
- * systemd or Podman command) can take minutes. Only they get this limit;
- * reads keep the default so a stuck poll frees itself quickly.
+ * Calls that make the master do slow work (SSH to a device, a backup, a
+ * systemd or Podman command — including the two agent-backed list reads,
+ * whose on-device commands can approach the 30s default) can take minutes.
+ * Everything else keeps the default so a stuck poll frees itself quickly.
  */
 const SLOW_ACTION_TIMEOUT_MS = 10 * 60 * 1000
 const slow = { timeout: SLOW_ACTION_TIMEOUT_MS }
@@ -141,6 +148,22 @@ export async function getDeviceAccess(): Promise<AccessReport> {
   return request<AccessReport>('/api/health/access')
 }
 
+/** Configured probes with every device's latest result. */
+export async function listProbes(): Promise<ProbeSummary[]> {
+  const data = await request<{ probes: ProbeSummary[] }>('/api/health/probes')
+  return data.probes ?? []
+}
+
+/** Run one configured probe now, on the given devices (all when omitted). */
+export async function runProbe(checkId: string, deviceIds?: string[]): Promise<ProbeRunResult[]> {
+  const data = await request<{ results: ProbeRunResult[] }>('/api/health/probes/run', {
+    ...slow,
+    method: 'POST',
+    body: { check_id: checkId, device_ids: deviceIds },
+  })
+  return data.results ?? []
+}
+
 /** Log in to every deployed device over SSH now and return the fresh result. */
 export async function checkDeviceAccess(): Promise<AccessReport> {
   return request<AccessReport>('/api/health/access', { ...slow, method: 'POST' })
@@ -158,6 +181,39 @@ export async function undoDeviceAction(id: string, actionId: string): Promise<{ 
     `/api/devices/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}/undo`,
     { ...slow, method: 'POST' }
   )
+}
+
+/** Named conditions about one device, computed from cached facts (never probes). */
+export async function getDeviceConditions(id: string): Promise<DeviceCondition[]> {
+  const data = await request<{ conditions: DeviceCondition[] }>(`/api/devices/${encodeURIComponent(id)}/conditions`)
+  return data.conditions ?? []
+}
+
+/** Aggregated timeline for one device: actions, problem jobs, deploys, checks. */
+export async function getDeviceEvents(id: string): Promise<DeviceEvent[]> {
+  const data = await request<{ events: DeviceEvent[] }>(`/api/devices/${encodeURIComponent(id)}/events`)
+  return data.events ?? []
+}
+
+/** Top processes on a device; sorted by cpu, memory or pid. Agent-backed read. */
+export async function listDeviceProcesses(
+  id: string,
+  sort: 'cpu' | 'memory' | 'pid' = 'cpu'
+): Promise<DeviceProcess[]> {
+  const data = await request<DeviceProcess[]>(
+    `/api/devices/${encodeURIComponent(id)}/api/system/processes?limit=20&sort=${sort}`,
+    { ...slow }
+  )
+  return data ?? []
+}
+
+/** Run one command as a job on a device (used by the process Kill button). */
+export async function runDeviceJob(id: string, command: string): Promise<unknown> {
+  return request<unknown>(`/api/devices/${encodeURIComponent(id)}/api/jobs`, {
+    ...slow,
+    method: 'POST',
+    body: { command },
+  })
 }
 
 export async function updateTowerSettings(patch: TowerSettingsPatch): Promise<TowerInfo> {
@@ -231,7 +287,9 @@ export async function runScript(
 
 /** The agent user's own systemd units (systemctl --user), failed and inactive first. */
 export async function listDeviceUserServices(deviceId: string): Promise<SystemdUnit[]> {
-  const data = await request<SystemdUnit[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/user-services`)
+  // Agent-backed read (systemctl on the device): the master's own deadline
+  // is 25s, too close to the 30s default client timeout to leave unguarded.
+  const data = await request<SystemdUnit[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/user-services`, { ...slow })
   return data ?? []
 }
 
@@ -245,7 +303,8 @@ export async function runDeviceUserService(deviceId: string, unit: string, op: H
 
 /** Containers on a device, stopped first. Uses the device's podman CLI. */
 export async function listDeviceContainers(deviceId: string): Promise<ContainerInfo[]> {
-  const data = await request<ContainerInfo[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/containers`)
+  // Agent-backed read (podman on the device); see listDeviceUserServices.
+  const data = await request<ContainerInfo[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/containers`, { ...slow })
   return data ?? []
 }
 
@@ -255,6 +314,24 @@ export async function runDeviceContainer(deviceId: string, name: string, op: Hos
     `/api/devices/${encodeURIComponent(deviceId)}/api/containers/${encodeURIComponent(name)}/${op}`,
     { ...slow, method: 'POST' }
   )
+}
+
+/** Last journal lines of one of the agent user's units (tail snapshot). */
+export async function getDeviceUserServiceLogs(deviceId: string, unit: string): Promise<HostToolLogs> {
+  const data = await request<HostToolLogs>(
+    `/api/devices/${encodeURIComponent(deviceId)}/api/user-services/${encodeURIComponent(unit)}/logs`,
+    { ...slow }
+  )
+  return { name: data?.name ?? unit, op: data?.op ?? 'logs', lines: data?.lines ?? [] }
+}
+
+/** Last log lines of a container (tail snapshot). */
+export async function getDeviceContainerLogs(deviceId: string, name: string): Promise<HostToolLogs> {
+  const data = await request<HostToolLogs>(
+    `/api/devices/${encodeURIComponent(deviceId)}/api/containers/${encodeURIComponent(name)}/logs`,
+    { ...slow }
+  )
+  return { name: data?.name ?? name, op: data?.op ?? 'logs', lines: data?.lines ?? [] }
 }
 
 export async function updateScriptTarget(

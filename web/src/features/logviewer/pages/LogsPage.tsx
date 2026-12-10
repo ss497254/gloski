@@ -82,7 +82,15 @@ export function LogsPage() {
   }, [entries, filters.code])
   const filtered = filterKeys.some((key) => params.has(key))
   const view = params.get('view') ?? 'lines'
-  const setView = (next: string) => setParams((current) => { const p = new URLSearchParams(current); p.set('view', next); return p }, { replace: true })
+  const setView = (next: string) =>
+    setParams(
+      (current) => {
+        const p = new URLSearchParams(current)
+        p.set('view', next)
+        return p
+      },
+      { replace: true }
+    )
   // LogList's infinite-scroll effect depends on this callback's identity;
   // a fresh closure on every render re-triggers loadOlder constantly.
   const handleLoadOlder = useCallback(() => void loadOlder(), [loadOlder])
@@ -109,7 +117,12 @@ export function LogsPage() {
           </Button>
           <div className="flex gap-1">
             {(['lines', 'trace', 'metrics'] as const).map((item) => (
-              <Button key={item} variant={view === item ? 'secondary' : 'outline'} size="sm" onClick={() => setView(item)}>
+              <Button
+                key={item}
+                variant={view === item ? 'secondary' : 'outline'}
+                size="sm"
+                onClick={() => setView(item)}
+              >
                 {item === 'lines' ? 'Lines' : item === 'trace' ? 'Trace' : 'Metrics'}
               </Button>
             ))}

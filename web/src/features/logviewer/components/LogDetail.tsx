@@ -17,8 +17,28 @@ interface LogDetailProps {
 
 // PocketBase-style reading order: identity, request, result, then payloads.
 const PRIORITY = [
-  'op', 'status', 'ms', 'route', 'method', 'path', 'query', 'client', 'ip', 'client_ip', 'user', 'auth',
-  'ua', 'ref', 'host', 'bytes_in', 'bytes_out', 'span_id', 'parent_span_id', 'error', 'req', 'res',
+  'op',
+  'status',
+  'ms',
+  'route',
+  'method',
+  'path',
+  'query',
+  'client',
+  'ip',
+  'client_ip',
+  'user',
+  'auth',
+  'ua',
+  'ref',
+  'host',
+  'bytes_in',
+  'bytes_out',
+  'span_id',
+  'parent_span_id',
+  'error',
+  'req',
+  'res',
 ]
 
 function priorityIndex(key: string): number {
@@ -38,7 +58,9 @@ export function LogDetail({ entry, origin, onClose, onShowTrace, onShowDevice, o
     }
   }
 
-  const attrs = Object.entries(entry?.attrs ?? {}).sort(([a], [b]) => priorityIndex(a) - priorityIndex(b) || a.localeCompare(b))
+  const attrs = Object.entries(entry?.attrs ?? {}).sort(
+    ([a], [b]) => priorityIndex(a) - priorityIndex(b) || a.localeCompare(b)
+  )
   return (
     <Dialog open={entry !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">

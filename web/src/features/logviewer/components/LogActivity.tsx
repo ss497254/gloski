@@ -18,7 +18,10 @@ export function LogActivity({ entries }: { entries: LogEntry[] }) {
     }
   }
   const maxHour = Math.max(1, ...hourly.values())
-  const busiest = [...hourly.entries()].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0])).slice(0, 12).reverse()
+  const busiest = [...hourly.entries()]
+    .sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]))
+    .slice(0, 12)
+    .reverse()
 
   return (
     <div className="space-y-4 p-4 md:p-6">
@@ -37,8 +40,13 @@ export function LogActivity({ entries }: { entries: LogEntry[] }) {
           <div className="flex h-24 items-end gap-1">
             {busiest.map(([hour, count]) => (
               <div key={hour} className="flex min-w-0 flex-1 flex-col items-center gap-1" title={`${hour}: ${count}`}>
-                <div className="w-full rounded-t bg-primary" style={{ height: `${Math.max(4, (count / maxHour) * 88)}px` }} />
-                <span className="w-full truncate text-center text-[9px] text-muted-foreground">{hour.slice(11, 13)}</span>
+                <div
+                  className="w-full rounded-t bg-primary"
+                  style={{ height: `${Math.max(4, (count / maxHour) * 88)}px` }}
+                />
+                <span className="w-full truncate text-center text-[9px] text-muted-foreground">
+                  {hour.slice(11, 13)}
+                </span>
               </div>
             ))}
           </div>

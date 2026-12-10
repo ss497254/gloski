@@ -1,14 +1,38 @@
-import type { TowerSettingKey } from '@/shared/tower'
+import type { ProbeDefinition, TowerSettingKey } from '@/shared/tower'
 import { Button } from '@/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/ui/card'
 import { Input } from '@/ui/input'
 import { Label } from '@/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/ui/native-select'
-import { Loader2, Save, Sliders } from 'lucide-react'
+import { Loader2, Plus, Save, Sliders, Trash2 } from 'lucide-react'
 import { Switch } from '@/ui/switch'
 import { Textarea } from '@/ui/textarea'
 import type { SettingsForm } from '../../hooks/useSettingsForm'
 import { PinnedNote } from './PinnedNote'
+
+/** Parse the probes JSON text the form carries; null means hand-edit mode. */
+function parseProbeRows(text: string): ProbeDefinition[] | null {
+  if (!text.trim()) return []
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (!Array.isArray(parsed)) return null
+    return parsed as ProbeDefinition[]
+  } catch {
+    return null
+  }
+}
+
+function serializeProbeRows(rows: ProbeDefinition[]): string {
+  const cleaned = rows.map((row) => ({
+    kind: row.kind,
+    target: row.target,
+    ...(row.interval?.trim() ? { interval: row.interval.trim() } : {}),
+    ...(row.timeout?.trim() ? { timeout: row.timeout.trim() } : {}),
+    ...(row.accepted?.length ? { accepted: row.accepted } : {}),
+    ...(row.skip_verify ? { skip_verify: true } : {}),
+  }))
+  return cleaned.length > 0 ? JSON.stringify(cleaned, null, 2) : ''
+}
 
 /** Live settings that the master applies immediately. */
 export function MasterBehaviourCard({ form }: { form: SettingsForm }) {
@@ -43,6 +67,13 @@ export function MasterBehaviourCard({ form }: { form: SettingsForm }) {
   if (!info) return null
 
   const pinnedNote = (key: TowerSettingKey) => <PinnedNote source={pinned[key]} />
+
+  const probeRows = parseProbeRows(probes)
+  const setProbeRows = (rows: ProbeDefinition[]) => setProbes(serializeProbeRows(rows))
+  const updateProbeRow = (index: number, patch: Partial<ProbeDefinition>) => {
+    if (!probeRows) return
+    setProbeRows(probeRows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
+  }
 
   return (
     <Card>
@@ -154,9 +185,9 @@ export function MasterBehaviourCard({ form }: { form: SettingsForm }) {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="master-agent-url">Remote agent URL override</Label>
+          <Label htmlFor="setting-agent_grpc_url">Remote agent URL override</Label>
           <Input
-            id="master-agent-url"
+            id="setting-agent_grpc_url"
             disabled={!!pinned.agent_grpc_url}
             placeholder="http://10.0.0.4:9090"
             value={agentGrpcURL}
@@ -195,9 +226,9 @@ export function MasterBehaviourCard({ form }: { form: SettingsForm }) {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="master-ssh-key">SSH key file</Label>
+          <Label htmlFor="setting-ssh_key_file">SSH key file</Label>
           <Input
-            id="master-ssh-key"
+            id="setting-ssh_key_file"
             disabled={!!pinned.ssh_key_file}
             placeholder="/root/.ssh/id_ed25519"
             value={sshKeyFile}
@@ -228,24 +259,116 @@ export function MasterBehaviourCard({ form }: { form: SettingsForm }) {
           </p>
         </div>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="master-probes">Probes</Label>
-          <Textarea
-            id="master-probes"
-            disabled={!!pinned.probes}
-            rows={4}
-            placeholder='[{"kind": "tcp", "target": "10.0.0.5:22"}]'
-            value={probes}
-            onChange={(e) => setProbes(e.target.value)}
-            className="font-mono text-xs"
-          />
+        <div className="space-y-1.5" id="setting-probes">
+          <Label>Probes</Label>
+          {probeRows === null ? (
+            <Textarea
+              id="master-probes"
+              disabled={!!pinned.probes}
+              rows={4}
+              value={probes}
+              onChange={(e) => setProbes(e.target.value)}
+              className="font-mono text-xs"
+            />
+          ) : (
+            <div className="space-y-2">
+              {probeRows.map((row, index) => (
+                <div key={index} className="space-y-1.5 rounded-md border px-3 py-2">
+                  <div className="grid gap-2 sm:grid-cols-[110px_1fr_80px_80px_auto]">
+                    <NativeSelect
+                      aria-label={`Probe ${index + 1} kind`}
+                      value={row.kind}
+                      disabled={!!pinned.probes}
+                      onChange={(e) => updateProbeRow(index, { kind: e.target.value })}
+                      className="h-8"
+                    >
+                      <NativeSelectOption value="tcp">tcp</NativeSelectOption>
+                      <NativeSelectOption value="http">http</NativeSelectOption>
+                      <NativeSelectOption value="dns">dns</NativeSelectOption>
+                      <NativeSelectOption value="tls">tls</NativeSelectOption>
+                    </NativeSelect>
+                    <Input
+                      aria-label={`Probe ${index + 1} target`}
+                      value={row.target}
+                      disabled={!!pinned.probes}
+                      placeholder={row.kind === 'http' ? 'https://host/health' : row.kind === 'dns' ? 'host.example' : '10.0.0.5:22'}
+                      onChange={(e) => updateProbeRow(index, { target: e.target.value })}
+                      className="font-mono text-xs"
+                    />
+                    <Input
+                      aria-label={`Probe ${index + 1} interval`}
+                      value={row.interval ?? ''}
+                      disabled={!!pinned.probes}
+                      placeholder="5m"
+                      onChange={(e) => updateProbeRow(index, { interval: e.target.value })}
+                      className="font-mono text-xs"
+                    />
+                    <Input
+                      aria-label={`Probe ${index + 1} timeout`}
+                      value={row.timeout ?? ''}
+                      disabled={!!pinned.probes}
+                      placeholder="5s"
+                      onChange={(e) => updateProbeRow(index, { timeout: e.target.value })}
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Remove probe"
+                      disabled={!!pinned.probes}
+                      onClick={() => probeRows && setProbeRows(probeRows.filter((_, i) => i !== index))}
+                    >
+                      <Trash2 className="size-4 text-destructive" />
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <span className="flex items-center gap-1.5">
+                      Accepted
+                      <Input
+                        aria-label={`Probe ${index + 1} accepted status codes`}
+                        value={(row.accepted ?? []).join(', ')}
+                        disabled={!!pinned.probes || row.kind !== 'http'}
+                        placeholder="200, 204"
+                        onChange={(e) =>
+                          updateProbeRow(index, {
+                            accepted: e.target.value
+                              .split(',')
+                              .map((part) => Number(part.trim()))
+                              .filter((n) => Number.isFinite(n) && n > 0),
+                          })
+                        }
+                        className="h-7 w-28 font-mono text-xs"
+                      />
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <Switch
+                        checked={!!row.skip_verify}
+                        disabled={!!pinned.probes || row.kind !== 'tls'}
+                        onCheckedChange={(checked) => updateProbeRow(index, { skip_verify: checked })}
+                      />
+                      Skip cert verify (tls)
+                    </span>
+                  </div>
+                </div>
+              ))}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!!pinned.probes}
+                onClick={() => probeRows && setProbeRows([...probeRows, { kind: 'tcp', target: '' }])}
+              >
+                <Plus className="mr-1.5 size-3.5" />
+                Add probe
+              </Button>
+            </div>
+          )}
           {pinnedNote('probes')}
           <p className="text-xs text-muted-foreground">
-            Checks every device runs, as a JSON list. Each has a <code className="font-mono">kind</code> (tcp, http, dns
-            or tls) and a <code className="font-mono">target</code>, and may set{' '}
-            <code className="font-mono">interval</code>, <code className="font-mono">timeout</code>,{' '}
-            <code className="font-mono">accepted</code> and <code className="font-mono">skip_verify</code>. Applies at
-            once; results of removed probes are deleted.
+            Checks every device runs: kind, target, interval and timeout, plus accepted status codes for http and
+            skip-verify for tls. Applies at once; results of removed probes are deleted. Results and Run now live
+            on the Health page.
           </p>
         </div>
 
