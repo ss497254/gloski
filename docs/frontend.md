@@ -29,7 +29,7 @@ dashboard cards, and device pages.
 | `/health` | Fleet health verdict and per-device check matrix first, then the master self-test (each failing line with a "what to do"; a failure caused by a failed parent is shown muted under it), then the on-demand SSH access check per deployed device with its "checked at", with copyable reports |
 | `/logs` | Master and agent log lines: search, filters in the URL (including error `code`), live refresh, older lines on scroll, "show whole trace" and "same error code" |
 | `/devices/:deviceId` | Device overview inside shared Device Workspace bar: live CPU/memory/swap/disk/network stats, 6 metric history charts (CPU, memory, per-mount disk, load, network in and out) on a real time axis with 5m/30m/1h ranges, disks & filesystems, host & network interfaces |
-| `/devices/:deviceId/files` | File browser, preview and editor: inline image/audio/video/PDF preview, multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
+| `/devices/:deviceId/files` | File browser (list, grid or Miller-column views), preview and editor: inline image/audio/video/PDF preview, multiple open-file tabs, find/replace (`Ctrl/Cmd+F`), save (`Ctrl/Cmd+S`), syntax modes for code/config files, and "Open as text" for unknown or binary-looking files; right-click a folder to open a temporary shell in a resizable bottom drawer |
 | `/devices/:deviceId/terminal` | Interactive PTY terminal with connection status; sessions survive refresh and reconnect via a stable session id |
 | `/devices/:deviceId/jobs` | Script runner, assigned services, job history, and tail-first delta logs |
 | `/devices/:deviceId/services` | Systemd units, failed and inactive first, with start/stop/restart |
@@ -88,12 +88,39 @@ dashboard cards, and device pages.
   files done, current file, a "direct" or "via master" badge with the reason
   for the master path, per-item errors and skips, Cancel.
 - **Files split view (desktop only):** the toolbar's split button shows a
-  second, lighter list with its own device picker and folder: browse,
-  Ctrl-click to select, drag. Dragging between the two lists copies (Shift
-  moves), onto a folder row or the list's empty area. Same device uses the
+  second full explorer pane with its own device picker and folder: the same
+  toolbar, sort, filter, preview/editor, rename, delete and clipboard as the
+  main pane. Clicking or focusing a pane makes it active (ringed; only the
+  active pane handles keys); Tab switches panes, F5 copies and F6 moves the
+  selection to the other pane. Dragging between panes moves on the same
+  device and copies across devices (Ctrl/Alt forces copy, Shift forces
+  move), onto a folder row or the list's empty area. Same device uses the
   same-device copy; two devices start a file operation. Drags record their
-  source pane and device. The second list has no preview, editor, rename or
-  delete; its toggle is remembered.
+  source pane and device. Both folders and the second pane's device are in
+  the URL (`?path=`, `?path2=`, `?device2=`), its toggle and each pane's
+  sort/view are remembered, and the last folder per pane and device is kept
+  in memory so switching device tabs (Files → Terminal → Files) or devices
+  restores where that pane left off.
+- **Files columns view:** the view toggle cycles List → Grid → Columns.
+  Columns are Finder-style Miller columns derived from the current folder:
+  one column per ancestor, opening a folder appends its column (and
+  truncates deeper ones), opening a file shows it in the preview. Columns
+  are always folders-first and name-sorted, show compact name-only rows,
+  and keep their own checked items; the filter/sort row and pane keyboard
+  shortcuts (except Tab between split panes, paste, Alt+Up and `?`) do not
+  apply there.
+  When columns no longer fit the pane width (narrow pane, split view,
+  preview open, phone), the earliest columns hide and the deepest stays
+  fully in view; hidden ancestors remain reachable from the breadcrumb.
+  Cross-device copies between columns go through the clipboard.
+- **Files list polish:** list view has sortable Name/Size/Modified column
+  headers (folders always first; Permissions and Owner columns on wide
+  screens, fed by the agent listing's mode/owner/group), a show/hide hidden
+  files toggle (per pane, shown by default), and scroll position remembered
+  per folder in memory. Keyboard: Shift+Arrows/Home/End extend the selection
+  from a fixed anchor (and can shrink it), PageUp/PageDown by screenful,
+  type-ahead by name prefix within 500 ms, Alt+Up to the parent, and `?`
+  opens the shortcuts dialog; grid arrows move by the measured column count.
 - **File preview:** choosing a file opens it beside the list on desktop and in
   place of the list on a phone, with a tab per open file. Images, audio, video
   and PDFs render inline; text and code open in the editor; an unknown or

@@ -179,8 +179,19 @@ same commit.
   helpers in `lib/clipboard.ts`, one paste path in `hooks/usePaste.ts`,
   cross-device operations in `stores/fileOps.ts` and `lib/file-ops.ts` (synced
   by `hooks/useFileOps.ts`, shown in `components/TransfersPanel.tsx`), and the
-  split view in `components/SplitPane.tsx` with `useDropTarget` in
-  `hooks/useFileDrag.ts`.
+  split view as a second full pane: `components/FilesPane.tsx` inside
+  `FilesPaneProvider` (`context/FilesContext.tsx`) with `useDropTarget` in
+  `hooks/useFileDrag.ts`. Selection, sort, view mode and filter are per pane
+  (sort/view in localStorage per pane); the last folder per pane and device
+  is kept in memory in `lib/last-folder.ts` so tab and device switches
+  restore it. Miller columns (`components/FilesColumns.tsx`, ancestors from
+  `columnPaths` in `lib/file-utils.ts`) are a third view mode per pane;
+  column listings reload on the shared `refreshTick` (stores/files.ts),
+  which the pane refresh bumps. Batch 2 adds the agent listing's owner/group
+  lookup (`server/internal/files/list.go`), the per-pane `showHidden` pref,
+  in-memory scroll positions (`lib/scroll-memory.ts`), the `?`
+  `ShortcutsDialog` (`components/ShortcutsDialog.tsx`), and
+  hide-earliest-columns sizing via the `ResizeObserver` in `FilesColumns`.
 - The log list uses TanStack Virtual; URL query parameters hold its filters.
 - Mobile rules: `h-dvh` instead of `h-screen`, 16px form controls below the
   primary breakpoint, horizontally scrolling tab row, coarse-pointer media

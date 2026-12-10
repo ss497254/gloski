@@ -233,11 +233,17 @@ committed:
 - `reliability-plan.md` (master-owned agent lifecycle and test SSH server notes)
 - `bug-backlog-plan.md` (value-rated defects; batches 1–4 committed in `8a4ff79`, batch 5 parked)
 - `gloski-vs-pocketbase.md` (design comparison: keep our architecture, borrow only crash containment and a restore path)
-- `file-explorer-plan.md` (approved 2026-12-03, deferred: explorer as a pane
-  so the split view is a full second explorer, column headers, keyboard
-  selection, error states, typed path bar, bounded subfolder search, details
-  and chmod/chown; ideas borrowed from Cockpit Files, File Browser, WinSCP and
-  Cloud Commander; 4 batches)
+- `file-explorer-plan.md` (approved 2026-12-03; batch 1, the pane refactor,
+  is built and live-tested 2026-12-09: the split view is a full second
+  explorer, Tab/F5/F6 between panes, unified drag modes, and the last folder
+  per pane and device remembered in memory across tab/device switches; the
+  owner then chose (2026-12-09) to also add Finder-style Miller columns as a
+  third view mode per pane, keeping the split toggle; batch 2 (column
+  headers, keyboard completion, hidden-files toggle, scroll memory) is also
+  built and live-tested 2026-12-09; batches 3-4 remain (typed path bar and
+  subfolder search, details and chmod/chown), plus proposed archives+trash
+  and thumbnails/media/Places batches from the 2026-12-09 research pass;
+  ideas borrowed from Cockpit Files, File Browser, WinSCP and Cloud Commander)
 
 Known gaps not covered by either plan:
 
@@ -307,6 +313,14 @@ is only the steps.
 Anything a skill runs is a script in `scripts/` or a `make` target, so it works
 from any harness and by hand. When a procedure changes, change the skill.
 
+A generic copy of `ui-test` also lives globally in `~/.agents/skills/ui-test/`
+(self-contained scripts, base URL from `$UI_BASE_URL`) for use in other
+projects; in this repo the project skill above wins over the global one. In
+any project, `/add-ui-test` (global command in
+`~/.config/opencode/commands/`, backed by the global `add-ui-test` skill)
+copies that skill into the project under `.agents/skills/ui-test/`, adapted to
+the project's dev command, and verifies it with real screenshots.
+
 Logging and tracing (built 2026-11-29; plan in
 `docs/wip/logging-plan.md`). The owner chose logs stored inside Gloski, no
 external service, and "actions and failures" at the default level.
@@ -361,6 +375,10 @@ Pitfalls already hit:
   while `PRAGMA quick_check` still says `ok`.
 - A pre-commit reviewer agent can fail on an API usage limit; `GLOSKI_SKIP_REVIEW=1`
   skips only that agent (mechanical checks still run) and must be disclosed.
+- Opening a Radix AlertDialog from a context menu (Files Delete) can leave
+  `body{pointer-events:none}` stuck after the dialog closes, making the whole
+  page unclickable while looking normal. `DialogContent`/`AlertDialogContent`
+  clear it in `onCloseAutoFocus`; do not remove that.
 
 ### The current development machine
 
