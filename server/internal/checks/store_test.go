@@ -148,7 +148,7 @@ func TestStoreCleanupForDeletedDeviceAndStaleCheck(t *testing.T) {
 	}
 }
 
-func TestStoreLatestForDevice(t *testing.T) {
+func TestStoreLatestPicksNewestPerCheck(t *testing.T) {
 	ctx := context.Background()
 	store := newTestStore(t)
 	now := time.Now()
@@ -165,18 +165,24 @@ func TestStoreLatestForDevice(t *testing.T) {
 		}
 	}
 
-	latest, err := store.LatestForDevice(ctx, "dev1")
+	all, err := store.LatestForAllDevices(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var latest []Result
+	for _, result := range all {
+		if result.DeviceID == "dev1" {
+			latest = append(latest, result)
+		}
+	}
 	if len(latest) != 2 {
-		t.Fatalf("LatestForDevice() = %+v, want two checks", latest)
+		t.Fatalf("LatestForAllDevices() dev1 = %+v, want two checks", latest)
 	}
 	if latest[0].CheckID != "disk" || latest[1].CheckID != "updates" {
-		t.Fatalf("LatestForDevice() = %+v, want check IDs in order", latest)
+		t.Fatalf("LatestForAllDevices() = %+v, want check IDs in order", latest)
 	}
 	if latest[0].Summary != "fresh disk" || latest[0].Status != StatusCritical {
-		t.Fatalf("LatestForDevice() did not pick the newest run: %+v", latest[0])
+		t.Fatalf("LatestForAllDevices() did not pick the newest run: %+v", latest[0])
 	}
 	if latest[1].Status != StatusSkipped || !latest[1].Stale {
 		t.Fatalf("latest updates result = %+v, want skipped and stale", latest[1])

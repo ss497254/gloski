@@ -105,8 +105,17 @@ func TestDisksDoNotWaitOnABlockedReading(t *testing.T) {
 		t.Fatalf("first reading = %v, want the healthy disks", got)
 	}
 
-	// The second reading blocks: the collection gives up at its deadline and
-	// reports the last known usage.
+	// Within the TTL a fresh-enough reading is reused instead of re-reading.
+	if got := c.disks(time.Second); len(got) != 1 {
+		t.Fatalf("cached reading = %v, want the healthy disks", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("readDisks ran %d times within the TTL, want 1", got)
+	}
+	// Backdate past the TTL: the next collection starts a new reading, which
+	// blocks: the collection gives up at its deadline and reports the last
+	// known usage.
+	c.lastDisksAt = time.Now().Add(-diskCacheTTL - time.Second)
 	started := time.Now()
 	if got := c.disks(20 * time.Millisecond); len(got) != 1 {
 		t.Fatalf("blocked reading returned %v, want the last known disks", got)
@@ -132,6 +141,7 @@ func TestDisksDoNotWaitOnABlockedReading(t *testing.T) {
 	if c.diskPending != nil || c.diskStuck {
 		t.Fatal("the collector never recovered after the reading returned")
 	}
+	c.lastDisksAt = time.Now().Add(-diskCacheTTL - time.Second)
 	c.disks(time.Second)
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("readDisks ran %d times, want 3 (no pile-up while stuck)", got)

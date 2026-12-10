@@ -20,7 +20,18 @@ type Service struct {
 
 	procMu   sync.Mutex
 	prevProc map[int]procSample
+	// procCache memoises the last result per (limit, sortBy) for a moment:
+	// the dashboard polls the process list while viewing a device, and a
+	// rescan is a read of every /proc/<pid>/stat on the machine.
+	procCache map[string]procCacheEntry
 }
+
+type procCacheEntry struct {
+	at        time.Time
+	processes []Process
+}
+
+const processCacheTTL = 750 * time.Millisecond
 
 type procSample struct {
 	ticks uint64
@@ -61,13 +72,20 @@ type Process struct {
 // only file read for every process. The owner and command line cost two more
 // reads each and are fetched only for the rows that are returned.
 func (s *Service) GetProcesses(limit int, sortBy string) ([]Process, error) {
+	s.procMu.Lock()
+	defer s.procMu.Unlock()
+
+	cacheKey := strconv.Itoa(limit) + "|" + sortBy
+	if s.procCache != nil {
+		if entry, ok := s.procCache[cacheKey]; ok && time.Since(entry.at) < processCacheTTL {
+			return append([]Process(nil), entry.processes...), nil
+		}
+	}
+
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
-
-	s.procMu.Lock()
-	defer s.procMu.Unlock()
 
 	now := time.Now()
 	prev := s.prevProc
@@ -133,6 +151,11 @@ func (s *Service) GetProcesses(limit int, sortBy string) ([]Process, error) {
 	for i := range processes {
 		fillProcessDetails(&processes[i])
 	}
+
+	if s.procCache == nil {
+		s.procCache = make(map[string]procCacheEntry)
+	}
+	s.procCache[cacheKey] = procCacheEntry{at: time.Now(), processes: append([]Process(nil), processes...)}
 
 	return processes, nil
 }

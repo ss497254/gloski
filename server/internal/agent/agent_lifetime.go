@@ -34,91 +34,115 @@ const (
 
 // setMasterGrace applies the grace period sent by the master. Zero or less
 // keeps the current value.
-func (w *Runtime) setMasterGrace(sec int32) {
+func (rt *Runtime) setMasterGrace(sec int32) {
 	if sec <= 0 {
 		return
 	}
 	grace := time.Duration(sec) * time.Second
-	if previous := time.Duration(w.masterGrace.Swap(int64(grace))); previous != grace {
+	if previous := time.Duration(rt.masterGrace.Swap(int64(grace))); previous != grace {
 		logger.Info("Master grace period is %s", grace)
 	}
 }
 
-func (w *Runtime) currentMasterGrace() time.Duration {
-	if grace := time.Duration(w.masterGrace.Load()); grace > 0 {
+func (rt *Runtime) currentMasterGrace() time.Duration {
+	if grace := time.Duration(rt.masterGrace.Load()); grace > 0 {
 		return grace
 	}
 	return defaultMasterGrace
 }
 
 // masterReached stops the grace clock; it runs once registration succeeds.
-func (w *Runtime) masterReached() {
-	w.lostMu.Lock()
-	w.lostSince = time.Time{}
-	w.lostMu.Unlock()
+func (rt *Runtime) masterReached() {
+	rt.lostMu.Lock()
+	rt.lostSince = time.Time{}
+	rt.lostMu.Unlock()
+}
+
+// lostSignal returns the channel masterLost signals when the grace clock
+// starts, creating it on first use (tests build Runtime literals directly).
+func (rt *Runtime) lostSignal() chan struct{} {
+	rt.lostMu.Lock()
+	defer rt.lostMu.Unlock()
+	if rt.lostCh == nil {
+		rt.lostCh = make(chan struct{}, 1)
+	}
+	return rt.lostCh
 }
 
 // masterLost starts the grace clock unless it is already running, so failed
 // reconnect attempts do not extend it.
-func (w *Runtime) masterLost() {
-	w.lostMu.Lock()
-	if w.lostSince.IsZero() {
-		w.lostSince = time.Now()
+func (rt *Runtime) masterLost() {
+	rt.lostMu.Lock()
+	wasZero := rt.lostSince.IsZero()
+	if wasZero {
+		rt.lostSince = time.Now()
 	}
-	w.lostMu.Unlock()
+	rt.lostMu.Unlock()
+	if wasZero {
+		select {
+		case rt.lostSignal() <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // watchMaster ends the agent once the master has been unreachable for longer
-// than the grace period. It returns when ctx ends.
-func (w *Runtime) watchMaster(ctx context.Context) {
-	timer := time.NewTimer(0)
-	defer timer.Stop()
+// than the grace period. It returns when ctx ends. While the master is
+// reachable it sleeps on the lost signal instead of waking every second for
+// the life of the process; the 30s sweep is only a belt-and-braces recheck.
+func (rt *Runtime) watchMaster(ctx context.Context) {
 	for {
+		rt.lostMu.Lock()
+		since := rt.lostSince
+		rt.lostMu.Unlock()
+		if since.IsZero() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-rt.lostSignal():
+			case <-time.After(30 * time.Second):
+			}
+			continue
+		}
+		grace := rt.currentMasterGrace()
+		left := grace - time.Since(since)
+		if left <= 0 {
+			rt.graceExpired.Store(true)
+			logger.Warn("Master unreachable for longer than %s; stopping all jobs and terminals and exiting", grace)
+			rt.shutdown()
+			return
+		}
+		wait := masterCheckInterval
+		if left < wait {
+			wait = left
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
+		case <-time.After(wait):
 		}
-		wait := masterCheckInterval
-		w.lostMu.Lock()
-		since := w.lostSince
-		w.lostMu.Unlock()
-		if !since.IsZero() {
-			grace := w.currentMasterGrace()
-			left := grace - time.Since(since)
-			if left <= 0 {
-				w.graceExpired.Store(true)
-				logger.Warn("Master unreachable for longer than %s; stopping all jobs and terminals and exiting", grace)
-				w.shutdown()
-				return
-			}
-			if left < wait {
-				wait = left
-			}
-		}
-		timer.Reset(wait)
 	}
 }
 
 // stopEverything ends every job and terminal the agent started. It is the
 // single exit path: grace expiry, a signal, a Shutdown from the master and a
 // refused build all come through here, so nothing outlives the agent.
-func (w *Runtime) stopEverything() {
-	w.mu.Lock()
-	terms := make([]*PTYSession, 0, len(w.terms))
-	for id, session := range w.terms {
+func (rt *Runtime) stopEverything() {
+	rt.mu.Lock()
+	terms := make([]*PTYSession, 0, len(rt.terminals))
+	for id, session := range rt.terminals {
 		terms = append(terms, session)
-		delete(w.terms, id)
+		delete(rt.terminals, id)
 	}
-	running := make([]*job, 0, len(w.jobs))
-	for _, j := range w.jobs {
+	running := make([]*job, 0, len(rt.jobs))
+	for _, j := range rt.jobs {
 		select {
 		case <-j.done:
 		default:
 			running = append(running, j)
 		}
 	}
-	w.mu.Unlock()
+	rt.mu.Unlock()
 
 	for _, session := range terms {
 		session.close()
@@ -134,7 +158,7 @@ func (w *Runtime) stopEverything() {
 		go func(j *job) {
 			defer wg.Done()
 			if j.stopCommand != "" {
-				w.runStopCommand(j.stopCommand, j.cwd, exitStopCommandTimeout)
+				rt.runStopCommand(j.stopCommand, j.cwd, exitStopCommandTimeout)
 			}
 			j.cancel()
 			<-j.done
@@ -168,8 +192,8 @@ func (w *Runtime) stopEverything() {
 }
 
 // runStopCommand runs a service's graceful stop command, bounded by timeout.
-func (w *Runtime) runStopCommand(stopCmd, cwd string, timeout time.Duration) {
-	shell := w.cfg.Shell
+func (rt *Runtime) runStopCommand(stopCmd, cwd string, timeout time.Duration) {
+	shell := rt.cfg.Shell
 	if shell == "" {
 		shell = "/bin/sh"
 	}

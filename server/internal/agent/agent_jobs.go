@@ -31,7 +31,7 @@ const (
 	// arrived within jobChunkDelay. A command that prints a line at a time
 	// would otherwise cost the master one message and one database write per
 	// line.
-	jobChunkBytes = 32 << 10
+	jobChunkBytes = 128 << 10
 	jobChunkDelay = 100 * time.Millisecond
 )
 
@@ -63,6 +63,7 @@ type job struct {
 	pending       []byte
 	pendingStderr bool
 	pendingTimer  *time.Timer
+	flushing      bool // one flush goroutine at a time sends unsent chunks
 
 	pid         int
 	cwd         string
@@ -99,7 +100,7 @@ func buildJobEnv(extra map[string]string) []string {
 
 // startJob runs a command. The job is registered before this returns so a
 // Cancel that follows immediately on the stream always finds it.
-func (w *Runtime) startJob(ctx context.Context, id string, request *agentv1.RunJob) {
+func (rt *Runtime) startJob(ctx context.Context, id string, request *agentv1.RunJob) {
 	trace := logger.Trace(ctx)
 	var cancel context.CancelFunc
 	if timeoutSec := request.GetTimeoutSec(); timeoutSec > 0 {
@@ -114,25 +115,28 @@ func (w *Runtime) startJob(ctx context.Context, id string, request *agentv1.RunJ
 		done:        make(chan struct{}),
 		cwd:         strings.TrimSpace(request.GetCwd()),
 		stopCommand: strings.TrimSpace(request.GetStopCommand()),
+		// Preallocating the gather buffer kills the append-doubling copies
+		// across the first chunk of every job.
+		pending: make([]byte, 0, jobChunkBytes),
 	}
 
-	w.mu.Lock()
-	if _, exists := w.jobs[id]; exists {
-		w.mu.Unlock()
+	rt.mu.Lock()
+	if _, exists := rt.jobs[id]; exists {
+		rt.mu.Unlock()
 		cancel()
 		return // duplicate dispatch
 	}
-	w.jobs[id] = j
-	w.mu.Unlock()
+	rt.jobs[id] = j
+	rt.mu.Unlock()
 
-	go w.runJob(ctx, j, request)
+	go rt.runJob(ctx, j, request)
 }
 
-func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
+func (rt *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 	defer close(j.done)
 	defer j.cancel()
 
-	shell := w.cfg.Shell
+	shell := rt.cfg.Shell
 	if shell == "" {
 		shell = "/bin/sh"
 	}
@@ -153,18 +157,18 @@ func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 	// the copy is done, so no trailing output is lost. WaitDelay bounds that
 	// wait when a background child keeps the pipes open.
 	command.WaitDelay = jobStopGrace
-	command.Stdout = &jobOutput{runtime: w, job: j}
-	command.Stderr = &jobOutput{runtime: w, job: j, stderr: true}
+	command.Stdout = &jobOutput{runtime: rt, job: j}
+	command.Stderr = &jobOutput{runtime: rt, job: j, stderr: true}
 
 	if err := command.Start(); err != nil {
-		w.finishJob(j, -1, err.Error())
+		rt.finishJob(j, -1, err.Error())
 		return
 	}
 	pid := command.Process.Pid
 	j.mu.Lock()
 	j.pid = pid
 	j.mu.Unlock()
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: j.id,
 		Payload: &agentv1.AgentMessage_JobStarted{
 			JobStarted: &agentv1.JobStarted{Pid: int32(pid)},
@@ -201,7 +205,7 @@ func (w *Runtime) runJob(ctx context.Context, j *job, request *agentv1.RunJob) {
 			code = -1
 		}
 	}
-	w.finishJob(j, code, message)
+	rt.finishJob(j, code, message)
 }
 
 // jobOutput receives one output stream of a job.
@@ -219,7 +223,6 @@ func (o *jobOutput) Write(data []byte) (int, error) {
 	}
 	j := o.job
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	// stdout and stderr share one buffer so their order is kept; a switch
 	// between them ends the chunk.
 	if len(j.pending) > 0 && j.pendingStderr != o.stderr {
@@ -227,16 +230,22 @@ func (o *jobOutput) Write(data []byte) (int, error) {
 	}
 	j.pendingStderr = o.stderr
 	j.pending = append(j.pending, data...)
-	if len(j.pending) >= jobChunkBytes {
+	full := len(j.pending) >= jobChunkBytes
+	if full {
 		j.cutPendingLocked()
-		o.runtime.flushLocked(j)
 	} else if j.pendingTimer == nil {
 		j.pendingTimer = time.AfterFunc(jobChunkDelay, func() {
 			j.mu.Lock()
-			defer j.mu.Unlock()
 			j.cutPendingLocked()
-			o.runtime.flushLocked(j)
+			j.mu.Unlock()
+			o.runtime.flush(j)
 		})
+	}
+	j.mu.Unlock()
+	if full {
+		// Sends happen outside j.mu (see flush): a stalled stream must not
+		// freeze this job's producer or any other sender.
+		o.runtime.flush(j)
 	}
 	return len(data), nil
 }
@@ -254,7 +263,10 @@ func (j *job) cutPendingLocked() {
 	j.lastSeq++
 	j.chunks = append(j.chunks, outputChunk{seq: j.lastSeq, data: j.pending, stderr: j.pendingStderr})
 	j.size += len(j.pending)
-	j.pending = nil
+	// Fresh buffer at full chunk capacity: the chunk's slice is retained for
+	// replay and possibly sent by the flusher without j.mu, so it must never
+	// be appended to again.
+	j.pending = make([]byte, 0, jobChunkBytes)
 	for j.size > jobReplayBytes && len(j.chunks) > 1 {
 		j.size -= len(j.chunks[0].data)
 		j.chunks[0].data = nil
@@ -262,60 +274,112 @@ func (j *job) cutPendingLocked() {
 	}
 }
 
-func (w *Runtime) finishJob(j *job, code int, message string) {
+func (rt *Runtime) finishJob(j *job, code int, message string) {
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	j.cutPendingLocked()
 	j.finished = true
 	j.exitCode = int32(code)
 	j.errMsg = message
+	j.mu.Unlock()
+	// Logging formats under no lock: the text+JSON double format is real CPU
+	// and finishJob is not the data path.
 	slog.InfoContext(logger.WithTrace(context.Background(), j.trace), "job finished",
 		logger.KeyJob, j.id, "exit_code", code, "error", message)
-	w.flushLocked(j)
+	rt.flush(j)
 }
 
-// flushLocked sends, in order, every chunk the master has not been handed
-// yet, then the result if the job is done. It stops quietly at the first
-// failure; the next reconnect rewinds and replays. Callers hold j.mu.
-func (w *Runtime) flushLocked(j *job) {
-	if len(j.chunks) > 0 {
+// flush sends, in order, every chunk the master has not been handed yet,
+// then the result if the job is done. It stops quietly at the first failure;
+// the next reconnect rewinds and replays.
+//
+// Sends happen without j.mu held: rt.send takes the global sendMu and can
+// block on gRPC flow control, and holding j.mu across it froze the job's
+// producer (and, through sendMu, every other sender) behind one stalled
+// stream. A single-flusher flag preserves order instead: concurrent callers
+// (Write, the chunk timer, finishJob, reconnect replay) return at once and
+// the active flusher loops until it catches up with everything produced
+// meanwhile. Chunk data slices are immutable after their cut, so sending a
+// snapshot outside the lock is safe.
+func (rt *Runtime) flush(j *job) {
+	j.mu.Lock()
+	if j.flushing {
+		j.mu.Unlock()
+		return
+	}
+	j.flushing = true
+	j.mu.Unlock()
+
+	for {
+		j.mu.Lock()
 		// Sequence numbers are consecutive, so the next unsent chunk is at a
 		// fixed offset. A negative offset means older output was dropped.
 		start := 0
-		if first := j.chunks[0].seq; j.sentSeq+1 > first {
-			start = int(j.sentSeq + 1 - first)
+		if len(j.chunks) > 0 {
+			if first := j.chunks[0].seq; j.sentSeq+1 > first {
+				start = int(j.sentSeq + 1 - first)
+			}
 		}
-		for i := start; i < len(j.chunks); i++ {
-			chunk := j.chunks[i]
-			if err := w.send(&agentv1.AgentMessage{
+		batch := append([]outputChunk(nil), j.chunks[start:]...)
+		finished := j.finished && !j.resultSent
+		exitCode, errMsg := j.exitCode, j.errMsg
+		if len(batch) == 0 && !finished {
+			// Nothing to send: clear the flusher flag in the same lock hold
+			// that observed the empty snapshot. A finishJob landing after
+			// this sees flushing=false and becomes the flusher itself; one
+			// landing before it is seen by this snapshot. (The lost-wakeup
+			// window this closes stranded finished results.)
+			j.flushing = false
+			j.mu.Unlock()
+			return
+		}
+		j.mu.Unlock()
+
+		sendFailed := false
+		for _, chunk := range batch {
+			if err := rt.send(&agentv1.AgentMessage{
 				RequestId: j.id,
 				Payload: &agentv1.AgentMessage_JobOutput{
 					JobOutput: &agentv1.JobOutput{Chunk: chunk.data, Stderr: chunk.stderr, Seq: chunk.seq},
 				},
 			}); err != nil {
+				sendFailed = true
+				break
+			}
+			j.mu.Lock()
+			j.sentSeq = chunk.seq
+			j.mu.Unlock()
+		}
+		if sendFailed {
+			j.mu.Lock()
+			j.flushing = false
+			j.mu.Unlock()
+			return
+		}
+		if finished {
+			if err := rt.send(&agentv1.AgentMessage{
+				RequestId: j.id,
+				Payload: &agentv1.AgentMessage_JobResult{
+					JobResult: &agentv1.JobResult{ExitCode: exitCode, Error: errMsg},
+				},
+			}); err != nil {
+				j.mu.Lock()
+				j.flushing = false
+				j.mu.Unlock()
 				return
 			}
-			j.sentSeq = chunk.seq
-		}
-	}
-	if j.finished && !j.resultSent {
-		if err := w.send(&agentv1.AgentMessage{
-			RequestId: j.id,
-			Payload: &agentv1.AgentMessage_JobResult{
-				JobResult: &agentv1.JobResult{ExitCode: j.exitCode, Error: j.errMsg},
-			},
-		}); err == nil {
+			j.mu.Lock()
 			j.resultSent = true
+			j.mu.Unlock()
 		}
 	}
 }
 
 // jobStates reports every held job to the master during registration.
-func (w *Runtime) jobStates() []*agentv1.JobState {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	states := make([]*agentv1.JobState, 0, len(w.jobs))
-	for _, j := range w.jobs {
+func (rt *Runtime) jobStates() []*agentv1.JobState {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	states := make([]*agentv1.JobState, 0, len(rt.jobs))
+	for _, j := range rt.jobs {
 		j.mu.Lock()
 		states = append(states, &agentv1.JobState{
 			Id:       j.id,
@@ -334,7 +398,7 @@ func (w *Runtime) jobStates() []*agentv1.JobState {
 // the last chunk it stored, and stop the ones it has given up on. A job the
 // master did not mention is treated as forgotten, which is also how a master
 // that predates job resumption behaves.
-func (w *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
+func (rt *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
 	keep := make(map[string]uint64, len(resumes))
 	for _, resume := range resumes {
 		if !resume.GetForget() {
@@ -342,14 +406,14 @@ func (w *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
 		}
 	}
 
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for id, j := range w.jobs {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for id, j := range rt.jobs {
 		acked, ok := keep[id]
 		if !ok {
 			logger.Info("Master no longer tracks job %s; dropping it", id)
 			j.cancel()
-			delete(w.jobs, id)
+			delete(rt.jobs, id)
 			continue
 		}
 		j.mu.Lock()
@@ -360,30 +424,28 @@ func (w *Runtime) resumeJobs(resumes []*agentv1.JobResume) {
 }
 
 // flushJobs replays buffered output for every job after a reconnect.
-func (w *Runtime) flushJobs() {
-	w.mu.Lock()
-	jobs := make([]*job, 0, len(w.jobs))
-	for _, j := range w.jobs {
+func (rt *Runtime) flushJobs() {
+	rt.mu.Lock()
+	jobs := make([]*job, 0, len(rt.jobs))
+	for _, j := range rt.jobs {
 		jobs = append(jobs, j)
 	}
-	w.mu.Unlock()
+	rt.mu.Unlock()
 	for _, j := range jobs {
-		j.mu.Lock()
-		w.flushLocked(j)
-		j.mu.Unlock()
+		rt.flush(j)
 	}
 }
 
-func (w *Runtime) cancelJob(id string) {
-	w.mu.Lock()
-	j := w.jobs[id]
-	w.mu.Unlock()
+func (rt *Runtime) cancelJob(id string) {
+	rt.mu.Lock()
+	j := rt.jobs[id]
+	rt.mu.Unlock()
 	if j == nil {
 		return
 	}
 	if j.stopCommand != "" {
 		go func() {
-			w.runStopCommand(j.stopCommand, j.cwd, stopCommandTimeout)
+			rt.runStopCommand(j.stopCommand, j.cwd, stopCommandTimeout)
 			j.cancel()
 		}()
 		return
@@ -392,10 +454,10 @@ func (w *Runtime) cancelJob(id string) {
 }
 
 // forgetJob drops a finished job once the master has stored its result.
-func (w *Runtime) forgetJob(id string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	j := w.jobs[id]
+func (rt *Runtime) forgetJob(id string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	j := rt.jobs[id]
 	if j == nil {
 		return
 	}
@@ -403,16 +465,16 @@ func (w *Runtime) forgetJob(id string) {
 	finished := j.finished
 	j.mu.Unlock()
 	if finished {
-		delete(w.jobs, id)
+		delete(rt.jobs, id)
 	}
 }
 
-func (w *Runtime) handleProcesses(id string, request *agentv1.ProcessRequest) {
+func (rt *Runtime) handleProcesses(id string, request *agentv1.ProcessRequest) {
 	limit := int(request.GetLimit())
 	if limit <= 0 {
 		limit = 20
 	}
-	processes, err := w.stats.GetProcesses(limit, request.GetSort())
+	processes, err := rt.stats.GetProcesses(limit, request.GetSort())
 	result := &agentv1.ProcessResult{}
 	if err != nil {
 		result.Json = jsonLine("error", err.Error())
@@ -424,7 +486,7 @@ func (w *Runtime) handleProcesses(id string, request *agentv1.ProcessRequest) {
 			result.Json = string(raw)
 		}
 	}
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload:   &agentv1.AgentMessage_ProcessResult{ProcessResult: result},
 	})

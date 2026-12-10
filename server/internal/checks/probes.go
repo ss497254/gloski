@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os/exec"
@@ -54,11 +55,6 @@ type Definition struct {
 
 // ID returns the stable check ID for this definition.
 func (d Definition) ID() string { return StableID(d.Kind, d.Target, d.Accepted) }
-
-// EffectiveInterval returns the configured interval or DefaultProbeInterval.
-func (d Definition) EffectiveInterval() time.Duration {
-	return d.interval()
-}
 
 func (d Definition) timeout() time.Duration {
 	if d.Timeout > 0 {
@@ -243,6 +239,10 @@ func probeHTTP(ctx context.Context, target string, accepted []int) []Detail {
 			}
 		}
 	}
+	// Drain (bounded) so the pooled connection can be reused next probe
+	// instead of paying a fresh handshake every time; the body is never
+	// inspected.
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	line := Detail{Key: "reachable", Value: fmt.Sprintf("http %s returned %d", target, status)}
 	if !ok {
 		return []Detail{{Key: "status", Value: "warning"}, line}

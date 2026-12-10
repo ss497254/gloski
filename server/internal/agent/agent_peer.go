@@ -31,20 +31,20 @@ func fileMeta(meta *agentv1.FileMeta) (os.FileMode, time.Time) {
 // handleServeTransfer opens a short-lived listener so a peer device can fetch
 // one file directly, and tells the master where it is. A stop request closes
 // it early (the copy was cancelled).
-func (w *Runtime) handleServeTransfer(ctx context.Context, id string, request *agentv1.ServeTransfer) {
+func (rt *Runtime) handleServeTransfer(ctx context.Context, id string, request *agentv1.ServeTransfer) {
 	if request.GetStop() {
-		w.peers.Stop(request.GetTransferId())
+		rt.peers.Stop(request.GetTransferId())
 		return
 	}
 	reply := &agentv1.ServeTransferReply{}
-	absPath, info, err := w.files.GetFileInfo(request.GetPath())
+	absPath, info, err := rt.files.GetFileInfo(request.GetPath())
 	if err == nil && info.IsDir() {
 		err = errNotAFile
 	}
 	if err == nil {
 		idle := time.Duration(request.GetIdleTimeoutSec()) * time.Second
 		var port int
-		port, reply.Size, err = w.peers.Serve(request.GetTransferId(), absPath, idle)
+		port, reply.Size, err = rt.peers.Serve(request.GetTransferId(), absPath, idle)
 		reply.Port = int32(port)
 		reply.Addresses = peertransfer.Addresses()
 	}
@@ -52,7 +52,7 @@ func (w *Runtime) handleServeTransfer(ctx context.Context, id string, request *a
 		reply.Error = err.Error()
 		logCommandFailure(ctx, "serve_transfer", id, request.GetPath()+": "+err.Error())
 	}
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload:   &agentv1.AgentMessage_ServeTransferReply{ServeTransferReply: reply},
 	})
@@ -60,13 +60,13 @@ func (w *Runtime) handleServeTransfer(ctx context.Context, id string, request *a
 
 // handlePullTransfer fetches one file from a peer device and writes it as a
 // copy target, reporting progress while it arrives.
-func (w *Runtime) handlePullTransfer(ctx context.Context, id string, request *agentv1.PullTransfer) {
+func (rt *Runtime) handlePullTransfer(ctx context.Context, id string, request *agentv1.PullTransfer) {
 	mode, modTime := fileMeta(request.GetMeta())
 	write := func(body io.Reader) (int64, error) {
-		return w.files.ReceiveCopy(request.GetPath(), body, mode, modTime)
+		return rt.files.ReceiveCopy(request.GetPath(), body, mode, modTime)
 	}
 	progress := func(bytes int64) {
-		_ = w.send(&agentv1.AgentMessage{
+		_ = rt.send(&agentv1.AgentMessage{
 			RequestId: id,
 			Payload:   &agentv1.AgentMessage_TransferProgress{TransferProgress: &agentv1.TransferProgress{Bytes: bytes}},
 		})
@@ -80,7 +80,7 @@ func (w *Runtime) handlePullTransfer(ctx context.Context, id string, request *ag
 		result.Error = outcome.Err.Error()
 		logCommandFailure(ctx, "pull_transfer", id, request.GetPath()+": "+outcome.Err.Error())
 	}
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload:   &agentv1.AgentMessage_PullTransferResult{PullTransferResult: result},
 	})

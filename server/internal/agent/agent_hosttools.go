@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,36 @@ var (
 )
 
 var hostToolOps = map[string]bool{
-	"list": true, "start": true, "stop": true, "restart": true,
+	"list": true, "start": true, "stop": true, "restart": true, "logs": true,
+}
+
+const (
+	hostToolLogLines = 500
+	hostToolLogBytes = 64 << 10
+)
+
+// logsJSON caps raw log output to the last hostToolLogBytes and returns it
+// as lines, so a chatty unit cannot flood the agent stream.
+func logsJSON(name string, output []byte) (string, error) {
+	if len(output) > hostToolLogBytes {
+		output = output[len(output)-hostToolLogBytes:]
+		if idx := bytes.IndexByte(output, '\n'); idx >= 0 {
+			output = output[idx+1:]
+		}
+	}
+	text := strings.TrimRight(string(output), "\n")
+	var lines []string
+	if text != "" {
+		lines = strings.Split(text, "\n")
+		if len(lines) > hostToolLogLines {
+			lines = lines[len(lines)-hostToolLogLines:]
+		}
+	}
+	if lines == nil {
+		lines = []string{}
+	}
+	raw, err := json.Marshal(map[string]any{"name": name, "op": "logs", "lines": lines})
+	return string(raw), err
 }
 
 type unitRow struct {
@@ -36,10 +66,10 @@ type unitRow struct {
 	Description string `json:"description"`
 }
 
-func (w *Runtime) handleHostTool(ctx context.Context, id string, request *agentv1.HostToolRequest) {
+func (rt *Runtime) handleHostTool(ctx context.Context, id string, request *agentv1.HostToolRequest) {
 	result := &agentv1.HostToolResult{}
 	if request != nil {
-		raw, err := w.runHostTool(request.GetKind(), request.GetOp(), request.GetName())
+		raw, err := rt.runHostTool(request.GetKind(), request.GetOp(), request.GetName())
 		if err != nil {
 			result.Error = err.Error()
 		} else {
@@ -49,13 +79,13 @@ func (w *Runtime) handleHostTool(ctx context.Context, id string, request *agentv
 		result.Error = "empty host tool request"
 	}
 	logCommandFailure(ctx, "host_tool", id, result.GetError())
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload:   &agentv1.AgentMessage_HostToolResult{HostToolResult: result},
 	})
 }
 
-func (w *Runtime) runHostTool(kind, op, name string) (string, error) {
+func (rt *Runtime) runHostTool(kind, op, name string) (string, error) {
 	if !hostToolOps[op] {
 		return "", errors.New("unsupported operation: " + op)
 	}
@@ -63,26 +93,34 @@ func (w *Runtime) runHostTool(kind, op, name string) (string, error) {
 	case "user-service":
 		// Only the agent user's own units, via systemctl --user. System
 		// units are deliberately not managed: there are too many to scan.
-		return w.runServiceTool(op, name)
+		return rt.runServiceTool(op, name)
 	case "container":
-		return w.runContainerTool(op, name)
+		return rt.runContainerTool(op, name)
 	default:
 		return "", errors.New("unsupported host tool kind: " + kind)
 	}
 }
 
-func (w *Runtime) runServiceTool(op, name string) (string, error) {
+func (rt *Runtime) runServiceTool(op, name string) (string, error) {
 	if op == "list" {
 		if name != "" {
 			return "", errors.New("name must be empty for list")
 		}
-		return w.listServices()
+		return rt.listServices()
 	}
 	if !unitNamePattern.MatchString(name) {
 		return "", errors.New("invalid systemd unit name")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel()
+	if op == "logs" {
+		// systemctl has no logs verb; journalctl reads the user journal.
+		output, err := exec.CommandContext(ctx, "journalctl", "--user", "-u", name, "--no-pager", "-o", "short-iso", "-n", fmt.Sprint(hostToolLogLines)).CombinedOutput()
+		if err != nil {
+			return "", hostToolError(ctx, err, output)
+		}
+		return logsJSON(name, output)
+	}
 	output, err := exec.CommandContext(ctx, "systemctl", append(userUnitArgs(), op, name)...).CombinedOutput()
 	if err != nil {
 		return "", hostToolError(ctx, err, output)
@@ -96,7 +134,7 @@ func userUnitArgs() []string {
 	return []string{"--user"}
 }
 
-func (w *Runtime) listServices() (string, error) {
+func (rt *Runtime) listServices() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "systemctl", append(userUnitArgs(), "list-units", "--type=service", "--all", "--no-pager", "--output=json")...).Output()
@@ -162,7 +200,7 @@ func containerRuntime() (string, error) {
 	return path, nil
 }
 
-func (w *Runtime) runContainerTool(op, name string) (string, error) {
+func (rt *Runtime) runContainerTool(op, name string) (string, error) {
 	// Check the request before looking for Podman, so a bad name is reported
 	// as a bad name on every device, with or without Podman.
 	if op == "list" && name != "" {
@@ -196,6 +234,14 @@ func (w *Runtime) runContainerTool(op, name string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel()
+	if op == "logs" {
+		// Never the bare verb: podman logs without --tail is unbounded.
+		output, err := exec.CommandContext(ctx, runtime, "logs", "--tail", fmt.Sprint(hostToolLogLines), name).CombinedOutput()
+		if err != nil {
+			return "", hostToolError(ctx, err, output)
+		}
+		return logsJSON(name, output)
+	}
 	output, err := exec.CommandContext(ctx, runtime, op, name).CombinedOutput()
 	if err != nil {
 		return "", hostToolError(ctx, err, output)

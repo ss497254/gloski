@@ -64,7 +64,7 @@ var moveRename = os.Rename
 // dst may not be a protected root or below one (except under /tmp); the
 // source may be anywhere readable.
 func (s *Service) Copy(src, dst, conflict string) (CopyResult, error) {
-	absSrc, err := s.resolveLeafPath(src)
+	absSrc, err := s.resolveParentPlusBase(src)
 	if err != nil {
 		return CopyResult{}, err
 	}
@@ -75,7 +75,7 @@ func (s *Service) Copy(src, dst, conflict string) (CopyResult, error) {
 	if isProtectedTree(absDst) {
 		return CopyResult{}, ErrDangerousPath
 	}
-	return s.transfer(absSrc, absDst, conflict, false)
+	return s.copyOrMove(absSrc, absDst, conflict, false)
 }
 
 // Move moves src to dst on this device: a rename, or a copy and delete of the
@@ -93,10 +93,10 @@ func (s *Service) Move(src, dst, conflict string) (CopyResult, error) {
 	if isProtectedTree(absSrc) || isProtectedTree(absDst) {
 		return CopyResult{}, ErrDangerousPath
 	}
-	return s.transfer(absSrc, absDst, conflict, true)
+	return s.copyOrMove(absSrc, absDst, conflict, true)
 }
 
-func (s *Service) transfer(src, dst, conflict string, move bool) (CopyResult, error) {
+func (s *Service) copyOrMove(src, dst, conflict string, move bool) (CopyResult, error) {
 	switch conflict {
 	case ConflictFail, ConflictOverwrite, ConflictSkip, ConflictRename:
 	default:
@@ -135,7 +135,7 @@ func (s *Service) transfer(src, dst, conflict string, move bool) (CopyResult, er
 		case ConflictSkip:
 			return CopyResult{Target: dst, Skipped: true}, nil
 		case ConflictRename:
-			target, err = freeName(dst)
+			target, err = nextFreeName(dst)
 			if err != nil {
 				return CopyResult{}, err
 			}
@@ -170,7 +170,7 @@ func (s *Service) transfer(src, dst, conflict string, move bool) (CopyResult, er
 		}
 		// Special files cannot be copied, so a move that would delete them
 		// with the source fails instead.
-		bytes, err := place(src, target, false)
+		bytes, err := copyIntoPlace(src, target, false)
 		result.Bytes = bytes
 		if err != nil {
 			return result, err
@@ -181,17 +181,17 @@ func (s *Service) transfer(src, dst, conflict string, move bool) (CopyResult, er
 		}
 		return result, nil
 	}
-	bytes, err := place(src, target, true)
+	bytes, err := copyIntoPlace(src, target, true)
 	result.Bytes = bytes
 	return result, err
 }
 
-// place copies src to target. A missing target is built under its part name
+// copyIntoPlace copies src to target. A missing target is built under its part name
 // and renamed into place; an existing file is replaced the same way; an
 // existing folder receives the source folder's entries (a merge).
 // skipSpecial leaves out devices, pipes and sockets inside a folder; without
 // it they are an error.
-func place(src, target string, skipSpecial bool) (int64, error) {
+func copyIntoPlace(src, target string, skipSpecial bool) (int64, error) {
 	srcInfo, err := os.Lstat(src)
 	if err != nil {
 		return 0, err
@@ -214,13 +214,13 @@ func place(src, target string, skipSpecial bool) (int64, error) {
 				}
 				return total, fmt.Errorf("%w: %s", ErrSpecialFile, filepath.Join(src, entry.Name()))
 			}
-			n, err := place(filepath.Join(src, entry.Name()), filepath.Join(target, entry.Name()), skipSpecial)
+			n, err := copyIntoPlace(filepath.Join(src, entry.Name()), filepath.Join(target, entry.Name()), skipSpecial)
 			total += n
 			if err != nil {
 				return total, err
 			}
 		}
-		return total, keepMeta(target, srcInfo)
+		return total, preserveModeAndTimes(target, srcInfo)
 	}
 	if err == nil && srcInfo.IsDir() != dstInfo.IsDir() {
 		return 0, fmt.Errorf("%w: %s", ErrTypeMismatch, target)
@@ -289,13 +289,13 @@ func copyTree(src, dst string, skipSpecial bool) (int64, error) {
 		}
 		// Mode and time last: writing children changes a folder's mtime, and
 		// a read-only folder could not receive them.
-		return total, keepMeta(dst, info)
+		return total, preserveModeAndTimes(dst, info)
 	case info.Mode().IsRegular():
 		n, err := copyFile(src, dst, info)
 		if err != nil {
 			return n, err
 		}
-		return n, keepMeta(dst, info)
+		return n, preserveModeAndTimes(dst, info)
 	default:
 		return 0, ErrSpecialFile
 	}
@@ -319,8 +319,8 @@ func copyFile(src, dst string, info os.FileInfo) (int64, error) {
 	return n, out.Close()
 }
 
-// keepMeta sets path's permission bits and modification time from info.
-func keepMeta(path string, info os.FileInfo) error {
+// preserveModeAndTimes sets path's permission bits and modification time from info.
+func preserveModeAndTimes(path string, info os.FileInfo) error {
 	if err := os.Chmod(path, info.Mode().Perm()|(info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky))); err != nil {
 		return err
 	}
@@ -339,8 +339,8 @@ func isWithin(path, dir string) bool {
 	return strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
-// freeName returns the first "name (n).ext" beside path that does not exist.
-func freeName(path string) (string, error) {
+// nextFreeName returns the first "name (n).ext" beside path that does not exist.
+func nextFreeName(path string) (string, error) {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 	for n := 1; n < 10000; n++ {
@@ -365,15 +365,11 @@ func NumberedName(base string, n int) string {
 	return fmt.Sprintf("%s (%d)%s", stem, n, ext)
 }
 
-// resolveLeafPath resolves every component except the last, like
+// resolveParentPlusBase resolves every component except the last, like
 // resolveDestructivePath, but without the protected-root check: a copy may
 // read from anywhere the allowed roots permit.
-func (s *Service) resolveLeafPath(path string) (string, error) {
-	expandedPath, err := ExpandTilde(path)
-	if err != nil {
-		return "", err
-	}
-	absPath, err := filepath.Abs(filepath.Clean(expandedPath))
+func (s *Service) resolveParentPlusBase(path string) (string, error) {
+	absPath, err := expandAbs(path)
 	if err != nil {
 		return "", err
 	}

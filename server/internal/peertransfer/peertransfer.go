@@ -34,6 +34,52 @@ const DefaultDialTimeout = 2 * time.Second
 // pathPrefix is the URL path the source serves; the id follows it.
 const pathPrefix = "/peer/transfer/"
 
+// lastGoodAddress remembers which address answered for a given source
+// address set, so the next file of a folder copy tries the working address
+// first instead of paying a dial timeout per file on dead addresses. Keyed
+// by the joined address list; bounded by clearing when it grows.
+var lastGoodAddress = struct {
+	sync.Mutex
+	bySet map[string]string
+}{bySet: make(map[string]string)}
+
+func reorderByLastGood(addresses []string) []string {
+	if len(addresses) < 2 {
+		return addresses
+	}
+	key := strings.Join(addresses, ",")
+	lastGoodAddress.Lock()
+	good := lastGoodAddress.bySet[key]
+	lastGoodAddress.Unlock()
+	if good == "" {
+		return addresses
+	}
+	out := make([]string, 0, len(addresses))
+	out = append(out, good)
+	for _, address := range addresses {
+		if address != good {
+			out = append(out, address)
+		}
+	}
+	if len(out) != len(addresses) {
+		return addresses
+	}
+	return out
+}
+
+func rememberGoodAddress(addresses []string, good string) {
+	if len(addresses) < 2 || good == "" {
+		return
+	}
+	key := strings.Join(addresses, ",")
+	lastGoodAddress.Lock()
+	defer lastGoodAddress.Unlock()
+	if len(lastGoodAddress.bySet) >= 64 {
+		lastGoodAddress.bySet = make(map[string]string)
+	}
+	lastGoodAddress.bySet[key] = good
+}
+
 // Server keeps the listeners of the transfers this device is serving.
 type Server struct {
 	mu      sync.Mutex
@@ -41,17 +87,16 @@ type Server struct {
 }
 
 type serving struct {
-	id       string
-	file     *os.File
-	size     int64
-	listener net.Listener
-	server   *http.Server
-	idle     time.Duration
-	timerMu  sync.Mutex
-	timer    *time.Timer
-	started  atomic.Bool
-	once     sync.Once
-	onClose  func()
+	id      string
+	file    *os.File
+	size    int64
+	server  *http.Server
+	idle    time.Duration
+	timerMu sync.Mutex
+	timer   *time.Timer
+	started atomic.Bool
+	once    sync.Once
+	onClose func()
 }
 
 // NewServer returns a server with no transfers.
@@ -89,7 +134,7 @@ func (s *Server) Serve(id, absPath string, idle time.Duration) (int, int64, erro
 		return 0, 0, err
 	}
 
-	entry := &serving{id: id, file: file, size: info.Size(), listener: listener, idle: idle}
+	entry := &serving{id: id, file: file, size: info.Size(), idle: idle}
 	entry.server = &http.Server{Handler: http.HandlerFunc(entry.handle), ReadHeaderTimeout: 10 * time.Second}
 	entry.onClose = func() {
 		s.mu.Lock()
@@ -287,6 +332,8 @@ func Pull(ctx context.Context, id string, addresses []string, dialTimeout time.D
 	if len(addresses) == 0 {
 		return Result{NotStarted: true, Err: errors.New("the source device reported no address")}
 	}
+	original := addresses
+	addresses = reorderByLastGood(addresses)
 	var failures []string
 	for _, address := range addresses {
 		if ctx.Err() != nil {
@@ -297,7 +344,7 @@ func Pull(ctx context.Context, id string, addresses []string, dialTimeout time.D
 			failures = append(failures, address+": "+err.Error())
 			continue
 		}
-		counter := &countingReader{reader: response.Body, progress: progress, last: time.Now()}
+		counter := &progressReader{reader: response.Body, progress: progress, last: time.Now()}
 		written, err := write(counter)
 		_ = response.Body.Close()
 		if err == nil && response.ContentLength >= 0 && written != response.ContentLength {
@@ -305,6 +352,7 @@ func Pull(ctx context.Context, id string, addresses []string, dialTimeout time.D
 		}
 		// A pull that broke before any byte was written left nothing behind,
 		// so another path may still be tried for this file.
+		rememberGoodAddress(original, address)
 		return Result{Bytes: written, Address: address, Err: err, NotStarted: err != nil && written == 0}
 	}
 	return Result{NotStarted: true, Err: fmt.Errorf("could not reach the source device: %s", strings.Join(failures, "; "))}
@@ -346,19 +394,36 @@ type idleConn struct {
 	idle time.Duration
 }
 
+// IdleConn wraps conn so each read resets an idle deadline: a peer (or the
+// master) that stalls mid-transfer fails instead of hanging the transfer
+// goroutine forever. The agent's master-transfer client uses the same wrap.
+func IdleConn(conn net.Conn, idle time.Duration) net.Conn {
+	return &idleConn{Conn: conn, idle: idle}
+}
+
 func (c *idleConn) Read(p []byte) (int, error) {
 	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
 	return c.Conn.Read(p)
 }
 
-type countingReader struct {
+// Write resets the write deadline per write, so a peer that stops reading
+// mid-transfer fails the write instead of blocking forever.
+func (c *idleConn) Write(p []byte) (int, error) {
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(c.idle))
+	return c.Conn.Write(p)
+}
+
+// progressReader forwards a download body and reports the running total
+// to progress at most once a second, for the transfers panel. (Not the
+// byte-counting reader in httpapi, which only totals a request body.)
+type progressReader struct {
 	reader   io.Reader
 	total    int64
 	progress func(int64)
 	last     time.Time
 }
 
-func (c *countingReader) Read(p []byte) (int, error) {
+func (c *progressReader) Read(p []byte) (int, error) {
 	n, err := c.reader.Read(p)
 	c.total += int64(n)
 	if c.progress != nil && time.Since(c.last) >= time.Second {

@@ -93,11 +93,6 @@ func (s *Store) latestWhere(match func(pairKey) bool) []Result {
 	return results
 }
 
-// LatestForDevice returns one result per check, sorted by check ID.
-func (s *Store) LatestForDevice(_ context.Context, deviceID string) ([]Result, error) {
-	return s.latestWhere(func(key pairKey) bool { return key.deviceID == deviceID }), nil
-}
-
 // LatestForAllDevices returns one result per (check, device) pair across the
 // fleet, sorted by device then check. Staleness is recomputed on read like
 // every other result query.

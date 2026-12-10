@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,12 +26,41 @@ func TestHostToolValidatesBeforeRunning(t *testing.T) {
 		{"user-service", "list", "nginx.service", "name must be empty for list"},
 		{"container", "stop", "bad name", "invalid container name or ID"},
 		{"container", "restart", "a;id", "invalid container name or ID"},
+		{"user-service", "logs", "bad;rm -rf /", "invalid systemd unit name"},
+		{"container", "logs", "bad name", "invalid container name or ID"},
 	}
 	for _, tc := range cases {
 		_, err := w.runHostTool(tc.kind, tc.op, tc.name)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runHostTool(%q,%q,%q) error = %v, want %q", tc.kind, tc.op, tc.name, err, tc.want)
 		}
+	}
+}
+
+func TestLogsJSONCapsLinesAndBytes(t *testing.T) {
+	var lines []string
+	for i := 0; i < hostToolLogLines+100; i++ {
+		lines = append(lines, "line")
+	}
+	raw, err := logsJSON("app.service", []byte(strings.Join(lines, "\n")+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(raw, `"op":"logs"`) {
+		t.Fatalf("logsJSON = %s", raw[:80])
+	}
+	// The exact cap is asserted through the JSON line count below.
+	var decoded struct {
+		Lines []string `json:"lines"`
+	}
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Lines) != hostToolLogLines {
+		t.Fatalf("lines = %d, want %d", len(decoded.Lines), hostToolLogLines)
+	}
+	if raw, err := logsJSON("x", nil); err != nil || !strings.Contains(raw, `"lines":[]`) {
+		t.Fatalf("empty logs = %q err=%v", raw, err)
 	}
 }
 

@@ -4,8 +4,26 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 )
+
+// copyBufferPool holds the large buffers network receives copy through.
+// io.Copy's 32KB default costs a read+write syscall pair per 32KB; at
+// 256KB the syscall rate drops 8x, which matters on Pi-class agents and
+// loopback/unix transfers. Pooling keeps many-small-files copies from
+// allocating 256KB per file. CopyBuffer still prefers WriterTo/ReaderFrom,
+// so zero-copy paths (local copies) are unaffected.
+var copyBufferPool = sync.Pool{New: func() any {
+	buf := make([]byte, 256<<10)
+	return &buf
+}}
+
+func copyLarge(dst io.Writer, src io.Reader) (int64, error) {
+	buf := copyBufferPool.Get().(*[]byte)
+	defer copyBufferPool.Put(buf)
+	return io.CopyBuffer(dst, src, *buf)
+}
 
 // Write replaces a file with content, creating parent directories and setting
 // mode 0644.
@@ -73,7 +91,7 @@ func (s *Service) WriteStream(path string, content io.Reader) (int64, error) {
 			return 0, err
 		}
 	}
-	written, copyErr := io.Copy(file, content)
+	written, copyErr := copyLarge(file, content)
 	closeErr := file.Close()
 	if copyErr != nil {
 		_ = os.Remove(temp)

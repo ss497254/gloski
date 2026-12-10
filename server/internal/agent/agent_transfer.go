@@ -14,19 +14,20 @@ import (
 	"time"
 
 	"github.com/ss497254/gloski/internal/logger"
+	"github.com/ss497254/gloski/internal/peertransfer"
 	"github.com/ss497254/gloski/proto/agentv1"
 )
 
 // handleTransfer moves one file over HTTP and reports the outcome on the
 // stream. The stream carries only this request and the final result, so a
 // multi-gigabyte transfer never delays terminals or commands.
-func (w *Runtime) handleTransfer(ctx context.Context, id string, transfer *agentv1.FileTransfer) {
+func (rt *Runtime) handleTransfer(ctx context.Context, id string, transfer *agentv1.FileTransfer) {
 	result := &agentv1.FileResult{}
-	if err := w.runTransfer(ctx, transfer); err != nil {
+	if err := rt.runTransfer(ctx, transfer); err != nil {
 		result = fileError(err)
 		logCommandFailure(ctx, "file_transfer", id, transfer.GetPath()+": "+err.Error())
 	}
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload:   &agentv1.AgentMessage_FileResult{FileResult: result},
 	})
@@ -37,13 +38,13 @@ func (w *Runtime) handleTransfer(ctx context.Context, id string, transfer *agent
 // agent socket can be briefly unavailable (a restart, a stale file being
 // replaced), so a connection refusal is retried a few times instead of
 // failing the whole transfer.
-func (w *Runtime) runTransfer(ctx context.Context, transfer *agentv1.FileTransfer) error {
+func (rt *Runtime) runTransfer(ctx context.Context, transfer *agentv1.FileTransfer) error {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
 		}
-		err := w.runTransferOnce(ctx, transfer)
+		err := rt.runTransferOnce(ctx, transfer)
 		if err == nil {
 			return nil
 		}
@@ -69,8 +70,8 @@ func isConnectionRefused(err error) bool {
 }
 
 // runTransferOnce performs a single attempt.
-func (w *Runtime) runTransferOnce(ctx context.Context, transfer *agentv1.FileTransfer) error {
-	client, base, err := w.transferClient()
+func (rt *Runtime) runTransferOnce(ctx context.Context, transfer *agentv1.FileTransfer) error {
+	client, base, err := rt.transferClient()
 	if err != nil {
 		return err
 	}
@@ -79,44 +80,70 @@ func (w *Runtime) runTransferOnce(ctx context.Context, transfer *agentv1.FileTra
 
 	switch transfer.GetDirection() {
 	case agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_DOWNLOAD:
-		return w.sendFile(client, endpoint, transfer, traceID)
+		return rt.sendFile(client, endpoint, transfer, traceID)
 	case agentv1.FileTransferDirection_FILE_TRANSFER_DIRECTION_UPLOAD:
-		return w.receiveFile(client, endpoint, transfer, traceID)
+		return rt.receiveFile(client, endpoint, transfer, traceID)
 	default:
 		return errors.New("unsupported file transfer direction")
 	}
 }
 
-// transferClient builds an HTTP client for the master's agent port. The local
-// agent talks over the same unix socket it uses for gRPC; remote agents use
-// the address they already dial.
-func (w *Runtime) transferClient() (*http.Client, string, error) {
-	raw := strings.TrimSpace(w.cfg.Agent.MasterURL)
-	// One request per transfer, so keep-alives are pointless. A transfer may
-	// take as long as the file needs; only the first response has a deadline.
-	transport := &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
+// transferIdleTimeout bounds how long a transfer connection may sit silent
+// mid-body before it is given up on, so a stalled master cannot pin the
+// transfer goroutine (and its temp file) forever.
+const transferIdleTimeout = 60 * time.Second
+
+// transferClient returns the agent's shared HTTP client for the master's
+// agent port, built once: folder copies are many small transfers to the same
+// master, and keep-alive saves a dial per file. The local agent talks over
+// the same unix socket it uses for gRPC; remote agents use the address they
+// already dial. A transfer may take as long as the file needs (no total
+// timeout); only the response headers and idle body reads are bounded.
+func (rt *Runtime) transferClient() (*http.Client, string, error) {
+	rt.transferOnce.Do(func() {
+		rt.transferHTTP, rt.transferBase, rt.transferErr = rt.buildTransferClient()
+	})
+	return rt.transferHTTP, rt.transferBase, rt.transferErr
+}
+
+func (rt *Runtime) buildTransferClient() (*http.Client, string, error) {
+	raw := strings.TrimSpace(rt.cfg.Agent.MasterURL)
+	transport := &http.Transport{
+		ResponseHeaderTimeout: 30 * time.Second,
+		MaxIdleConnsPerHost:   4,
+	}
+	dialer := &net.Dialer{}
+	idleWrap := func(conn net.Conn, err error) (net.Conn, error) {
+		if err != nil {
+			return nil, err
+		}
+		return peertransfer.IdleConn(conn, transferIdleTimeout), nil
+	}
 	if strings.HasPrefix(raw, "unix://") {
 		socket := strings.TrimPrefix(raw, "unix://")
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			return idleWrap(dialer.DialContext(ctx, "unix", socket))
 		}
 		return &http.Client{Transport: transport}, "http://agent", nil
 	}
 
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return idleWrap(dialer.DialContext(ctx, network, addr))
+	}
 	if !strings.Contains(raw, "://") {
 		raw = "http://" + raw
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" {
-		return nil, "", fmt.Errorf("invalid master URL %q", w.cfg.Agent.MasterURL)
+		return nil, "", fmt.Errorf("invalid master URL %q", rt.cfg.Agent.MasterURL)
 	}
 	return &http.Client{Transport: transport}, parsed.Scheme + "://" + parsed.Host, nil
 }
 
 // sendFile supplies a download: the master reads the body and writes it to
 // the browser.
-func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer, traceID string) error {
-	absPath, info, err := w.files.GetFileInfo(transfer.GetPath())
+func (rt *Runtime) sendFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer, traceID string) error {
+	absPath, info, err := rt.files.GetFileInfo(transfer.GetPath())
 	if err != nil {
 		return err
 	}
@@ -138,8 +165,12 @@ func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agent
 		return err
 	}
 
+	length := info.Size() - offset
+	if wanted := transfer.GetLength(); wanted > 0 && wanted < length {
+		length = wanted
+	}
 	var body io.Reader = file
-	if length := transfer.GetLength(); length > 0 {
+	if length != info.Size()-offset {
 		body = io.LimitReader(file, length)
 	}
 
@@ -147,6 +178,9 @@ func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agent
 	if err != nil {
 		return err
 	}
+	// Fixed length instead of chunked encoding: the size is known, and the
+	// master can sanity-check progress against it.
+	request.ContentLength = length
 	request.Header.Set("Content-Type", "application/octet-stream")
 	if traceID != "" {
 		request.Header.Set("X-Request-ID", traceID)
@@ -166,7 +200,7 @@ func (w *Runtime) sendFile(client *http.Client, endpoint string, transfer *agent
 
 // receiveFile fetches an upload and writes it atomically, so a broken
 // transfer leaves the previous file in place.
-func (w *Runtime) receiveFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer, traceID string) error {
+func (rt *Runtime) receiveFile(client *http.Client, endpoint string, transfer *agentv1.FileTransfer, traceID string) error {
 	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
@@ -185,10 +219,10 @@ func (w *Runtime) receiveFile(client *http.Client, endpoint string, transfer *ag
 	if transfer.GetMeta() != nil {
 		// One file of a copy between devices: part file, kept mode and time.
 		mode, modTime := fileMeta(transfer.GetMeta())
-		_, err = w.files.ReceiveCopy(transfer.GetPath(), response.Body, mode, modTime)
+		_, err = rt.files.ReceiveCopy(transfer.GetPath(), response.Body, mode, modTime)
 		return err
 	}
-	_, err = w.files.WriteStream(transfer.GetPath(), response.Body)
+	_, err = rt.files.WriteStream(transfer.GetPath(), response.Body)
 	return err
 }
 

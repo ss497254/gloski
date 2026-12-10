@@ -44,7 +44,7 @@ func (s *Service) ReceiveCopy(dst string, content io.Reader, mode os.FileMode, m
 	if err != nil {
 		return 0, err
 	}
-	written, err := io.Copy(out, content)
+	written, err := copyLarge(out, content)
 	if closeErr := out.Close(); err == nil {
 		err = closeErr
 	}

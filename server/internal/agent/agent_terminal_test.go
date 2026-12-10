@@ -12,8 +12,8 @@ func TestTerminalReattachKeepsShellAndTitle(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 64)}
 	w := &Runtime{
-		stream: stream,
-		terms:  make(map[string]*PTYSession),
+		stream:    stream,
+		terminals: make(map[string]*PTYSession),
 	}
 
 	w.openTerminal("sess-1", &agentv1.TerminalOpen{Cols: 80, Rows: 24, Title: "Build"})
@@ -29,7 +29,7 @@ func TestTerminalReattachKeepsShellAndTitle(t *testing.T) {
 	if !waitForTerminalData(t, stream, "gloski-reattach") {
 		t.Fatal("reattach did not replay the buffered output")
 	}
-	session := w.terms["sess-1"]
+	session := w.terminals["sess-1"]
 	if session == nil {
 		t.Fatal("reattach must not replace the PTY")
 	}
@@ -75,7 +75,7 @@ func waitForTerminalData(t *testing.T, stream *fakeAgentStream, want string) boo
 func TestTerminalSurvivesStreamSendFailure(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 64)}
-	w := &Runtime{stream: stream, terms: make(map[string]*PTYSession)}
+	w := &Runtime{stream: stream, terminals: make(map[string]*PTYSession)}
 	w.openTerminal("s1", &agentv1.TerminalOpen{Cols: 80, Rows: 24})
 	defer w.closeTerminal("s1")
 
@@ -89,7 +89,7 @@ func TestTerminalSurvivesStreamSendFailure(t *testing.T) {
 	w.sendMu.Unlock()
 	w.terminalInput("s1", []byte("echo WHILE-DISCONNECTED\n"))
 	time.Sleep(200 * time.Millisecond)
-	if w.terms["s1"] == nil {
+	if w.terminals["s1"] == nil {
 		t.Fatal("a failed send killed the PTY")
 	}
 
@@ -102,13 +102,42 @@ func TestTerminalSurvivesStreamSendFailure(t *testing.T) {
 	}
 }
 
+// BenchmarkTerminalRemember measures replay retention at flood rates: the
+// ring must overwrite in place, not memmove the whole buffer per read.
+func BenchmarkTerminalRemember(b *testing.B) {
+	session := &PTYSession{}
+	chunk := make([]byte, 16*1024)
+	b.SetBytes(int64(len(chunk)))
+	for i := 0; i < b.N; i++ {
+		session.remember(chunk)
+	}
+}
+
 func TestTerminalReplayBufferIsBounded(t *testing.T) {
 	session := &PTYSession{}
 	chunk := make([]byte, 32*1024)
+	for i := range chunk {
+		chunk[i] = byte(i % 251)
+	}
 	for i := 0; i < 8; i++ {
 		session.remember(chunk)
 	}
-	if len(session.buffer) > terminalReplayBytes {
-		t.Fatalf("replay buffer = %d, cap = %d", len(session.buffer), terminalReplayBytes)
+	replay := session.replayBytes()
+	if len(replay) > terminalReplayBytes {
+		t.Fatalf("replay buffer = %d, cap = %d", len(replay), terminalReplayBytes)
+	}
+	// The ring keeps the newest bytes, in order, across wraps.
+	if len(replay) != terminalReplayBytes || replay[0] != chunk[0] || replay[len(replay)-1] != chunk[len(chunk)-1] {
+		t.Fatalf("replay tail mismatch: len=%d first=%d last=%d", len(replay), replay[0], replay[len(replay)-1])
+	}
+	// A chunk bigger than the ring keeps only its own tail.
+	big := make([]byte, terminalReplayBytes+10)
+	for i := range big {
+		big[i] = byte(i % 253)
+	}
+	session.remember(big)
+	replay = session.replayBytes()
+	if len(replay) != terminalReplayBytes || replay[0] != big[10] {
+		t.Fatalf("oversize chunk: len=%d first=%d want %d", len(replay), replay[0], big[10])
 	}
 }

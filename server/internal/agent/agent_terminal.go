@@ -30,12 +30,18 @@ type PTYSession struct {
 
 	// sendMu serializes replay with live output so a new viewer sees one
 	// ordered stream and never mixes in a chunk from before the replay.
-	sendMu    sync.Mutex
-	mu        sync.Mutex
-	buffer    []byte
-	startedAt time.Time
-	title     string
-	cwd       string
+	sendMu sync.Mutex
+	mu     sync.Mutex
+	// Replay ring: a fixed terminalReplayBytes array holding the most recent
+	// output, oldest byte at replayStart, replayLen bytes long. Appending
+	// overwrites the oldest bytes in place instead of shifting the whole
+	// buffer down on every read once it fills.
+	replay      []byte
+	replayStart int
+	replayLen   int
+	startedAt   time.Time
+	title       string
+	cwd         string
 }
 
 func (p *PTYSession) close() {
@@ -43,27 +49,59 @@ func (p *PTYSession) close() {
 	_ = p.ptmx.Close()
 }
 
+// remember folds chunk into the replay ring, dropping the oldest bytes when
+// the ring wraps. No allocation after the ring itself is allocated once.
 func (p *PTYSession) remember(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.buffer = append(p.buffer, chunk...)
-	if len(p.buffer) > terminalReplayBytes {
-		extra := len(p.buffer) - terminalReplayBytes
-		copy(p.buffer, p.buffer[extra:])
-		p.buffer = p.buffer[:terminalReplayBytes]
+	if p.replay == nil {
+		p.replay = make([]byte, terminalReplayBytes)
 	}
+	capacity := len(p.replay)
+	if len(chunk) >= capacity {
+		copy(p.replay, chunk[len(chunk)-capacity:])
+		p.replayStart = 0
+		p.replayLen = capacity
+		return
+	}
+	if overflow := p.replayLen + len(chunk) - capacity; overflow > 0 {
+		p.replayStart = (p.replayStart + overflow) % capacity
+		p.replayLen -= overflow
+	}
+	pos := (p.replayStart + p.replayLen) % capacity
+	first := min(len(chunk), capacity-pos)
+	copy(p.replay[pos:], chunk[:first])
+	copy(p.replay, chunk[first:])
+	p.replayLen += len(chunk)
+}
+
+// replayBytes returns a copy of the ring's contents, oldest first.
+func (p *PTYSession) replayBytes() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]byte, p.replayLen)
+	if p.replayLen == 0 {
+		return out
+	}
+	first := min(p.replayLen, len(p.replay)-p.replayStart)
+	copy(out, p.replay[p.replayStart:p.replayStart+first])
+	copy(out[first:], p.replay[:p.replayLen-first])
+	return out
 }
 
 // openTerminal starts a shell, or attaches a new browser to an existing
 // session when the master supplies its id.
-func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
+func (rt *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 	sessionID := strings.TrimSpace(request.GetSessionId())
 	if sessionID != "" {
-		w.mu.Lock()
-		existing := w.terms[sessionID]
-		w.mu.Unlock()
+		rt.mu.Lock()
+		existing := rt.terminals[sessionID]
+		rt.mu.Unlock()
 		if existing != nil {
-			w.reattachTerminal(id, sessionID, existing, request)
+			rt.reattachTerminal(id, sessionID, existing, request)
 			return
 		}
 	}
@@ -94,7 +132,7 @@ func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 	ptmx, err := pty.StartWithSize(cmd, size)
 	if err != nil {
 		cancel()
-		_ = w.send(&agentv1.AgentMessage{
+		_ = rt.send(&agentv1.AgentMessage{
 			RequestId: id,
 			Payload: &agentv1.AgentMessage_TerminalOutput{
 				TerminalOutput: &agentv1.TerminalOutput{Data: []byte(err.Error() + "\r\n"), Closed: true},
@@ -118,16 +156,16 @@ func (w *Runtime) openTerminal(id string, request *agentv1.TerminalOpen) {
 	if sessionID == "" {
 		sessionID = id
 	}
-	w.mu.Lock()
-	w.terms[sessionID] = session
-	w.mu.Unlock()
+	rt.mu.Lock()
+	rt.terminals[sessionID] = session
+	rt.mu.Unlock()
 
-	go w.pumpTerminal(sessionID, session)
+	go rt.pumpTerminal(sessionID, session)
 }
 
 // reattachTerminal sends the recent output to a returning browser and resumes
 // live forwarding. The session's title stays shared across browsers.
-func (w *Runtime) reattachTerminal(requestID, sessionID string, session *PTYSession, request *agentv1.TerminalOpen) {
+func (rt *Runtime) reattachTerminal(requestID, sessionID string, session *PTYSession, request *agentv1.TerminalOpen) {
 	session.sendMu.Lock()
 	defer session.sendMu.Unlock()
 
@@ -135,11 +173,11 @@ func (w *Runtime) reattachTerminal(requestID, sessionID string, session *PTYSess
 	if title := strings.TrimSpace(request.GetTitle()); title != "" {
 		session.title = title
 	}
-	replay := append([]byte(nil), session.buffer...)
 	session.mu.Unlock()
+	replay := session.replayBytes()
 
 	if len(replay) > 0 {
-		_ = w.send(&agentv1.AgentMessage{
+		_ = rt.send(&agentv1.AgentMessage{
 			RequestId: requestID,
 			Payload: &agentv1.AgentMessage_TerminalOutput{
 				TerminalOutput: &agentv1.TerminalOutput{Data: replay, ReplayFor: request.GetViewerToken()},
@@ -153,19 +191,19 @@ func (w *Runtime) reattachTerminal(requestID, sessionID string, session *PTYSess
 
 // pumpTerminal forwards PTY output on the stream. The master fans it out to
 // every browser attached to the session; nothing here ends the shell.
-func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
+func (rt *Runtime) pumpTerminal(id string, session *PTYSession) {
 	defer func() {
-		w.mu.Lock()
-		if w.terms[id] == session {
-			delete(w.terms, id)
+		rt.mu.Lock()
+		if rt.terminals[id] == session {
+			delete(rt.terminals, id)
 		}
-		w.mu.Unlock()
+		rt.mu.Unlock()
 		session.close()
 		// Reap through Cmd so CommandContext's watcher can finish. Calling
 		// Process.Wait directly leaves that goroutine behind and can let its
 		// Cancel fire against a reused pid.
 		_ = session.cmd.Wait()
-		_ = w.send(&agentv1.AgentMessage{
+		_ = rt.send(&agentv1.AgentMessage{
 			RequestId: id,
 			Payload: &agentv1.AgentMessage_TerminalOutput{
 				TerminalOutput: &agentv1.TerminalOutput{Closed: true},
@@ -177,20 +215,20 @@ func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
 	for {
 		n, err := session.ptmx.Read(buffer)
 		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buffer[:n])
+			// Send the read buffer directly: rt.send marshals synchronously,
+			// before the next Read reuses it. remember copies into the ring.
 			session.sendMu.Lock()
 			// Remember under sendMu: reattach snapshots the replay buffer while
 			// holding the same lock, so a chunk cannot land in the snapshot and
 			// then be sent again as live output.
-			session.remember(chunk)
+			session.remember(buffer[:n])
 			// A stream interruption must not end the PTY: returning here would
 			// run the deferred cleanup and kill the shell. Output stays in the
 			// replay buffer until a viewer reconnects.
-			_ = w.send(&agentv1.AgentMessage{
+			_ = rt.send(&agentv1.AgentMessage{
 				RequestId: id,
 				Payload: &agentv1.AgentMessage_TerminalOutput{
-					TerminalOutput: &agentv1.TerminalOutput{Data: chunk},
+					TerminalOutput: &agentv1.TerminalOutput{Data: buffer[:n]},
 				},
 			})
 			session.sendMu.Unlock()
@@ -201,31 +239,31 @@ func (w *Runtime) pumpTerminal(id string, session *PTYSession) {
 	}
 }
 
-func (w *Runtime) terminalInput(id string, data []byte) {
-	w.mu.Lock()
-	session := w.terms[id]
-	w.mu.Unlock()
+func (rt *Runtime) terminalInput(id string, data []byte) {
+	rt.mu.Lock()
+	session := rt.terminals[id]
+	rt.mu.Unlock()
 	if session == nil {
 		return
 	}
 	_, _ = session.ptmx.Write(data)
 }
 
-func (w *Runtime) resizeTerminal(id string, cols, rows uint32) {
-	w.mu.Lock()
-	session := w.terms[id]
-	w.mu.Unlock()
+func (rt *Runtime) resizeTerminal(id string, cols, rows uint32) {
+	rt.mu.Lock()
+	session := rt.terminals[id]
+	rt.mu.Unlock()
 	if session == nil || cols == 0 || rows == 0 || cols > 0xffff || rows > 0xffff {
 		return
 	}
 	_ = pty.Setsize(session.ptmx, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
 }
 
-func (w *Runtime) closeTerminal(id string) {
-	w.mu.Lock()
-	session := w.terms[id]
-	delete(w.terms, id)
-	w.mu.Unlock()
+func (rt *Runtime) closeTerminal(id string) {
+	rt.mu.Lock()
+	session := rt.terminals[id]
+	delete(rt.terminals, id)
+	rt.mu.Unlock()
 	if session != nil {
 		session.close()
 	}
@@ -239,10 +277,10 @@ type terminalState struct {
 }
 
 // handleTerminalList reports every live PTY so any browser can offer reattach.
-func (w *Runtime) handleTerminalList(id string) {
-	w.mu.Lock()
-	states := make([]terminalState, 0, len(w.terms))
-	for sessionID, session := range w.terms {
+func (rt *Runtime) handleTerminalList(id string) {
+	rt.mu.Lock()
+	states := make([]terminalState, 0, len(rt.terminals))
+	for sessionID, session := range rt.terminals {
 		session.mu.Lock()
 		states = append(states, terminalState{
 			ID:        sessionID,
@@ -252,9 +290,9 @@ func (w *Runtime) handleTerminalList(id string) {
 		})
 		session.mu.Unlock()
 	}
-	w.mu.Unlock()
+	rt.mu.Unlock()
 	raw, _ := json.Marshal(states)
-	_ = w.send(&agentv1.AgentMessage{
+	_ = rt.send(&agentv1.AgentMessage{
 		RequestId: id,
 		Payload: &agentv1.AgentMessage_TerminalListResult{
 			TerminalListResult: &agentv1.TerminalListResult{Json: string(raw)},

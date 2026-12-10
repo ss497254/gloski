@@ -4,13 +4,11 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,7 +88,7 @@ func Run(cfg *config.Config, version string) error {
 	logs := &logBuffer{}
 	logger.SetSink(logs)
 
-	worker := &Runtime{
+	rt := &Runtime{
 		logs:      logs,
 		cfg:       cfg,
 		version:   version,
@@ -102,35 +100,35 @@ func Run(cfg *config.Config, version string) error {
 		peers:     peertransfer.NewServer(),
 		shutdown:  shutdown,
 		jobs:      make(map[string]*job),
-		terms:     make(map[string]*PTYSession),
+		terminals: make(map[string]*PTYSession),
 	}
-	return worker.run(ctx)
+	return rt.run(ctx)
 }
 
 // run is the connection loop. The grace clock starts now, so an agent that
 // never reaches the master exits too. Every way out goes through
 // stopEverything: nothing the agent started outlives it.
-func (w *Runtime) run(ctx context.Context) (err error) {
-	w.masterLost()
+func (rt *Runtime) run(ctx context.Context) (err error) {
+	rt.masterLost()
 	watchCtx, stopWatch := context.WithCancel(ctx)
-	go w.watchMaster(watchCtx)
+	go rt.watchMaster(watchCtx)
 	defer func() {
 		stopWatch()
-		w.stopEverything()
-		if w.uninstall.Load() {
+		rt.stopEverything()
+		if rt.uninstall.Load() {
 			logger.CloseOutputFile()
 			removeInstall()
 			return
 		}
-		if err == nil && w.graceExpired.Load() {
-			err = fmt.Errorf("master unreachable for longer than %s: stopped all jobs and terminals", w.currentMasterGrace())
+		if err == nil && rt.graceExpired.Load() {
+			err = fmt.Errorf("master unreachable for longer than %s: stopped all jobs and terminals", rt.currentMasterGrace())
 		}
 	}()
 
 	backoff := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		if err := w.connectOnce(ctx); err != nil && ctx.Err() == nil {
+		if err := rt.connectOnce(ctx); err != nil && ctx.Err() == nil {
 			if status.Code(err) == codes.FailedPrecondition {
 				// The master will not work with this build. Retrying cannot
 				// help; exit and let the master install its own build.
@@ -177,6 +175,7 @@ type Runtime struct {
 	graceExpired atomic.Bool
 	lostMu       sync.Mutex
 	lostSince    time.Time
+	lostCh       chan struct{} // signalled when the grace clock starts
 
 	// sendMu serializes sends (gRPC streams do not allow concurrent SendMsg)
 	// and guards stream, which is nil while disconnected.
@@ -185,311 +184,22 @@ type Runtime struct {
 
 	mu          sync.Mutex
 	jobs        map[string]*job
-	terms       map[string]*PTYSession
+	terminals   map[string]*PTYSession
 	statsRateCh chan int
 	logs        *logBuffer // nil in tests that do not ship logs
 	uninstall   atomic.Bool
 	stopping    atomic.Bool // a Shutdown from the master is being obeyed
-}
 
-func (w *Runtime) connectOnce(ctx context.Context) error {
-	logger.Info("Agent connecting to master at %s", w.cfg.Agent.MasterURL)
-	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	conn, err := dialMaster(dialCtx, w.cfg.Agent.MasterURL)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("failed to connect to master: %w", err)
-	}
-	defer conn.Close()
+	// The master-transfer HTTP client is built once (sync.Once) and shared:
+	// folder copies are many small transfers to the same master, and a fresh
+	// transport per file paid a dial per file. See transferClient.
+	transferOnce sync.Once
+	transferHTTP *http.Client
+	transferBase string
+	transferErr  error
 
-	// The stream gets its own context so leaving this function always ends it.
-	streamCtx, endStream := context.WithCancel(ctx)
-	defer endStream()
-	// A connection that never answers registration must not pin this goroutine.
-	var regMu sync.Mutex
-	registered := false
-	regTimer := time.AfterFunc(registrationTimeout, func() {
-		regMu.Lock()
-		defer regMu.Unlock()
-		if !registered {
-			endStream()
-		}
-	})
-	defer regTimer.Stop()
-	stream, err := agentv1.NewAgentClient(conn).Connect(streamCtx)
-	if err != nil {
-		return fmt.Errorf("failed to open agent stream: %w", err)
-	}
-
-	hostname, _ := os.Hostname()
-	stats, _ := w.stats.GetStats()
-	statsJSON, _ := json.Marshal(stats)
-
-	// Registration goes out directly: the stream is not attached yet, so no
-	// job output can slip in ahead of it.
-	requestID := strconv.FormatInt(time.Now().UnixNano(), 36)
-	if err := stream.Send(&agentv1.AgentMessage{
-		RequestId: requestID,
-		Payload: &agentv1.AgentMessage_Register{
-			Register: &agentv1.RegisterRequest{
-				JoinToken: w.cfg.Agent.JoinToken,
-				Name:      w.name,
-				Hostname:  hostname,
-				Platform:  runtime.GOOS + "/" + runtime.GOARCH,
-				Version:   w.version,
-				DeployId:  w.cfg.Agent.DeployID,
-				Master:    w.cfg.Agent.Master,
-				StatsJson: string(statsJSON),
-				Jobs:      w.jobStates(),
-				MachineId: w.machineID,
-				Arch:      runtime.GOARCH,
-				BuildHash: w.buildHash,
-				Protocol:  agentv1.ProtocolVersion,
-			},
-		},
-	}); err != nil {
-		return fmt.Errorf("failed to register: %w", err)
-	}
-
-	response, err := stream.Recv()
-	regMu.Lock()
-	registered = true
-	regTimer.Stop()
-	regMu.Unlock()
-	if err != nil {
-		return fmt.Errorf("registration failed: %w", err)
-	}
-	registration := response.GetRegisterResponse()
-	if registration == nil {
-		return errors.New("master did not return a registration response")
-	}
-	w.deviceID = registration.GetDeviceId()
-	w.setMasterGrace(registration.GetMasterGraceSec())
-	interval := int(registration.GetHeartbeatInterval())
-	if interval <= 0 {
-		interval = w.cfg.Agent.HeartbeatInterval
-	}
-	if interval <= 0 {
-		interval = 10
-	}
-	logger.Info("Agent %s (%s) registered with master", w.name, w.deviceID)
-
-	// Order matters: rewind each job to what the master has, then attach the
-	// stream, then replay. Attaching first would let live output go out with
-	// a stale position and be mistaken for a gap.
-	w.resumeJobs(registration.GetJobs())
-	w.masterReached()
-	w.attach(stream)
-	defer func() {
-		w.detach()
-		w.masterLost()
-	}()
-	w.flushJobs()
-
-	statsRateCh := make(chan int, 1)
-	w.mu.Lock()
-	w.statsRateCh = statsRateCh
-	w.mu.Unlock()
-
-	sessionDone := make(chan struct{})
-	var once sync.Once
-	finish := func() { once.Do(func() { close(sessionDone) }) }
-	go w.heartbeatLoop(sessionDone, interval, statsRateCh, finish)
-	go w.receiveLoop(stream, sessionDone, finish)
-	go w.shipLogs(sessionDone)
-
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-sessionDone:
-		if w.stopping.Load() {
-			// Shutting down on the master's request: do not report a lost
-			// session and reconnect, just wait for the stop.
-			<-ctx.Done()
-			return nil
-		}
-		return errors.New("master stream closed")
-	}
-}
-
-func (w *Runtime) attach(stream agentv1.Agent_ConnectClient) {
-	w.sendMu.Lock()
-	w.stream = stream
-	w.sendMu.Unlock()
-}
-
-// detach drops the stream. Jobs and terminals carry on until the grace period
-// runs out.
-func (w *Runtime) detach() {
-	w.sendMu.Lock()
-	stream := w.stream
-	w.stream = nil
-	w.sendMu.Unlock()
-	if stream != nil {
-		_ = stream.CloseSend()
-	}
-
-	// Terminal PTYs are deliberately left running. Output goes into their
-	// replay buffer while the stream is down and is sent when a viewer returns.
-}
-
-func (w *Runtime) send(message *agentv1.AgentMessage) error {
-	w.sendMu.Lock()
-	defer w.sendMu.Unlock()
-	if w.stream == nil {
-		return errDisconnected
-	}
-	return w.stream.Send(message)
-}
-
-// sendHeartbeat keeps the stream alive even when stats are momentarily
-// unavailable: the next tick sends a fresh sample, so a failed read is not a
-// reason to disconnect.
-func (w *Runtime) sendHeartbeat() error {
-	stats, err := w.stats.GetStats()
-	if err != nil {
-		return nil
-	}
-	raw, err := json.Marshal(stats)
-	if err != nil {
-		return nil
-	}
-	return w.send(&agentv1.AgentMessage{
-		Payload: &agentv1.AgentMessage_Heartbeat{
-			Heartbeat: &agentv1.Heartbeat{StatsJson: string(raw)},
-		},
-	})
-}
-
-// setStatsStreamInterval replaces the pending interval instead of blocking
-// the command loop. The channel holds one value: if a previous update has not
-// been read yet, drop it so the newest cadence wins.
-func (w *Runtime) setStatsStreamInterval(sec int) {
-	w.mu.Lock()
-	ch := w.statsRateCh
-	w.mu.Unlock()
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- sec:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- sec:
-		default:
-		}
-	}
-}
-
-func (w *Runtime) heartbeatLoop(done <-chan struct{}, baseInterval int, statsRateCh <-chan int, finish func()) {
-	defer finish()
-	activeSec := baseInterval
-	ticker := time.NewTicker(time.Duration(activeSec) * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-done:
-			return
-		case liveSec := <-statsRateCh:
-			nextSec := baseInterval
-			if liveSec > 0 {
-				nextSec = liveSec
-			}
-			if nextSec != activeSec {
-				wasSlow := activeSec > nextSec
-				activeSec = nextSec
-				ticker.Reset(time.Duration(activeSec) * time.Second)
-				if wasSlow {
-					if err := w.sendHeartbeat(); err != nil {
-						return
-					}
-				}
-			}
-		case <-ticker.C:
-			if err := w.sendHeartbeat(); err != nil {
-				return
-			}
-		}
-	}
-}
-
-func (w *Runtime) receiveLoop(stream agentv1.Agent_ConnectClient, done <-chan struct{}, finish func()) {
-	defer finish()
-	for {
-		message, err := stream.Recv()
-		if err != nil {
-			if w.stopping.Load() {
-				// The master read everything we sent before closing: stop now.
-				w.shutdown()
-				return
-			}
-			select {
-			case <-done:
-			default:
-				logger.Warn("Agent stream closed: %v", err)
-			}
-			return
-		}
-		w.handle(message)
-	}
-}
-
-func (w *Runtime) handle(message *agentv1.MasterMessage) {
-	ctx := commandContext(message)
-	switch payload := message.Payload.(type) {
-	case *agentv1.MasterMessage_RunJob:
-		w.startJob(ctx, message.RequestId, payload.RunJob)
-	case *agentv1.MasterMessage_Cancel:
-		w.cancelJob(message.RequestId)
-	case *agentv1.MasterMessage_JobAck:
-		w.forgetJob(message.RequestId)
-	case *agentv1.MasterMessage_FileRequest:
-		go w.handleFile(ctx, message.RequestId, payload.FileRequest)
-	case *agentv1.MasterMessage_FileTransfer:
-		go w.handleTransfer(ctx, message.RequestId, payload.FileTransfer)
-	case *agentv1.MasterMessage_ServeTransfer:
-		go w.handleServeTransfer(ctx, message.RequestId, payload.ServeTransfer)
-	case *agentv1.MasterMessage_PullTransfer:
-		go w.handlePullTransfer(ctx, message.RequestId, payload.PullTransfer)
-	case *agentv1.MasterMessage_ProcessRequest:
-		go w.handleProcesses(message.RequestId, payload.ProcessRequest)
-	case *agentv1.MasterMessage_HostTool:
-		go w.handleHostTool(ctx, message.RequestId, payload.HostTool)
-	case *agentv1.MasterMessage_CheckRequest:
-		go w.handleCheck(message.RequestId, payload.CheckRequest)
-	case *agentv1.MasterMessage_TerminalOpen:
-		w.openTerminal(message.RequestId, payload.TerminalOpen)
-	case *agentv1.MasterMessage_TerminalInput:
-		w.terminalInput(message.RequestId, payload.TerminalInput.GetData())
-	case *agentv1.MasterMessage_TerminalResize:
-		w.resizeTerminal(message.RequestId, payload.TerminalResize.GetCols(), payload.TerminalResize.GetRows())
-	case *agentv1.MasterMessage_TerminalList:
-		go w.handleTerminalList(message.RequestId)
-	case *agentv1.MasterMessage_TerminalClose:
-		w.closeTerminal(message.RequestId)
-	case *agentv1.MasterMessage_PolicyUpdate:
-		w.setMasterGrace(payload.PolicyUpdate.GetMasterGraceSec())
-	case *agentv1.MasterMessage_StatsStream:
-		w.setStatsStreamInterval(int(payload.StatsStream.GetIntervalSec()))
-	case *agentv1.MasterMessage_Shutdown:
-		// Cancel rather than exit so running jobs and terminals are cleaned up.
-		logger.Info("Master requested agent shutdown (uninstall=%v)", payload.Shutdown.GetUninstall())
-		if payload.Shutdown.GetUninstall() {
-			w.uninstall.Store(true)
-		}
-		// Cancelling resets the stream at once and drops whatever is still
-		// queued on it, including the log lines that say why the agent
-		// stopped. So send them, close our side of the stream, and stop when
-		// the master has read it to the end (receiveLoop) or after a short
-		// wait if the master never answers.
-		w.stopping.Store(true)
-		w.flushLogs()
-		w.detach()
-		time.AfterFunc(shutdownGrace, w.shutdown)
-	}
+	// checkSem bounds concurrent native/shell probes: the master normally
+	// sends a few, but a batch tick must not fork-bomb a Pi.
+	checkOnce sync.Once
+	checkSem  chan struct{}
 }

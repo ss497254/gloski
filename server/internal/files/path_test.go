@@ -9,37 +9,6 @@ import (
 	"github.com/ss497254/gloski/internal/config"
 )
 
-func TestIsProtectedRoot(t *testing.T) {
-	t.Setenv("HOME", "/home/tester")
-
-	tests := []struct {
-		path string
-		want bool
-	}{
-		{"/", true},
-		{"/etc", true},
-		{"/etc/passwd", false},
-		{"/usr", true},
-		{"/usr/local/bin", false},
-		{"/dev", true},
-		{"/dev/sda", false},
-		{"/tmp", true},
-		{"/tmp/scratch", false},
-		{"/root", true},
-		{"/root/.ssh", false},
-		{"/home/tester", true},
-		{"/home/tester/file.txt", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.path, func(t *testing.T) {
-			if got := isProtectedRoot(tt.path); got != tt.want {
-				t.Errorf("isProtectedRoot(%q) = %v, want %v", tt.path, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestIsProtectedTree(t *testing.T) {
 	t.Setenv("HOME", "/home/tester")
 

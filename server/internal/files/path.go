@@ -84,31 +84,18 @@ func ToTildePath(absPath string) string {
 	return absPath
 }
 
-// NormalizePath validates a path and returns it in tilde notation when it is
-// under the home directory.
-func (s *Service) NormalizePath(path string) (string, error) {
-	absPath, err := s.validatePath(path)
-	if err != nil {
-		return "", err
-	}
-	return ToTildePath(absPath), nil
-}
-
-// ResolvePath expands, cleans and checks a path against the allowed roots,
-// returning the absolute path. The file itself does not have to exist.
-func (s *Service) ResolvePath(path string) (string, error) {
-	return s.validatePath(path)
-}
-
-func (s *Service) validatePath(path string) (string, error) {
+// expandAbs expands ~, cleans and absolutises a path. Symlink resolution
+// differs per caller (whole path vs parent only), so it stays out of here.
+func expandAbs(path string) (string, error) {
 	expandedPath, err := ExpandTilde(path)
 	if err != nil {
 		return "", err
 	}
+	return filepath.Abs(filepath.Clean(expandedPath))
+}
 
-	expandedPath = filepath.Clean(expandedPath)
-
-	absPath, err := filepath.Abs(expandedPath)
+func (s *Service) validatePath(path string) (string, error) {
+	absPath, err := expandAbs(path)
 	if err != nil {
 		return "", err
 	}
@@ -169,11 +156,7 @@ func resolveMissingPath(absPath string) (string, error) {
 // Parent components are still resolved so traversal cannot escape an allowed
 // root through a symlinked directory.
 func (s *Service) resolveDestructivePath(path string) (string, error) {
-	expandedPath, err := ExpandTilde(path)
-	if err != nil {
-		return "", err
-	}
-	absPath, err := filepath.Abs(filepath.Clean(expandedPath))
+	absPath, err := expandAbs(path)
 	if err != nil {
 		return "", err
 	}
@@ -187,23 +170,6 @@ func (s *Service) resolveDestructivePath(path string) (string, error) {
 		return "", fmt.Errorf("%w: %s is a protected system directory", ErrDangerousPath, root)
 	}
 	return resolved, nil
-}
-
-// isProtectedRoot reports whether path is a protected root or the home
-// directory itself. It is the base check used by isProtectedTree.
-func isProtectedRoot(path string) bool {
-	if path == "/" {
-		return true
-	}
-	if home := os.Getenv("HOME"); home != "" && path == home {
-		return true
-	}
-	for _, root := range protectedPaths {
-		if path == root {
-			return true
-		}
-	}
-	return false
 }
 
 // isProtectedTree reports whether path is at or below a protected root. /tmp

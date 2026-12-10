@@ -18,11 +18,11 @@ func newLifetimeRuntime(masterURL string) (*Runtime, context.Context) {
 	cfg := &config.Config{Shell: "/bin/sh"}
 	cfg.Agent.MasterURL = masterURL
 	w := &Runtime{
-		cfg:      cfg,
-		name:     "test",
-		shutdown: cancel,
-		jobs:     make(map[string]*job),
-		terms:    make(map[string]*PTYSession),
+		cfg:       cfg,
+		name:      "test",
+		shutdown:  cancel,
+		jobs:      make(map[string]*job),
+		terminals: make(map[string]*PTYSession),
 	}
 	return w, ctx
 }
@@ -138,7 +138,7 @@ func TestStopEverythingClosesTerminals(t *testing.T) {
 	w.stream = stream
 	w.openTerminal("term-1", &agentv1.TerminalOpen{})
 	w.mu.Lock()
-	session := w.terms["term-1"]
+	session := w.terminals["term-1"]
 	w.mu.Unlock()
 	if session == nil {
 		t.Fatal("terminal did not open")
@@ -157,7 +157,7 @@ func TestStopEverythingClosesTerminals(t *testing.T) {
 		t.Fatalf("terminal shell %d still running (state %c)", pid, state)
 	}
 	w.mu.Lock()
-	left := len(w.terms)
+	left := len(w.terminals)
 	w.mu.Unlock()
 	if left != 0 {
 		t.Fatalf("%d terminal(s) left after stopEverything", left)

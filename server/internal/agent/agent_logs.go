@@ -62,14 +62,14 @@ func (b *logBuffer) putBack(batch [][]byte) {
 // shipLogs sends buffered log lines to the master while a session is up.
 // Lines written while disconnected go out with the first batch after the
 // reconnect, so the master also learns why the stream dropped.
-func (w *Runtime) shipLogs(done <-chan struct{}) {
-	if w.logs == nil {
+func (rt *Runtime) shipLogs(done <-chan struct{}) {
+	if rt.logs == nil {
 		return
 	}
 	ticker := time.NewTicker(logShipEvery)
 	defer ticker.Stop()
 	for {
-		w.flushLogs()
+		rt.flushLogs()
 		select {
 		case <-done:
 			return
@@ -81,19 +81,19 @@ func (w *Runtime) shipLogs(done <-chan struct{}) {
 // flushLogs sends every buffered line now. Lines that cannot be sent go back
 // into the buffer for the next attempt. It is also called just before the
 // agent obeys a Shutdown, so the master gets the lines that say why it stopped.
-func (w *Runtime) flushLogs() {
-	if w.logs == nil {
+func (rt *Runtime) flushLogs() {
+	if rt.logs == nil {
 		return
 	}
 	for {
-		batch := w.logs.take(logBatchLines)
+		batch := rt.logs.take(logBatchLines)
 		if len(batch) == 0 {
 			return
 		}
-		if err := w.send(&agentv1.AgentMessage{
+		if err := rt.send(&agentv1.AgentMessage{
 			Payload: &agentv1.AgentMessage_LogBatch{LogBatch: &agentv1.LogBatch{Lines: batch}},
 		}); err != nil {
-			w.logs.putBack(batch)
+			rt.logs.putBack(batch)
 			return
 		}
 	}
