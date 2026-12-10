@@ -179,6 +179,10 @@ export interface FileEntry {
   mode?: number
   /** Where a symlink points. A link to a folder has type 'directory'. */
   link_target?: string
+  /** Owner user name (numeric id when unknown; absent from older agents). */
+  owner?: string
+  /** Owner group name (numeric id when unknown; absent from older agents). */
+  group?: string
 }
 
 export interface DirectoryListing {

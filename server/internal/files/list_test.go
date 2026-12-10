@@ -33,5 +33,8 @@ func TestListShowsLinkToFolderAsFolder(t *testing.T) {
 		if wantLink := entry.Name == "dirlink" || entry.Name == "filelink" || entry.Name == "broken"; isLink != wantLink {
 			t.Errorf("%s: symlink mode %v, want %v", entry.Name, isLink, wantLink)
 		}
+		if entry.Owner == "" || entry.Group == "" {
+			t.Errorf("%s: owner/group = %q/%q, want resolved names or numeric ids", entry.Name, entry.Owner, entry.Group)
+		}
 	}
 }

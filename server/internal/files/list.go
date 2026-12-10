@@ -3,7 +3,10 @@ package files
 import (
 	"context"
 	"os"
+	osuser "os/user"
 	"path/filepath"
+	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +24,10 @@ type FileEntry struct {
 	Mode uint32 `json:"mode"`
 	// LinkTarget is where a symlink points.
 	LinkTarget string `json:"link_target,omitempty"`
+	// Owner and Group are the entry's user and group names (the numeric id
+	// as a string when no name is known).
+	Owner string `json:"owner,omitempty"`
+	Group string `json:"group,omitempty"`
 }
 
 // ListResponse is a directory listing.
@@ -54,6 +61,9 @@ func (s *Service) ListWithContext(ctx context.Context, path string) (*ListRespon
 	}
 
 	fileEntries := make([]FileEntry, 0, len(entries))
+	// One lookup per unique id in this listing; folders often share owners.
+	owners := make(map[uint32]string)
+	groups := make(map[uint32]string)
 	for _, entry := range entries {
 		// Check context periodically for large directories.
 		select {
@@ -83,6 +93,7 @@ func (s *Service) ListWithContext(ctx context.Context, path string) (*ListRespon
 				entryType = "directory"
 			}
 		}
+		owner, group := ownerAndGroup(info, owners, groups)
 		fileEntries = append(fileEntries, FileEntry{
 			Name:        entry.Name(),
 			Path:        ToTildePath(entryAbsPath),
@@ -92,6 +103,8 @@ func (s *Service) ListWithContext(ctx context.Context, path string) (*ListRespon
 			Permissions: info.Mode().String(),
 			Mode:        uint32(info.Mode()),
 			LinkTarget:  linkTarget,
+			Owner:       owner,
+			Group:       group,
 		})
 	}
 
@@ -99,4 +112,30 @@ func (s *Service) ListWithContext(ctx context.Context, path string) (*ListRespon
 		Path:    ToTildePath(absPath),
 		Entries: fileEntries,
 	}, nil
+}
+
+// ownerAndGroup resolves an entry's uid/gid to names through the per-listing
+// caches, falling back to the numeric id when no name is known.
+func ownerAndGroup(info os.FileInfo, owners, groups map[uint32]string) (string, string) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", ""
+	}
+	owner, cached := owners[stat.Uid]
+	if !cached {
+		owner = strconv.FormatUint(uint64(stat.Uid), 10)
+		if user, err := osuser.LookupId(owner); err == nil {
+			owner = user.Username
+		}
+		owners[stat.Uid] = owner
+	}
+	group, cached := groups[stat.Gid]
+	if !cached {
+		group = strconv.FormatUint(uint64(stat.Gid), 10)
+		if grp, err := osuser.LookupGroupId(group); err == nil {
+			group = grp.Name
+		}
+		groups[stat.Gid] = group
+	}
+	return owner, group
 }
