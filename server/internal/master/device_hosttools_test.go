@@ -49,11 +49,11 @@ func connectFakeHostToolAgent(t *testing.T, tower *Tower, name string) (*grpc.Cl
 	return conn, stream, resp.GetRegisterResponse().GetDeviceId()
 }
 
-func TestHostToolListAndActionRoutes(t *testing.T) {
+func TestContainerListAndActionRoutes(t *testing.T) {
 	tower := newRoutesTower(t)
 	_, stream, deviceID := connectFakeHostToolAgent(t, tower, "hosttool-node")
 
-	// GET services -> agent replies with a unit list.
+	// GET containers -> agent replies with a container list.
 	go func() {
 		for {
 			msg, err := stream.Recv()
@@ -65,8 +65,8 @@ func TestHostToolListAndActionRoutes(t *testing.T) {
 				continue
 			}
 			payload := `{"ok":true}`
-			if req.GetOp() == "list" && req.GetKind() == "service" {
-				payload = `[{"unit":"nginx.service","load":"loaded","active":"failed","sub":"failed","description":"nginx"}]`
+			if req.GetOp() == "list" && req.GetKind() == "container" {
+				payload = `[{"ID":"abc123","Names":["web"],"State":"running","Status":"Up 2 hours","Image":"nginx:latest"}]`
 			}
 			_ = stream.Send(&agentv1.AgentMessage{
 				RequestId: msg.GetRequestId(),
@@ -77,23 +77,23 @@ func TestHostToolListAndActionRoutes(t *testing.T) {
 		}
 	}()
 
-	listReq := httptest.NewRequest("GET", "/api/devices/"+deviceID+"/api/services", nil)
+	listReq := httptest.NewRequest("GET", "/api/devices/"+deviceID+"/api/containers", nil)
 	listReq.Host = "127.0.0.1:8080"
 	listRec := httptest.NewRecorder()
 	tower.Router().ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "nginx.service") {
-		t.Fatalf("list services status=%d body=%s", listRec.Code, listRec.Body.String())
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "web") {
+		t.Fatalf("list containers status=%d body=%s", listRec.Code, listRec.Body.String())
 	}
 
-	actionReq := httptest.NewRequest("POST", "/api/devices/"+deviceID+"/api/services/nginx.service/restart", nil)
+	actionReq := httptest.NewRequest("POST", "/api/devices/"+deviceID+"/api/containers/web/restart", nil)
 	actionReq.Host = "127.0.0.1:8080"
 	actionRec := httptest.NewRecorder()
 	tower.Router().ServeHTTP(actionRec, actionReq)
 	if actionRec.Code != http.StatusOK || !strings.Contains(actionRec.Body.String(), `"ok":true`) {
-		t.Fatalf("restart service status=%d body=%s", actionRec.Code, actionRec.Body.String())
+		t.Fatalf("restart container status=%d body=%s", actionRec.Code, actionRec.Body.String())
 	}
 
-	badReq := httptest.NewRequest("POST", "/api/devices/"+deviceID+"/api/services/nginx.service/delete", nil)
+	badReq := httptest.NewRequest("POST", "/api/devices/"+deviceID+"/api/containers/web/delete", nil)
 	badReq.Host = "127.0.0.1:8080"
 	badRec := httptest.NewRecorder()
 	tower.Router().ServeHTTP(badRec, badReq)

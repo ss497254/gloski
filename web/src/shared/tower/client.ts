@@ -229,20 +229,6 @@ export async function runScript(
   return data.results ?? []
 }
 
-/** Systemd units on a device, failed and inactive first. */
-export async function listDeviceServices(deviceId: string): Promise<SystemdUnit[]> {
-  const data = await request<SystemdUnit[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/services`)
-  return data ?? []
-}
-
-/** Start, stop or restart a systemd unit on a device. */
-export async function runDeviceService(deviceId: string, unit: string, op: HostToolOp): Promise<unknown> {
-  return request<unknown>(
-    `/api/devices/${encodeURIComponent(deviceId)}/api/services/${encodeURIComponent(unit)}/${op}`,
-    { ...slow, method: 'POST' }
-  )
-}
-
 /** The agent user's own systemd units (systemctl --user), failed and inactive first. */
 export async function listDeviceUserServices(deviceId: string): Promise<SystemdUnit[]> {
   const data = await request<SystemdUnit[]>(`/api/devices/${encodeURIComponent(deviceId)}/api/user-services`)

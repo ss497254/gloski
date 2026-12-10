@@ -37,7 +37,7 @@ copy.
 | **undo** | Restoring the wanted state recorded in a reversible device action. |
 | **check result** | One run of one check or native probe on one device: verdict, summary, details, timing. |
 | **native probe** | A TCP, HTTP, DNS or TLS check run by the agent itself, requested over the existing gRPC stream. |
-| **host tool** | A read-only list or a start/stop/restart action run by the agent through the device's own `systemctl` or rootless Podman CLI, with names validated before execution and no shell involved. |
+| **host tool** | A read-only list or a start/stop/restart action run by the agent through the device's own `systemctl --user` (the agent user's units; system units are not managed) or rootless Podman CLI, with names validated before execution and no shell involved. |
 | **stable check ID** | A deterministic hash of a probe's kind and target (plus accepted statuses), so schedule changes do not split history. |
 | **idle suppression** | Native probes pause after a few minutes with no dashboard or device-stats request; heartbeats and metric sampling continue. |
 | **metric sample** | One metric value recorded by the master from a heartbeat at a fixed minimum interval, kept for a bounded recent window. |

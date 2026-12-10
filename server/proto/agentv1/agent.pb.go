@@ -1178,7 +1178,7 @@ func (x *ProcessResult) GetJson() string {
 // running anything, and the master passes only plain data over the stream.
 type HostToolRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// kind is "service", "user-service" (systemctl --user) or "container".
+	// kind is "user-service" (systemctl --user) or "container".
 	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
 	// op is "list", "start", "stop" or "restart".
 	Op string `protobuf:"bytes,2,opt,name=op,proto3" json:"op,omitempty"`

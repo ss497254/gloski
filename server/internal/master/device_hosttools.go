@@ -9,20 +9,12 @@ import (
 
 // Host tools use the device's own CLI, reached over the existing agent stream.
 
-func (d *deviceHandlers) handleListServices(w http.ResponseWriter, r *http.Request) {
-	d.listHostTools(w, r, "service")
-}
-
 func (d *deviceHandlers) handleListUserServices(w http.ResponseWriter, r *http.Request) {
 	d.listHostTools(w, r, "user-service")
 }
 
 func (d *deviceHandlers) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	d.listHostTools(w, r, "container")
-}
-
-func (d *deviceHandlers) handleServiceAction(w http.ResponseWriter, r *http.Request) {
-	d.hostToolAction(w, r, "service")
 }
 
 func (d *deviceHandlers) handleUserServiceAction(w http.ResponseWriter, r *http.Request) {

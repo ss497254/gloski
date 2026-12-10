@@ -19,10 +19,9 @@ func TestHostToolValidatesBeforeRunning(t *testing.T) {
 		kind, op, name, want string
 	}{
 		{"bogus", "list", "", "unsupported host tool kind"},
-		{"service", "bogus", "", "unsupported operation"},
-		{"service", "start", "bad;rm -rf /", "invalid systemd unit name"},
+		{"service", "list", "", "unsupported host tool kind"},
+		{"user-service", "bogus", "", "unsupported operation"},
 		{"user-service", "start", "bad;rm -rf /", "invalid systemd unit name"},
-		{"service", "list", "nginx.service", "name must be empty for list"},
 		{"user-service", "list", "nginx.service", "name must be empty for list"},
 		{"container", "stop", "bad name", "invalid container name or ID"},
 		{"container", "restart", "a;id", "invalid container name or ID"},
@@ -128,13 +127,6 @@ func TestUserServiceUsesUserScope(t *testing.T) {
 		t.Fatalf("user-service start argv = %q, want --user start app.service", got)
 	}
 
-	if _, err := w.runHostTool("service", "start", "app.service"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readArgv(); got != "start\napp.service\n" {
-		t.Fatalf("service start argv = %q, want start app.service without --user", got)
-	}
-
 	out, err := w.runHostTool("user-service", "list", "")
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +143,7 @@ func TestHandleHostToolReportsInvalidRequest(t *testing.T) {
 	stream := &fakeAgentStream{sent: make(chan *agentv1.AgentMessage, 4)}
 	w := &Runtime{stream: stream}
 	w.handleHostTool(context.Background(), "req-1", &agentv1.HostToolRequest{
-		Kind: "service",
+		Kind: "user-service",
 		Op:   "start",
 		Name: "bad;id",
 	})

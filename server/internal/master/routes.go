@@ -60,8 +60,6 @@ func (t *Tower) routes() http.Handler {
 	mux.Handle("GET /api/devices/{id}/api/system/stats", t.userAuth(http.HandlerFunc(device.handleDeviceStats)))
 	mux.Handle("GET /api/devices/{id}/api/system/stats/ws", t.userAuth(http.HandlerFunc(device.handleDeviceStatsWS)))
 	mux.Handle("GET /api/devices/{id}/api/system/processes", t.userAuth(http.HandlerFunc(device.handleDeviceProcesses)))
-	mux.Handle("GET /api/devices/{id}/api/services", t.userAuth(http.HandlerFunc(device.handleListServices)))
-	mux.Handle("POST /api/devices/{id}/api/services/{name}/{op}", t.userAuth(http.HandlerFunc(device.handleServiceAction)))
 	mux.Handle("GET /api/devices/{id}/api/user-services", t.userAuth(http.HandlerFunc(device.handleListUserServices)))
 	mux.Handle("POST /api/devices/{id}/api/user-services/{name}/{op}", t.userAuth(http.HandlerFunc(device.handleUserServiceAction)))
 	mux.Handle("GET /api/devices/{id}/api/containers", t.userAuth(http.HandlerFunc(device.handleListContainers)))

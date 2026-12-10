@@ -60,12 +60,10 @@ func (w *Runtime) runHostTool(kind, op, name string) (string, error) {
 		return "", errors.New("unsupported operation: " + op)
 	}
 	switch kind {
-	case "service":
-		return w.runServiceTool(op, name, false)
 	case "user-service":
-		// The agent user's own units, via systemctl --user. Agents running
-		// as a normal user cannot manage system units, but can manage these.
-		return w.runServiceTool(op, name, true)
+		// Only the agent user's own units, via systemctl --user. System
+		// units are deliberately not managed: there are too many to scan.
+		return w.runServiceTool(op, name)
 	case "container":
 		return w.runContainerTool(op, name)
 	default:
@@ -73,19 +71,19 @@ func (w *Runtime) runHostTool(kind, op, name string) (string, error) {
 	}
 }
 
-func (w *Runtime) runServiceTool(op, name string, user bool) (string, error) {
+func (w *Runtime) runServiceTool(op, name string) (string, error) {
 	if op == "list" {
 		if name != "" {
 			return "", errors.New("name must be empty for list")
 		}
-		return w.listServices(user)
+		return w.listServices()
 	}
 	if !unitNamePattern.MatchString(name) {
 		return "", errors.New("invalid systemd unit name")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, "systemctl", append(systemctlScopeArgs(user), op, name)...).CombinedOutput()
+	output, err := exec.CommandContext(ctx, "systemctl", append(userUnitArgs(), op, name)...).CombinedOutput()
 	if err != nil {
 		return "", hostToolError(ctx, err, output)
 	}
@@ -93,20 +91,15 @@ func (w *Runtime) runServiceTool(op, name string, user bool) (string, error) {
 	return string(raw), err
 }
 
-// systemctlScopeArgs selects system units (default) or the agent user's own
-// units (--user).
-func systemctlScopeArgs(user bool) []string {
-	if user {
-		return []string{"--user"}
-	}
-	return nil
+// userUnitArgs selects the agent user's own units for every systemctl call.
+func userUnitArgs() []string {
+	return []string{"--user"}
 }
 
-func (w *Runtime) listServices(user bool) (string, error) {
+func (w *Runtime) listServices() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel()
-	scope := systemctlScopeArgs(user)
-	output, err := exec.CommandContext(ctx, "systemctl", append(append([]string{}, scope...), "list-units", "--type=service", "--all", "--no-pager", "--output=json")...).Output()
+	output, err := exec.CommandContext(ctx, "systemctl", append(userUnitArgs(), "list-units", "--type=service", "--all", "--no-pager", "--output=json")...).Output()
 	if err == nil {
 		var rows []unitRow
 		if err := json.Unmarshal(output, &rows); err == nil {
@@ -118,7 +111,7 @@ func (w *Runtime) listServices(user bool) (string, error) {
 	// Older systemd has no --output=json. Fall back to a plain listing.
 	ctx2, cancel2 := context.WithTimeout(context.Background(), hostToolTimeout)
 	defer cancel2()
-	plain, fallbackErr := exec.CommandContext(ctx2, "systemctl", append(append([]string{}, scope...), "list-units", "--type=service", "--all", "--no-pager", "--no-legend")...).Output()
+	plain, fallbackErr := exec.CommandContext(ctx2, "systemctl", append(userUnitArgs(), "list-units", "--type=service", "--all", "--no-pager", "--no-legend")...).Output()
 	if fallbackErr != nil {
 		return "", hostToolError(ctx2, fallbackErr, plain)
 	}

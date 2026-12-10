@@ -297,16 +297,15 @@ works.
 
 ### Services and containers
 
-The agent uses the device's own `systemctl` and Podman CLI. Names
-are validated on the agent before any command runs; `start`, `stop` and
-`restart` use a 20-second deadline. No shell interpolation is involved.
+The agent uses the device's own `systemctl --user` (the agent user's units
+only; system units are not managed) and Podman CLI. Names are validated on
+the agent before any command runs; `start`, `stop` and `restart` use a
+20-second deadline. No shell interpolation is involved.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| `GET` | `/api/devices/{id}/api/services` | — | wrapped `[SystemdUnit]` (`unit`, `load`, `active`, `sub`, `description`), failed and inactive first |
-| `POST` | `/api/devices/{id}/api/services/{unit}/{op}` | — | wrapped `{"unit":...,"op":...}`; `op` is `start`, `stop` or `restart` |
-| `GET` | `/api/devices/{id}/api/user-services` | — | same `[SystemdUnit]` shape, for the agent user's units (`systemctl --user`) |
-| `POST` | `/api/devices/{id}/api/user-services/{unit}/{op}` | — | same as the services action, via `systemctl --user` |
+| `GET` | `/api/devices/{id}/api/user-services` | — | wrapped `[SystemdUnit]` (`unit`, `load`, `active`, `sub`, `description`), failed and inactive first |
+| `POST` | `/api/devices/{id}/api/user-services/{unit}/{op}` | — | wrapped `{"unit":...,"op":...}`; `op` is `start`, `stop` or `restart` |
 | `GET` | `/api/devices/{id}/api/containers` | — | wrapped `[ContainerInfo]` from `podman ps -a --format json`, stopped first |
 | `POST` | `/api/devices/{id}/api/containers/{name}/{op}` | — | wrapped `{"name":...,"op":...,"runtime":...}`; `op` is `start`, `stop` or `restart` |
 

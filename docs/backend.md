@@ -74,7 +74,8 @@ Browser ──HTTP/WS──▶ Master HTTP API ──gRPC command──▶ Agent
   pipeline. Services are children of the agent and end with it; the
   reconciler applies backoff and crash-loop protection and starts a service
   again when its job was abandoned because the agent exited.
-- **Host tools** — the agent lists or controls systemd units and Podman
+- **Host tools** — the agent lists or controls the agent user's systemd
+  units (`systemctl --user`; system units are not managed) and Podman
   containers using the device's own CLI. Names are validated on the agent and
   no shell interpolation is involved.
 - **Files** — small operations stay on the stream; downloads and uploads use a

@@ -26,7 +26,7 @@ transfer files, and view processes and stats on every device.
 
 Deeper reading: `docs/architecture.md`, `docs/tower.md`, `docs/backend.md`,
 `docs/frontend.md`, `CONTRIBUTING.md`. Unimplemented plans, roadmaps, and
-external reference sourcebooks (e.g. SMDWin, Beszel, Termix notes) are kept
+external reference sourcebooks (e.g. SMDWin, Beszel, Termix, Gripen notes) are kept
 locally in `docs/wip/` (gitignored) so `docs/` only documents what is built.
 
 ## Owner's priorities and preferences
@@ -217,9 +217,10 @@ Services polish (2026-12-10). Managed-service Start/Restart now record
 desired state while a device is offline and the reconciler acts on reconnect
 (Stop already worked that way); `/scripts` shows backoff retry countdowns,
 failure counts, started times, and an Attention filter/banner for
-crash-loop and backing-off targets. The device Services tab gained a User
-scope (`systemctl --user` on the agent as host-tool kind `user-service`, no
-protocol change) next to the existing System units. Plan and live evidence
+crash-loop and backing-off targets. The device Services tab covers only the
+agent user's units (`systemctl --user` on the agent as host-tool kind
+`user-service`, no protocol change); the System scope and its routes were
+removed the same day (too many units to scan). Plan and live evidence
 in `docs/wip/services-improvement-plan.md`.
 
 Local plans and roadmaps (when present) live in `docs/wip/` and are not
