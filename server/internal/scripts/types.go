@@ -103,10 +103,16 @@ type Script struct {
 	ConfirmBeforeRun bool          `json:"confirm_before_run"`
 	Exclusive        bool          `json:"exclusive"`
 	Params           []ScriptParam `json:"params"`
-	LastScheduledAt  *time.Time    `json:"last_scheduled_at,omitempty"`
-	CreatedAt        time.Time     `json:"created_at"`
-	UpdatedAt        time.Time     `json:"updated_at"`
-	Targets          []Target      `json:"targets"`
+	// Healthcheck is a separate shell script run on the device while a
+	// service runs: exit 0 = healthy. Empty command means no healthcheck.
+	// Interval/failure zeros mean the defaults in EffectiveHealthcheck*.
+	HealthcheckCommand     string     `json:"healthcheck_command,omitempty"`
+	HealthcheckIntervalSec int        `json:"healthcheck_interval_sec"`
+	HealthcheckFailures    int        `json:"healthcheck_failures"`
+	LastScheduledAt        *time.Time `json:"last_scheduled_at,omitempty"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
+	Targets                []Target   `json:"targets"`
 }
 
 // Target tracks one device's independent state for a Script.
@@ -123,6 +129,9 @@ type Target struct {
 	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
 	LastStatus          string     `json:"last_status,omitempty"`
 	LastError           string     `json:"last_error,omitempty"`
+	LastHealthAt        *time.Time `json:"last_health_at,omitempty"`
+	HealthFailures      int        `json:"health_failures"`
+	HealthError         string     `json:"health_error,omitempty"`
 }
 
 // EffectiveCommand resolves the command and working directory for a target,
@@ -150,6 +159,37 @@ type TargetPatch struct {
 	LastRunAt           *time.Time
 	LastStatus          *string
 	LastError           *string
+	LastHealthAt        *time.Time
+	HealthFailures      *int
+	HealthError         *string
+}
+
+// Healthcheck defaults when the stored zeros mean "unset".
+const (
+	DefaultHealthcheckIntervalSec = 60
+	DefaultHealthcheckFailures    = 3
+	MinHealthcheckIntervalSec     = 10
+	// HealthcheckTimeout must stay below the master's 10s check-request
+	// deadline (agentstream), or agent-side timeouts surface as transport
+	// errors instead of counted health failures.
+	HealthcheckTimeout = 9 * time.Second
+)
+
+// EffectiveHealthcheckInterval returns how often to run the healthcheck.
+func EffectiveHealthcheckInterval(sc Script) time.Duration {
+	if sc.HealthcheckIntervalSec <= 0 {
+		return DefaultHealthcheckIntervalSec * time.Second
+	}
+	return time.Duration(sc.HealthcheckIntervalSec) * time.Second
+}
+
+// EffectiveHealthcheckThreshold returns the consecutive failures that
+// trigger a restart (for policies that restart on health failure).
+func EffectiveHealthcheckThreshold(sc Script) int {
+	if sc.HealthcheckFailures <= 0 {
+		return DefaultHealthcheckFailures
+	}
+	return sc.HealthcheckFailures
 }
 
 // ServiceTarget pairs a service Script with one assigned Target.

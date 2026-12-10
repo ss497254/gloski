@@ -99,6 +99,114 @@ func TestStoreCRUDAndTargets(t *testing.T) {
 	}
 }
 
+func TestHealthcheckFieldsRoundTripAndValidation(t *testing.T) {
+	db := openTestDB(t)
+	store := NewStore(db)
+
+	sc, err := store.Create(SaveInput{
+		Name:                   "monitored",
+		Kind:                   KindService,
+		Command:                "exec sleep 300",
+		Enabled:                true,
+		RestartPolicy:          RestartOnFailure,
+		HealthcheckCommand:     "test -f /tmp/app-ok",
+		HealthcheckIntervalSec: 30,
+		HealthcheckFailures:    2,
+		DeviceIDs:              []string{"dev-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HealthcheckCommand != "test -f /tmp/app-ok" || got.HealthcheckIntervalSec != 30 || got.HealthcheckFailures != 2 {
+		t.Fatalf("healthcheck fields did not round-trip: %+v", got)
+	}
+	if d := EffectiveHealthcheckInterval(*got); d != 30*time.Second {
+		t.Fatalf("effective interval = %v, want 30s", d)
+	}
+	if n := EffectiveHealthcheckThreshold(*got); n != 2 {
+		t.Fatalf("effective threshold = %d, want 2", n)
+	}
+
+	// Tasks never keep healthcheck fields.
+	task, err := store.Create(SaveInput{
+		Name:                   "plain-task",
+		Kind:                   KindTask,
+		Command:                "echo ok",
+		HealthcheckCommand:     "true",
+		HealthcheckIntervalSec: 30,
+		HealthcheckFailures:    2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.HealthcheckCommand != "" || task.HealthcheckIntervalSec != 0 || task.HealthcheckFailures != 0 {
+		t.Fatalf("task kept healthcheck fields: %+v", task)
+	}
+
+	// Defaults apply to a service with zeros.
+	if d := EffectiveHealthcheckInterval(Script{}); d != DefaultHealthcheckIntervalSec*time.Second {
+		t.Fatalf("default interval = %v", d)
+	}
+	if n := EffectiveHealthcheckThreshold(Script{}); n != DefaultHealthcheckFailures {
+		t.Fatalf("default threshold = %d", n)
+	}
+
+	if _, err := store.Create(SaveInput{
+		Name:                   "bad-interval",
+		Kind:                   KindService,
+		Command:                "exec sleep 1",
+		HealthcheckCommand:     "true",
+		HealthcheckIntervalSec: 5,
+	}); err == nil {
+		t.Fatal("expected error for healthcheck interval below the minimum")
+	}
+	if _, err := store.Create(SaveInput{
+		Name:                "bad-failures",
+		Kind:                KindService,
+		Command:             "exec sleep 1",
+		HealthcheckCommand:  "true",
+		HealthcheckFailures: -1,
+	}); err == nil {
+		t.Fatal("expected error for negative healthcheck failures")
+	}
+
+	// Runtime health state patches round-trip on the target.
+	now := time.Now().UTC()
+	failures := 2
+	reason := "disk 94% full"
+	if err := store.UpdateTargetRuntime(sc.ID, "dev-1", TargetPatch{
+		LastHealthAt:   &now,
+		HealthFailures: &failures,
+		HealthError:    &reason,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := store.GetTarget(sc.ID, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.LastHealthAt == nil || !target.LastHealthAt.Equal(now) || target.HealthFailures != 2 || target.HealthError != reason {
+		t.Fatalf("health runtime did not round-trip: %+v", target)
+	}
+
+	// A manual start/restart (desired-state reset) clears health failures
+	// too, so a fresh instance is not restarted by stale counts.
+	if err := store.SetTargetDesiredState(sc.ID, "dev-1", DesiredRunning, true); err != nil {
+		t.Fatal(err)
+	}
+	target, err = store.GetTarget(sc.ID, "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.HealthFailures != 0 || target.HealthError != "" {
+		t.Fatalf("desired-state reset kept health failures: %+v", target)
+	}
+}
+
 func TestTargetOverridesAndEffectiveCommand(t *testing.T) {
 	db := openTestDB(t)
 	store := NewStore(db)

@@ -10,14 +10,16 @@ import (
 )
 
 const targetColumns = `script_id, device_id, desired_state, status, current_job_id,
-	command_override, cwd_override, consecutive_failures, next_restart_at, last_run_at, last_status, last_error`
+	command_override, cwd_override, consecutive_failures, next_restart_at, last_run_at, last_status, last_error,
+	last_health_at, health_failures, health_error`
 
 func scanTarget(row rowScanner) (*Target, error) {
 	var target Target
-	var nextRestart, lastRun sql.NullTime
+	var nextRestart, lastRun, lastHealth sql.NullTime
 	if err := row.Scan(
 		&target.ScriptID, &target.DeviceID, &target.DesiredState, &target.Status, &target.CurrentJobID,
 		&target.CommandOverride, &target.CWDOverride, &target.ConsecutiveFailures, &nextRestart, &lastRun, &target.LastStatus, &target.LastError,
+		&lastHealth, &target.HealthFailures, &target.HealthError,
 	); err != nil {
 		return nil, err
 	}
@@ -28,6 +30,10 @@ func scanTarget(row rowScanner) (*Target, error) {
 	if lastRun.Valid {
 		v := lastRun.Time
 		target.LastRunAt = &v
+	}
+	if lastHealth.Valid {
+		v := lastHealth.Time
+		target.LastHealthAt = &v
 	}
 	return &target, nil
 }
@@ -83,7 +89,8 @@ func (s *Store) SetTargetDesiredState(scriptID, deviceID, desiredState string, r
 	if resetFailures {
 		res, err := s.db.Exec(`
 			UPDATE script_targets
-			SET desired_state = ?, consecutive_failures = 0, next_restart_at = NULL, last_error = ''
+			SET desired_state = ?, consecutive_failures = 0, next_restart_at = NULL, last_error = '',
+			    health_failures = 0, health_error = ''
 			WHERE script_id = ? AND device_id = ?`,
 			desiredState, scriptID, deviceID)
 		if err != nil {
@@ -141,6 +148,18 @@ func (s *Store) UpdateTargetRuntime(scriptID, deviceID string, patch TargetPatch
 	if patch.LastError != nil {
 		sets = append(sets, "last_error = ?")
 		args = append(args, *patch.LastError)
+	}
+	if patch.LastHealthAt != nil {
+		sets = append(sets, "last_health_at = ?")
+		args = append(args, patch.LastHealthAt.UTC())
+	}
+	if patch.HealthFailures != nil {
+		sets = append(sets, "health_failures = ?")
+		args = append(args, *patch.HealthFailures)
+	}
+	if patch.HealthError != nil {
+		sets = append(sets, "health_error = ?")
+		args = append(args, *patch.HealthError)
 	}
 	if len(sets) == 0 {
 		return nil

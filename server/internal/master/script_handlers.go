@@ -66,6 +66,10 @@ type saveScriptRequest struct {
 	Exclusive        bool                  `json:"exclusive"`
 	Params           []scripts.ScriptParam `json:"params"`
 	DeviceIDs        []string              `json:"device_ids"`
+
+	HealthcheckCommand     string `json:"healthcheck_command"`
+	HealthcheckIntervalSec int    `json:"healthcheck_interval_sec"`
+	HealthcheckFailures    int    `json:"healthcheck_failures"`
 }
 
 type runScriptRequest struct {
@@ -130,6 +134,10 @@ func (h *scriptHandlers) handleCreateScript(w http.ResponseWriter, r *http.Reque
 		Exclusive:        req.Exclusive,
 		Params:           req.Params,
 		DeviceIDs:        req.DeviceIDs,
+
+		HealthcheckCommand:     req.HealthcheckCommand,
+		HealthcheckIntervalSec: req.HealthcheckIntervalSec,
+		HealthcheckFailures:    req.HealthcheckFailures,
 	})
 	if err != nil {
 		writeScriptError(w, err)
@@ -168,6 +176,10 @@ func (h *scriptHandlers) handleUpdateScript(w http.ResponseWriter, r *http.Reque
 		Exclusive:        req.Exclusive,
 		Params:           req.Params,
 		DeviceIDs:        req.DeviceIDs,
+
+		HealthcheckCommand:     req.HealthcheckCommand,
+		HealthcheckIntervalSec: req.HealthcheckIntervalSec,
+		HealthcheckFailures:    req.HealthcheckFailures,
 	})
 	if err != nil {
 		writeScriptError(w, err)
@@ -464,53 +476,17 @@ func (h *scriptHandlers) handleRestartTarget(w http.ResponseWriter, r *http.Requ
 		httpapi.BadRequest(w, "script is disabled; enable it before restarting")
 		return
 	}
-	target, err := h.scripts.GetTarget(scriptID, deviceID)
-	if err != nil {
+	if _, err := h.scripts.GetTarget(scriptID, deviceID); err != nil {
 		writeScriptError(w, err)
 		return
 	}
-	// Like Start, Restart only records desired state when the device is
-	// offline. With an active job the target waits in TargetRestarting and
-	// the reconciler cancels the old job and launches its replacement when
-	// the agent reconnects; without one it launches straight away then.
-	connected := h.agentService.Connected(deviceID)
-
-	var nilTime *time.Time
-	activeJob := false
-	if target.CurrentJobID != "" {
-		if job, jobErr := h.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
-			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
-			activeJob = true
-			if connected {
-				if h.reconciler != nil {
-					h.reconciler.cancelJobOnce(r.Context(), deviceID, job.ID, "service restarted")
-				} else {
-					_ = h.agentService.CancelJob(r.Context(), deviceID, job.ID, "service restarted")
-				}
-			}
-		}
+	rec := h.reconciler
+	if rec == nil {
+		rec = &serviceReconciler{scripts: h.scripts, agentService: h.agentService}
 	}
-
-	if err := h.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
+	if err := rec.restartTarget(r.Context(), scriptID, deviceID, "service restarted"); err != nil {
 		writeScriptError(w, err)
 		return
-	}
-	if activeJob {
-		// Keep CurrentJobID and wait in TargetRestarting until the old job exits.
-		_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
-			Status:        scripts.TargetRestarting,
-			NextRestartAt: &nilTime,
-		})
-	} else {
-		emptyJob := ""
-		_ = h.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
-			Status:        scripts.TargetIdle,
-			CurrentJobID:  &emptyJob,
-			NextRestartAt: &nilTime,
-		})
-	}
-	if h.reconciler != nil {
-		h.reconciler.Wake()
 	}
 	h.emitChange(scriptID, false)
 	updated, _ := h.scripts.GetTarget(scriptID, deviceID)

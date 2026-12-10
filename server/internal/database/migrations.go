@@ -121,6 +121,23 @@ ALTER TABLE scripts DROP COLUMN on_disconnect;
 ALTER TABLE agent_jobs DROP COLUMN detached;
 `,
 	},
+	{
+		// Managed services can carry a separate healthcheck script. The
+		// master runs it periodically while the service runs (shell probe,
+		// agent-side); consecutive failures past the threshold restart the
+		// service depending on its restart policy. Runtime counters are per
+		// target, next to the other reconciler state.
+		version: 5,
+		name:    "service_healthcheck",
+		sql: `
+ALTER TABLE scripts ADD COLUMN healthcheck_command TEXT NOT NULL DEFAULT '';
+ALTER TABLE scripts ADD COLUMN healthcheck_interval_sec INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scripts ADD COLUMN healthcheck_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE script_targets ADD COLUMN last_health_at DATETIME;
+ALTER TABLE script_targets ADD COLUMN health_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE script_targets ADD COLUMN health_error TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 const initialSchema = `

@@ -69,6 +69,9 @@ func (r *serviceReconciler) cancelJobOnce(ctx context.Context, deviceID, jobID, 
 	}
 	now := time.Now()
 	r.cancelMu.Lock()
+	if r.cancelling == nil {
+		r.cancelling = make(map[string]time.Time)
+	}
 	if last, ok := r.cancelling[jobID]; ok && now.Sub(last) < cancelRetryWindow {
 		r.cancelMu.Unlock()
 		return
@@ -81,6 +84,52 @@ func (r *serviceReconciler) cancelJobOnce(ctx context.Context, deviceID, jobID, 
 		delete(r.cancelling, jobID)
 		r.cancelMu.Unlock()
 	}
+}
+
+// restartTarget records desired=running (resetting failure state) and
+// restarts the active job if there is one. It is the one restart path used
+// by the HTTP handler and by healthcheck failures. With an active job the
+// target waits in TargetRestarting and the reconciler cancels the old job
+// and launches its replacement; without one it launches straight away. It
+// works while the device is offline: the cancel happens on reconnect.
+func (r *serviceReconciler) restartTarget(ctx context.Context, scriptID, deviceID, reason string) error {
+	target, err := r.scripts.GetTarget(scriptID, deviceID)
+	if err != nil {
+		return err
+	}
+	connected := r.agentService.Connected(deviceID)
+
+	var nilTime *time.Time
+	activeJob := false
+	if target.CurrentJobID != "" {
+		if job, jobErr := r.agentService.GetJob(target.CurrentJobID); jobErr == nil &&
+			(job.Status == jobs.JobPending || job.Status == jobs.JobRunning) {
+			activeJob = true
+			if connected {
+				r.cancelJobOnce(ctx, deviceID, job.ID, reason)
+			}
+		}
+	}
+
+	if err := r.scripts.SetTargetDesiredState(scriptID, deviceID, scripts.DesiredRunning, true); err != nil {
+		return err
+	}
+	if activeJob {
+		// Keep CurrentJobID and wait in TargetRestarting until the old job exits.
+		_ = r.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+			Status:        scripts.TargetRestarting,
+			NextRestartAt: &nilTime,
+		})
+	} else {
+		emptyJob := ""
+		_ = r.scripts.UpdateTargetRuntime(scriptID, deviceID, scripts.TargetPatch{
+			Status:        scripts.TargetIdle,
+			CurrentJobID:  &emptyJob,
+			NextRestartAt: &nilTime,
+		})
+	}
+	r.Wake()
+	return nil
 }
 
 func (r *serviceReconciler) handleJobFinish(jobID string) {

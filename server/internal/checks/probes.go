@@ -4,12 +4,16 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -17,10 +21,11 @@ import (
 type ProbeKind string
 
 const (
-	ProbeTCP  ProbeKind = "tcp"  // TCP connect
-	ProbeHTTP ProbeKind = "http" // HTTP status code
-	ProbeDNS  ProbeKind = "dns"  // DNS address lookup
-	ProbeTLS  ProbeKind = "tls"  // TLS handshake and leaf expiry
+	ProbeTCP   ProbeKind = "tcp"   // TCP connect
+	ProbeHTTP  ProbeKind = "http"  // HTTP status code
+	ProbeDNS   ProbeKind = "dns"   // DNS address lookup
+	ProbeTLS   ProbeKind = "tls"   // TLS handshake and leaf expiry
+	ProbeShell ProbeKind = "shell" // run a shell command/script on the device; exit 0 = healthy
 )
 
 const (
@@ -94,6 +99,8 @@ func (d Definition) Run(ctx context.Context, deviceID string) Result {
 		detail = probeDNS(ctx, d.Target)
 	case ProbeTLS:
 		detail = probeTLS(ctx, d.Target, d.SkipVerify)
+	case ProbeShell:
+		detail = probeShell(ctx, d.Target)
 	default:
 		result.Status = StatusUnknown
 		result.Summary = "unknown probe kind " + string(d.Kind)
@@ -128,6 +135,74 @@ func (d Definition) Run(ctx context.Context, deviceID string) Result {
 	}
 	result.RefreshStale(time.Now())
 	return result
+}
+
+// probeShellOutputLimit caps captured healthcheck output: the summary is
+// its first line, so more than a couple of KB is never useful.
+const probeShellOutputLimit = 2048
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	// Report the full length even when discarding past the cap, or the
+	// copying goroutine in exec sees a short write and fails the run.
+	n := len(p)
+	if room := b.limit - b.buf.Len(); room > 0 {
+		if len(p) > room {
+			p = p[:room]
+		}
+		b.buf.Write(p)
+	}
+	return n, nil
+}
+
+// probeShell runs a shell command or script on this device. Exit 0 is
+// healthy; anything else is critical with the first output line as the
+// reason, so a healthcheck script decides health itself (ports, files,
+// memory, ...) and says why in one line.
+func probeShell(ctx context.Context, target string) []Detail {
+	if strings.TrimSpace(target) == "" {
+		return failure("healthcheck command is empty")
+	}
+	out := &limitedBuffer{limit: probeShellOutputLimit}
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", target)
+	// The shell gets its own process group so a timeout reaches everything
+	// it started, not just the shell (same pattern as job execution), and
+	// WaitDelay bounds the wait for children holding the output pipes.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return failure("healthcheck timed out")
+		}
+		reason := firstNonEmptyLine(out.buf.String())
+		if reason == "" {
+			reason = fmt.Sprintf("healthcheck failed (%v)", err)
+		}
+		return failure("%s", reason)
+	}
+	reason := firstNonEmptyLine(out.buf.String())
+	if reason == "" {
+		reason = "healthy"
+	}
+	return []Detail{{Key: "health", Value: reason}}
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 func failure(format string, args ...interface{}) []Detail {

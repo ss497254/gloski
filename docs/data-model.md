@@ -148,18 +148,24 @@ and their per-device target state:
   `stop_command`, `schedule` (duration or 5-field cron), `enabled`,
   `restart_policy` (`never` | `on-failure` | `always`),
   `timeout_sec`, `confirm_before_run`, `exclusive`, `params_json`,
+  `healthcheck_command`, `healthcheck_interval_sec`, `healthcheck_failures`,
   `last_scheduled_at`, `created_at`, `updated_at`.
   - `timeout_sec` kills a run after the given number of seconds; `exclusive`
     skips a task run while another task is active on the device; `params_json`
     defines named, validated runtime inputs exposed to the shell without
     interpolation. `confirm_before_run` is stored and shown in the UI but is
     not enforced by the master. Service scripts do not use these guards.
+  - `healthcheck_*` (services only, migration 5): a separate shell script the
+    master runs on the device while the service runs (shell probe, exit 0 =
+    healthy), every `healthcheck_interval_sec` seconds (0 = 60s default);
+    after `healthcheck_failures` consecutive failures (0 = 3) the service is
+    restarted unless its restart policy is `never`.
 - `script_targets`: `(script_id, device_id)`, `desired_state` (`running` |
   `stopped`), `status` (`idle` | `running` | `restarting` | `stopped` |
   `backoff` | `crash_loop` | `skipped`), `current_job_id`,
   `command_override`, `cwd_override`,
   `consecutive_failures`, `next_restart_at`, `last_run_at`, `last_status`,
-  `last_error`.
+  `last_error`, `last_health_at`, `health_failures`, `health_error`.
 
 ### Job output files
 

@@ -101,6 +101,37 @@ func TestProbeTLS(t *testing.T) {
 	}
 }
 
+func TestProbeShellHealthyAndUnhealthy(t *testing.T) {
+	ok := Definition{Kind: ProbeShell, Target: "echo port 8080 open"}.Run(context.Background(), "dev")
+	if ok.Status != StatusOK || !strings.Contains(ok.Summary, "port 8080 open") {
+		t.Fatalf("healthy shell probe = %+v, want ok with first line as summary", ok)
+	}
+
+	down := Definition{Kind: ProbeShell, Target: "echo disk 94% full; exit 1"}.Run(context.Background(), "dev")
+	if down.Status != StatusCritical || down.Summary != "disk 94% full" {
+		t.Fatalf("unhealthy shell probe = %+v, want critical with first line as summary", down)
+	}
+
+	quiet := Definition{Kind: ProbeShell, Target: "exit 3"}.Run(context.Background(), "dev")
+	if quiet.Status != StatusCritical || !strings.Contains(quiet.Summary, "exit status 3") {
+		t.Fatalf("silent failure = %+v, want critical naming the exit", quiet)
+	}
+}
+
+func TestProbeShellTimeoutIsPlainReason(t *testing.T) {
+	got := Definition{Kind: ProbeShell, Target: "sleep 5", Timeout: 50 * time.Millisecond}.Run(context.Background(), "dev")
+	if got.Status != StatusCritical || !strings.Contains(got.Summary, "timed out") {
+		t.Fatalf("timed out shell probe = %+v, want critical timeout reason", got)
+	}
+}
+
+func TestProbeShellEmptyCommand(t *testing.T) {
+	got := Definition{Kind: ProbeShell, Target: "  "}.Run(context.Background(), "dev")
+	if got.Status != StatusCritical {
+		t.Fatalf("empty shell probe = %+v, want critical", got)
+	}
+}
+
 func TestProbeUnknownKind(t *testing.T) {
 	got := Definition{Kind: ProbeKind("bogus"), Target: "x"}.Run(context.Background(), "dev")
 	if got.Status != StatusUnknown {

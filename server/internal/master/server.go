@@ -87,13 +87,14 @@ type Tower struct {
 	// devices goes through the master.
 	directTransfersOff atomic.Bool
 
-	checkStore  *checks.Store
-	actionStore *actions.Store
-	metricStore *metrics.Store
-	logStore    *logstore.Store // nil if logs.db could not be opened
-	scriptStore *scripts.Store
-	reconciler  *serviceReconciler
-	scheduler   *taskScheduler
+	checkStore   *checks.Store
+	actionStore  *actions.Store
+	metricStore  *metrics.Store
+	logStore     *logstore.Store // nil if logs.db could not be opened
+	scriptStore  *scripts.Store
+	reconciler   *serviceReconciler
+	scheduler    *taskScheduler
+	healthRunner *serviceHealthRunner
 
 	// Last time someone opened the dashboard or a device. Native probes stop
 	// when nobody is watching; metric sampling and heartbeats do not.
@@ -199,6 +200,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	t.openLogStore()
 	t.reconciler = newServiceReconciler(t.scriptStore, fleetSvc, agentService, t.stop)
 	t.scheduler = newTaskScheduler(t.scriptStore, fleetSvc, agentService, t.stop)
+	t.healthRunner = newServiceHealthRunner(t.scriptStore, agentService, t.reconciler, t.stop)
 	dispatchLocks := &deviceDispatchLocker{}
 	t.scheduler.dispatchLocks = dispatchLocks
 	broadcastScript := func(scriptID string, deleted bool) {
@@ -212,6 +214,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	}
 	t.reconciler.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
 	t.scheduler.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
+	t.healthRunner.onChange = func(scriptID string) { broadcastScript(scriptID, false) }
 
 	syncStatsStreams := func() {
 		wantFleet := t.fleetEvents.HasTopicSubscribers("fleet:stats")
@@ -446,6 +449,7 @@ func New(cfg *config.Config, version string) (*Tower, error) {
 	go routine.SafeWrap(t.maintenanceLoop)
 	go routine.SafeWrap(t.reconciler.loop)
 	go routine.SafeWrap(t.scheduler.loop)
+	go routine.SafeWrap(t.healthRunner.loop)
 	t.lifecycle = newLifecycle(t)
 	t.deployAPI.lifecycle = t.lifecycle
 	go routine.SafeWrap(t.lifecycle.loop)

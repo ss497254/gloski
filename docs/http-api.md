@@ -233,7 +233,7 @@ All routes are **auth**.
 | Method | Path | Body / query | Response |
 |---|---|---|---|
 | `GET` | `/api/scripts` | optional `device_id` | wrapped `{"scripts":[Script]}` |
-| `POST` | `/api/scripts` | `name`, `kind` (`task` \| `service`), `command`, `cwd`, `stop_command`, `schedule`, `enabled`, `restart_policy`, `timeout_sec`, `confirm_before_run`, `exclusive`, `params`, `device_ids` | wrapped `Script`; `400` on validation error |
+| `POST` | `/api/scripts` | `name`, `kind` (`task` \| `service`), `command`, `cwd`, `stop_command`, `schedule`, `enabled`, `restart_policy`, `timeout_sec`, `confirm_before_run`, `exclusive`, `params`, `device_ids`, and for services `healthcheck_command`, `healthcheck_interval_sec` (0 = 60s), `healthcheck_failures` (0 = 3) | wrapped `Script`; `400` on validation error |
 | `GET` | `/api/scripts/{id}` | — | wrapped `Script`; `404` when missing |
 | `PATCH` | `/api/scripts/{id}` | same fields as `POST` | wrapped `Script` (syncs `targets` while keeping existing desired state) |
 | `DELETE` | `/api/scripts/{id}` | — | wrapped `null`; cancels any active jobs on connected targets |

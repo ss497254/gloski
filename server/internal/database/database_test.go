@@ -39,15 +39,15 @@ func TestBaselineMigrationCreatesCurrentSchema(t *testing.T) {
 	}
 	defer db.Close()
 
-	if LatestVersion() != 4 {
-		t.Fatalf("LatestVersion() = %d, want 4", LatestVersion())
+	if LatestVersion() != 5 {
+		t.Fatalf("LatestVersion() = %d, want 5", LatestVersion())
 	}
 	var applied, count int
 	if err := db.DB().QueryRow(`SELECT COALESCE(MAX(version), 0), (SELECT COUNT(*) FROM schema_migrations) FROM schema_migrations`).Scan(&applied, &count); err != nil {
 		t.Fatal(err)
 	}
-	if applied != 4 || count != 4 {
-		t.Fatalf("schema_migrations = version %d with %d rows, want version 4 with 4 rows", applied, count)
+	if applied != 5 || count != 5 {
+		t.Fatalf("schema_migrations = version %d with %d rows, want version 5 with 5 rows", applied, count)
 	}
 
 	rows, err := db.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
@@ -83,8 +83,8 @@ func TestBaselineMigrationCreatesCurrentSchema(t *testing.T) {
 		"devices":        {"machine_id", "offline_since", "offline_reason", "deploy_id", "master"},
 		"deployments":    {"connect_diag"},
 		"agent_jobs":     {"last_seq", "log_bytes", "log_truncated", "script_id", "run_kind", "pid"},
-		"scripts":        {"timeout_sec", "confirm_before_run", "exclusive", "params_json"},
-		"script_targets": {"command_override", "cwd_override"},
+		"scripts":        {"timeout_sec", "confirm_before_run", "exclusive", "params_json", "healthcheck_command", "healthcheck_interval_sec", "healthcheck_failures"},
+		"script_targets": {"command_override", "cwd_override", "last_health_at", "health_failures", "health_error"},
 	}
 	for table, names := range columns {
 		for _, name := range names {
@@ -139,6 +139,12 @@ func TestSlimMigrationDropsTablesAndShrinksFile(t *testing.T) {
 		`ALTER TABLE scripts ADD COLUMN kill_on_agent_exit INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE scripts ADD COLUMN on_disconnect TEXT NOT NULL DEFAULT 'inherit'`,
 		`ALTER TABLE agent_jobs ADD COLUMN detached INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE scripts DROP COLUMN healthcheck_command`,
+		`ALTER TABLE scripts DROP COLUMN healthcheck_interval_sec`,
+		`ALTER TABLE scripts DROP COLUMN healthcheck_failures`,
+		`ALTER TABLE script_targets DROP COLUMN last_health_at`,
+		`ALTER TABLE script_targets DROP COLUMN health_failures`,
+		`ALTER TABLE script_targets DROP COLUMN health_error`,
 		`DELETE FROM schema_migrations WHERE version >= 3`,
 	} {
 		if _, err := db.DB().Exec(statement); err != nil {
@@ -215,7 +221,13 @@ func TestDropDisconnectPolicyMigrationKeepsRows(t *testing.T) {
 			VALUES ('sc', 'web', 'service', 'sleep 1', 1, datetime('now'), datetime('now'))`,
 		`INSERT INTO agent_jobs (id, device_id, command, status, detached, created_at)
 			VALUES ('job', 'dev', 'sleep 1', 'running', 1, datetime('now'))`,
-		`DELETE FROM schema_migrations WHERE version = 4`,
+		`ALTER TABLE scripts DROP COLUMN healthcheck_command`,
+		`ALTER TABLE scripts DROP COLUMN healthcheck_interval_sec`,
+		`ALTER TABLE scripts DROP COLUMN healthcheck_failures`,
+		`ALTER TABLE script_targets DROP COLUMN last_health_at`,
+		`ALTER TABLE script_targets DROP COLUMN health_failures`,
+		`ALTER TABLE script_targets DROP COLUMN health_error`,
+		`DELETE FROM schema_migrations WHERE version IN (4, 5)`,
 	} {
 		if _, err := db.DB().Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -242,6 +254,18 @@ func TestDropDisconnectPolicyMigrationKeepsRows(t *testing.T) {
 		}
 		if found != 0 || rows != 1 {
 			t.Errorf("%s: %s columns = %d, rows = %d; want 0 and 1", table, column, found, rows)
+		}
+	}
+	// Migration 5 (service healthcheck) runs on the way up too.
+	for table, column := range map[string]string{
+		"scripts": "healthcheck_command", "script_targets": "health_error",
+	} {
+		var found int
+		if err := db.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info('`+table+`') WHERE name = ?`, column).Scan(&found); err != nil {
+			t.Fatal(err)
+		}
+		if found != 1 {
+			t.Errorf("%s: %s columns = %d, want 1 after migration 5", table, column, found)
 		}
 	}
 }

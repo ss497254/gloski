@@ -38,6 +38,10 @@ type SaveInput struct {
 	Exclusive        bool
 	Params           []ScriptParam
 	DeviceIDs        []string
+
+	HealthcheckCommand     string
+	HealthcheckIntervalSec int
+	HealthcheckFailures    int
 }
 
 func normalizeParams(params []ScriptParam, scheduled bool) ([]ScriptParam, error) {
@@ -76,6 +80,7 @@ func normalizeInput(in SaveInput) (SaveInput, error) {
 	in.CWD = strings.TrimSpace(in.CWD)
 	in.StopCommand = strings.TrimSpace(in.StopCommand)
 	in.Schedule = strings.TrimSpace(in.Schedule)
+	in.HealthcheckCommand = strings.TrimSpace(in.HealthcheckCommand)
 	if in.Name == "" {
 		return in, fmt.Errorf("%w: name is required", ErrInvalidScript)
 	}
@@ -94,6 +99,20 @@ func normalizeInput(in SaveInput) (SaveInput, error) {
 		in.ConfirmBeforeRun = false
 		in.Exclusive = false
 		in.Params = nil
+	} else {
+		in.HealthcheckCommand = ""
+		in.HealthcheckIntervalSec = 0
+		in.HealthcheckFailures = 0
+	}
+	if in.HealthcheckCommand == "" {
+		in.HealthcheckIntervalSec = 0
+		in.HealthcheckFailures = 0
+	}
+	if in.HealthcheckIntervalSec < 0 || in.HealthcheckIntervalSec > math.MaxInt32 || (in.HealthcheckIntervalSec > 0 && in.HealthcheckIntervalSec < MinHealthcheckIntervalSec) {
+		return in, fmt.Errorf("%w: healthcheck_interval_sec must be 0 or between %d and %d", ErrInvalidScript, MinHealthcheckIntervalSec, math.MaxInt32)
+	}
+	if in.HealthcheckFailures < 0 {
+		return in, fmt.Errorf("%w: healthcheck_failures must not be negative", ErrInvalidScript)
 	}
 	if in.TimeoutSec < 0 || in.TimeoutSec > math.MaxInt32 {
 		return in, fmt.Errorf("%w: timeout_sec must be between 0 and %d", ErrInvalidScript, math.MaxInt32)
@@ -160,12 +179,14 @@ func (s *Store) Create(in SaveInput) (*Script, error) {
 		INSERT INTO scripts
 			(id, name, kind, command, cwd, stop_command, schedule, enabled,
 			 restart_policy, timeout_sec, confirm_before_run, exclusive, params_json,
+			 healthcheck_command, healthcheck_interval_sec, healthcheck_failures,
 			 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, norm.Name, norm.Kind, norm.Command, norm.CWD, norm.StopCommand,
 		norm.Schedule, norm.Enabled, norm.RestartPolicy,
 		norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
-		string(paramsJSON), now, now,
+		string(paramsJSON), norm.HealthcheckCommand, norm.HealthcheckIntervalSec, norm.HealthcheckFailures,
+		now, now,
 	)
 	if err != nil {
 		return nil, err
@@ -209,12 +230,14 @@ func (s *Store) Update(id string, in SaveInput) (*Script, error) {
 		SET name = ?, kind = ?, command = ?, cwd = ?, stop_command = ?,
 		    schedule = ?, enabled = ?, restart_policy = ?,
 		    timeout_sec = ?, confirm_before_run = ?, exclusive = ?, params_json = ?,
+		    healthcheck_command = ?, healthcheck_interval_sec = ?, healthcheck_failures = ?,
 		    updated_at = ?
 		WHERE id = ?`,
 		norm.Name, norm.Kind, norm.Command, norm.CWD, norm.StopCommand,
 		norm.Schedule, norm.Enabled, norm.RestartPolicy,
 		norm.TimeoutSec, norm.ConfirmBeforeRun, norm.Exclusive,
-		string(paramsJSON), now, id,
+		string(paramsJSON), norm.HealthcheckCommand, norm.HealthcheckIntervalSec, norm.HealthcheckFailures,
+		now, id,
 	)
 	if err != nil {
 		return nil, err
@@ -286,6 +309,7 @@ func (s *Store) Delete(id string) error {
 
 const scriptColumns = `id, name, kind, command, cwd, stop_command, schedule,
 	enabled, restart_policy, timeout_sec, confirm_before_run, exclusive, params_json,
+	healthcheck_command, healthcheck_interval_sec, healthcheck_failures,
 	last_scheduled_at, created_at, updated_at`
 
 type rowScanner interface {
@@ -300,7 +324,8 @@ func scanScript(row rowScanner) (*Script, error) {
 		&sc.ID, &sc.Name, &sc.Kind, &sc.Command, &sc.CWD, &sc.StopCommand,
 		&sc.Schedule, &sc.Enabled, &sc.RestartPolicy,
 		&sc.TimeoutSec, &sc.ConfirmBeforeRun, &sc.Exclusive,
-		&paramsJSON, &lastScheduled, &sc.CreatedAt, &sc.UpdatedAt,
+		&paramsJSON, &sc.HealthcheckCommand, &sc.HealthcheckIntervalSec, &sc.HealthcheckFailures,
+		&lastScheduled, &sc.CreatedAt, &sc.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
